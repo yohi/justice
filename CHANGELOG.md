@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+## [6.0.0-rc.2](https://github.com/yohi/justice/compare/v6.0.0-rc.1...v6.0.0-rc.2) (2026-11-28)
+
+
+### Features
+
+* **daily-advisory:** add /justice-status|on|off|review|report commands for OpenCode V2 ([#413](https://github.com/yohi/justice/issues/413)) ([b24e204](https://github.com/yohi/justice/commit/b24e204fc260494302657d38370c5430b2366ed0))
+* **daily-advisory:** add /justice-status|on|off|review|report commands for OpenCode V2 ([#413](https://github.com/yohi/justice/issues/413)) ([7447892](https://github.com/yohi/justice/commit/7447892ad53c04a589f59abce13c518e1aab2e6b))
+* **daily-advisory:** add session state, git snapshot and advisory report core ([#413](https://github.com/yohi/justice/issues/413)) ([1620282](https://github.com/yohi/justice/commit/1620282ee5ad317a1f2dbc18df7d58329a16416f))
+* **daily-advisory:** add session state, git snapshot and advisory report core ([#413](https://github.com/yohi/justice/issues/413)) ([9018cf2](https://github.com/yohi/justice/commit/9018cf25910cf6eb83d7d4a6c2932a605fece0ec))
+
+
+### Bug Fixes
+
+* AdvisoryのON境界でbaseline整合性を検証 ([0385ea1](https://github.com/yohi/justice/commit/0385ea149ac28ad3e83032ff19b8c6ff1e33d846))
+* Advisory表示でセッション再開を抑止 ([f078316](https://github.com/yohi/justice/commit/f0783161dbea9eafa15e5a3944cf4c3de296d63d))
+* AFTERフックでテスト候補を保持 ([522ec20](https://github.com/yohi/justice/commit/522ec2017987f26aa5c2a5325c53e015936c4b8c))
+* Daily Advisoryのレビュー指摘を修正 ([39ea7f3](https://github.com/yohi/justice/commit/39ea7f3ddc85f2aa6245618072133727b6122383))
+* Daily Advisoryの保守的判定を強化 ([cf3bac5](https://github.com/yohi/justice/commit/cf3bac516fd5162aabb5d503f99f26eea6c6c9ed))
+* Daily Advisoryの分類とplan scopeを修正 ([8ade811](https://github.com/yohi/justice/commit/8ade811e62d5b5be60230c14c3f1268138e59166))
+* Daily Advisoryの状態と計画仕様を整合 ([ab2a649](https://github.com/yohi/justice/commit/ab2a649b9a50a74b67a6672cc5d19de3e43d8d42))
+* Daily Assurance状態をAdvisory statusへ反映 ([aaf06a5](https://github.com/yohi/justice/commit/aaf06a520ad381614ab2fa1e79cc6bfc49260e41))
+* package scriptをテスト候補から除外 ([83d7638](https://github.com/yohi/justice/commit/83d763818020d210f46dccdfaa7bd89ef830332d))
+* Release PleaseでV2プラグイン版を同期 ([267811a](https://github.com/yohi/justice/commit/267811a86422ade3add7aa69e20fbd5022524297))
+* Sonar判定とAdvisoryカバレッジを改善 ([a8ae62c](https://github.com/yohi/justice/commit/a8ae62c5ff01b10ca1964c631b30df4cc91b0cfc))
+* スコープ解析の正規表現バックトラッキングを回避 ([d0863b2](https://github.com/yohi/justice/commit/d0863b24ac96f620ea95106b9097e8fd1a13ed01))
+* スナップショットの基準整合性を確認 ([8a059a1](https://github.com/yohi/justice/commit/8a059a1291b6c0684b8da19b93539b9439776e3a))
+* 確認用Gitスナップショットに独立期限を設定 ([8bc4580](https://github.com/yohi/justice/commit/8bc4580411cc8ce70b2f78aa76ba8806bb7e4d6b))
+
 ## [6.0.0-rc.1](https://github.com/yohi/justice/compare/v4.0.0...v6.0.0-rc.1) (2026-11-28)
 
 
