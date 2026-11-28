@@ -48,7 +48,7 @@ export function deriveOutcome(
   return exitCode === 0 ? "GREEN" : "RED";
 }
 
-const SCOPE_LINE_REGEX = /^(?:Create|Modify|Test):(?:\s*(.*))?$/u;
+const SCOPE_LINE_PREFIXES = ["Create:", "Modify:", "Test:"] as const;
 const SAFE_PATH_REGEX = /^[\w./@-]+$/u;
 
 function stripBullet(line: string): string {
@@ -81,9 +81,10 @@ export function extractPlanScope(planText: unknown): readonly string[] | null {
 
   const paths: string[] = [];
   for (const line of planText.split(/\r?\n/u)) {
-    const match = SCOPE_LINE_REGEX.exec(stripBullet(line));
-    if (match === null) continue;
-    const declaration = (match[1] ?? "").trim();
+    const scopeLine = stripBullet(line);
+    const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
+    if (prefix === undefined) continue;
+    const declaration = scopeLine.slice(prefix.length).trim();
     if (declaration === "") return null;
     const raw = candidatePath(declaration);
     if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;

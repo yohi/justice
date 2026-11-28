@@ -112,4 +112,10 @@ describe("extractPlanScope", () => {
     expect(extractPlanScope("")).toBeNull();
     expect(extractPlanScope(5)).toBeNull();
   });
+  it("rejects malformed declarations without excessive backtracking", () => {
+    const malformed = `Modify:${" ".repeat(8_000)}x\u2028tail`;
+    const startedAt = performance.now();
+    expect(extractPlanScope(malformed)).toBeNull();
+    expect(performance.now() - startedAt).toBeLessThan(50);
+  });
 });
