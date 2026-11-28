@@ -894,6 +894,15 @@ describe('V2 wiring: opt-in Daily registration',()=>{
       'justice-on','justice-off','justice-status','justice-report','justice-review',
     ]);
     expect(sdk.added.map(t=>t.name)).toEqual(['justice_review']);
+    await (commands[2] as {execute(input:{sessionID:string}):Promise<void>}).execute({sessionID:'session-advisory'});
+    expect(synthetic).toHaveBeenCalledWith({
+      sessionID:'session-advisory',
+      text:expect.stringContaining('Daily Advisory: OFF'),
+      description:'Justice Daily Advisory',
+      metadata:{source:'justice-daily-advisory'},
+      delivery:'queue',
+      resume:false,
+    });
     if(typeof cleanup!=='function')throw Error('cleanup missing');
     await cleanup();
     expect(sdk.log).toContain('dispose:advisory-commands');

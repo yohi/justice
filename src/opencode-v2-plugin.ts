@@ -199,7 +199,14 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
                 sessions,
                 git,
                 show: async (sessionID, text) => {
-                  await context.session.synthetic({ sessionID, text });
+                  await context.session.synthetic({
+                    sessionID,
+                    text,
+                    description: "Justice Daily Advisory",
+                    metadata: { source: "justice-daily-advisory" },
+                    delivery: "queue",
+                    resume: false,
+                  });
                 },
                 readPlan: (relPath) => git.readPlanFile(relPath, new AbortController().signal),
                 version: typeof context.app?.version === "string" ? context.app.version : "unknown",
