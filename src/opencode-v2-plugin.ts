@@ -188,6 +188,24 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           editor.add(tool);
         });
         let advisory: { readonly dispose: () => Promise<void> } | undefined;
+        let daily: { readonly dispose: () => Promise<void> } | undefined;
+        let strictState: "OFF" | "READY" | "UNAVAILABLE" = "OFF";
+        try {
+          const runtime = await createDailyRuntime(context);
+          if (runtime.state === "READY") {
+            const registered = await registerDailyAssurance(context, runtime);
+            if (registered.state === "REGISTERED") {
+              daily = registered;
+              strictState = "READY";
+            } else {
+              strictState = "UNAVAILABLE";
+            }
+          }
+        } catch {
+          // fail-open: a runtime or Assurance setup failure does not block Advisory or review.
+          strictState = "UNAVAILABLE";
+        }
+
         try {
           const directory: unknown = context.location?.directory;
           if (typeof directory === "string" && directory.length > 0) {
@@ -229,22 +247,12 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
                       .join("\n") ?? "No review summary available."
                   );
                 },
-                strictState: "OFF",
+                strictState,
               },
             );
           }
         } catch {
           // fail-open: Advisory registration is independent of review and Assurance.
-        }
-        let daily: { readonly dispose: () => Promise<void> } | undefined;
-        try {
-          const runtime = await createDailyRuntime(context);
-          if (runtime.state === "READY") {
-            const registered = await registerDailyAssurance(context, runtime);
-            if (registered.state === "REGISTERED") daily = registered;
-          }
-        } catch {
-          // fail-open: Daily stays OFF; the existing justice_review registration is kept.
         }
         return async (): Promise<void> => {
           try {

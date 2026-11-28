@@ -873,6 +873,38 @@ const sdkEvent=(f:CoordinatorFixture,messageID:string,id:string,tool:string,inpu
   tool,sessionID:f.SID,agent:'build',messageID,id,input,...(status===undefined?{}:{status,result:{content:'secret-output'}})});
 
 describe('V2 wiring: opt-in Daily registration',()=>{
+  it('reports Strict Assurance READY after successful Daily registration',async()=>{
+    const f=await makeCoordinatorFixture();
+    const sdk=makeSdk();
+    const commands:unknown[]=[];
+    Object.assign(sdk.context.command,{
+      list:async()=>[],
+      transform:async(cb:(editor:{add(command:unknown):void})=>void)=>{
+        cb({add:(command)=>commands.push(command)});
+        return {dispose:async()=>undefined};
+      },
+    });
+    const synthetic=vi.fn(async()=>undefined);
+    Object.assign(sdk.context.session,{synthetic});
+
+    const cleanup=await createJusticeV2Plugin({
+      createAdapter:fakeAdapter,
+      createDailyRuntime:async()=>runtimeOf(f),
+    }).setup(sdk.context as never);
+
+    const statusCommand=commands.find((command)=>{
+      return (command as {name:string}).name==='justice-status';
+    });
+    const status=statusCommand as {execute(input:{sessionID:string}):Promise<void>}|undefined;
+    if(status===undefined)throw Error('justice-status not registered');
+    await status.execute({sessionID:f.SID});
+    expect(synthetic).toHaveBeenCalledWith(expect.objectContaining({
+      text:expect.stringContaining('Strict Assurance=READY'),
+    }));
+    if(typeof cleanup!=='function')throw Error('cleanup missing');
+    await cleanup();
+  });
+
   it('registers Advisory commands even when Daily Assurance is OFF without adding tools',async()=>{
     const sdk=makeSdk();
     const commands:unknown[]=[];
