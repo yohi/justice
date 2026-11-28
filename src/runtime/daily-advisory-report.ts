@@ -115,18 +115,32 @@ function hasUnreadable(files: ReadonlyMap<string, string>): boolean {
   );
 }
 
-function computeTouched(baseline: OkGit, now: OkGit): { touched: string[]; preOn: number } {
+function touchedPathsForOk(baseline: OkGit, now: OkGit): string[] {
   const touched: string[] = [];
-  let preOn = 0;
   now.files.forEach((hash, path) => {
-    if (baseline.files.has(path) && baseline.files.get(path) === hash) preOn += 1;
-    else touched.push(path);
+    if (!baseline.files.has(path) || baseline.files.get(path) !== hash) touched.push(path);
   });
   baseline.files.forEach((_hash, path) => {
     if (!now.files.has(path)) touched.push(path);
   });
   touched.sort((left, right) => left.localeCompare(right, "en"));
-  return { touched, preOn };
+  return touched;
+}
+
+function computeTouched(baseline: OkGit, now: OkGit): { touched: string[]; preOn: number } {
+  let preOn = 0;
+  now.files.forEach((hash, path) => {
+    if (baseline.files.has(path) && baseline.files.get(path) === hash) preOn += 1;
+  });
+  return { touched: touchedPathsForOk(baseline, now), preOn };
+}
+
+export function computeTouchedPaths(
+  baseline: GitSnapshot,
+  nowGit: GitSnapshot,
+): readonly string[] | null {
+  if (baseline.state !== "OK" || nowGit.state !== "OK") return null;
+  return touchedPathsForOk(baseline, nowGit);
 }
 
 export function buildAdvisoryReport(

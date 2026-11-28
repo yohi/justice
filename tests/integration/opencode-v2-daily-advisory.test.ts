@@ -873,6 +873,32 @@ const sdkEvent=(f:CoordinatorFixture,messageID:string,id:string,tool:string,inpu
   tool,sessionID:f.SID,agent:'build',messageID,id,input,...(status===undefined?{}:{status,result:{content:'secret-output'}})});
 
 describe('V2 wiring: opt-in Daily registration',()=>{
+  it('registers Advisory commands even when Daily Assurance is OFF without adding tools',async()=>{
+    const sdk=makeSdk();
+    const commands:unknown[]=[];
+    const commandTransform=vi.fn(async(cb:(editor:{add(command:unknown):void})=>void)=>{
+      cb({add:(command)=>commands.push(command)});
+      return {dispose:async()=>{sdk.log.push('dispose:advisory-commands');}};
+    });
+    const synthetic=vi.fn(async()=>undefined);
+    Object.assign(sdk.context.command,{list:async()=>[],transform:commandTransform});
+    Object.assign(sdk.context.session,{synthetic});
+
+    const cleanup=await createJusticeV2Plugin({
+      createAdapter:fakeAdapter,
+      createDailyRuntime:async()=>({state:'OFF',reason:'NOT_OPTED_IN'}),
+    }).setup(sdk.context as never);
+
+    expect(commandTransform).toHaveBeenCalledTimes(1);
+    expect(commands.map((command)=>((command as {name:string}).name))).toEqual([
+      'justice-on','justice-off','justice-status','justice-report','justice-review',
+    ]);
+    expect(sdk.added.map(t=>t.name)).toEqual(['justice_review']);
+    if(typeof cleanup!=='function')throw Error('cleanup missing');
+    await cleanup();
+    expect(sdk.log).toContain('dispose:advisory-commands');
+  });
+
   it('OFF registers only the existing justice_review tool',async()=>{
     const sdk=makeSdk();
     const plugin=createJusticeV2Plugin({createAdapter:fakeAdapter,createDailyRuntime:async()=>({state:'OFF',reason:'NOT_OPTED_IN'})});

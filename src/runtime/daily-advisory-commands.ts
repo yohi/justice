@@ -1,0 +1,191 @@
+import { extractPlanScope } from "../core/daily-advisory/classify";
+import {
+  buildAdvisoryReport,
+  computeTouchedPaths,
+  formatAdvisoryReport,
+  PLAN_PATH_REGEX,
+  type AdvisoryGitPort,
+  type GitSnapshot,
+} from "./daily-advisory-report";
+import type { AdvisorySessions } from "./daily-advisory-session";
+
+export interface AdvisoryCommandDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly execute: (input: { readonly sessionID: string }) => Promise<void>;
+}
+
+export interface AdvisoryCommandContext {
+  readonly command: {
+    list(): Promise<unknown>;
+    transform(callback: (editor: { add(definition: AdvisoryCommandDefinition): void }) => void): Promise<{
+      dispose(): Promise<void>;
+    }>;
+  };
+  readonly tool: {
+    hook(
+      name: "execute.before" | "execute.after",
+      callback: (input: unknown) => void,
+    ): Promise<{ dispose(): Promise<void> }>;
+  };
+}
+
+export interface AdvisoryCommandDeps {
+  readonly sessions: AdvisorySessions;
+  readonly git: AdvisoryGitPort;
+  readonly show: (sessionID: string, text: string) => Promise<void>;
+  readonly readPlan: (relPath: string) => Promise<string | null>;
+  readonly version: string;
+  readonly reviewSummary: (sessionID: string) => Promise<string>;
+  readonly strictState: "OFF" | "READY" | "UNAVAILABLE";
+}
+
+const COMMANDS = [
+  ["justice-on", "Enable the opt-in Daily Advisory for this session."],
+  ["justice-off", "Disable the Daily Advisory for this session."],
+  ["justice-status", "Show Daily Advisory status and available features."],
+  ["justice-report", "Show the read-only Daily Advisory report."],
+  ["justice-review", "Show the existing Justice review summary."],
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function commandNames(value: unknown): Set<string> {
+  const result = new Set<string>();
+  const entries = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value["data"])
+      ? value["data"]
+      : [];
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    const name = entry["name"];
+    if (typeof name === "string") result.add(name);
+  }
+  return result;
+}
+
+function isGitSnapshot(value: unknown): value is GitSnapshot {
+  if (!isRecord(value)) return false;
+  if (value["state"] === "UNAVAILABLE") return true;
+  const files = value["files"];
+  return (
+    value["state"] === "OK" &&
+    typeof value["head"] === "string" &&
+    isRecord(files) &&
+    typeof files["get"] === "function" &&
+    typeof files["has"] === "function" &&
+    typeof files["forEach"] === "function" &&
+    typeof files["size"] === "number" &&
+    typeof value["unsafeDropped"] === "number"
+  );
+}
+
+async function safeShow(
+  deps: AdvisoryCommandDeps,
+  sessionID: string,
+  text: string,
+): Promise<void> {
+  try {
+    await deps.show(sessionID, text);
+  } catch {
+    // The display channel is best-effort and must not fail the host command.
+  }
+}
+
+export async function registerAdvisoryCommands(
+  context: AdvisoryCommandContext,
+  deps: AdvisoryCommandDeps,
+): Promise<{ dispose: () => Promise<void> }> {
+  const registrations: Array<{ dispose(): Promise<void> }> = [];
+  try {
+    const existing = commandNames(await context.command.list());
+    registrations.push(
+      await context.command.transform((editor) => {
+        for (const [name, description] of COMMANDS) {
+          if (existing.has(name)) continue;
+          editor.add({
+            name,
+            description,
+            execute: async ({ sessionID }): Promise<void> => {
+              try {
+                if (name === "justice-on") {
+                  const baseline = await deps.git.snapshot(new AbortController().signal);
+                  deps.sessions.turnOn(sessionID, baseline);
+                  await safeShow(deps, sessionID, "Daily Advisory is ON (advisory only).");
+                  return;
+                }
+                if (name === "justice-off") {
+                  deps.sessions.turnOff(sessionID);
+                  await safeShow(deps, sessionID, "Daily Advisory is OFF.");
+                  return;
+                }
+                if (name === "justice-status") {
+                  const state = deps.sessions.isOn(sessionID) ? "READY" : "OFF";
+                  await safeShow(
+                    deps,
+                    sessionID,
+                    [
+                      `Daily Advisory: ${state}`,
+                      `version=${deps.version}`,
+                      "features=per-session observation, read-only report, candidate plan scope",
+                      `Strict Assurance=${deps.strictState}`,
+                      "Advisory only; not Strict Assurance",
+                    ].join("\n"),
+                  );
+                  return;
+                }
+                if (name === "justice-review") {
+                  await safeShow(deps, sessionID, await deps.reviewSummary(sessionID));
+                  return;
+                }
+
+                const snapshot = deps.sessions.snapshot(sessionID);
+                const nowGit = await deps.git.snapshot(new AbortController().signal);
+                let planScope: readonly string[] | null = null;
+                if (snapshot !== null && isGitSnapshot(snapshot.baseline)) {
+                  const touched = computeTouchedPaths(snapshot.baseline, nowGit);
+                  const planPaths = touched?.filter((path) => PLAN_PATH_REGEX.test(path)) ?? [];
+                  if (planPaths.length === 1) {
+                    const planPath = planPaths[0];
+                    if (planPath !== undefined) {
+                      const planText = await deps.readPlan(planPath);
+                      planScope = extractPlanScope(planText);
+                    }
+                  }
+                }
+                await safeShow(
+                  deps,
+                  sessionID,
+                  formatAdvisoryReport(buildAdvisoryReport(snapshot, nowGit, planScope)),
+                );
+              } catch {
+                await safeShow(deps, sessionID, "Daily Advisory unavailable.");
+              }
+            },
+          });
+        }
+      }),
+    );
+    registrations.push(
+      await context.tool.hook("execute.before", (input) => deps.sessions.observe(input, "BEFORE")),
+    );
+    registrations.push(
+      await context.tool.hook("execute.after", (input) => deps.sessions.observe(input, "AFTER")),
+    );
+  } catch {
+    await Promise.allSettled(registrations.reverse().map((registration) => registration.dispose()));
+    throw new Error("Daily Advisory command registration unavailable");
+  }
+
+  let disposed = false;
+  return {
+    dispose: async (): Promise<void> => {
+      if (disposed) return;
+      disposed = true;
+      await Promise.allSettled(registrations.reverse().map((registration) => registration.dispose()));
+    },
+  };
+}

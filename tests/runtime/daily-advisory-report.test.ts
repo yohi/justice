@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildAdvisoryReport,
+  computeTouchedPaths,
   PLAN_PATH_REGEX,
   createAdvisoryGitPort,
   formatAdvisoryReport,
@@ -21,6 +22,22 @@ import {
 function git(head: string, files: Record<string, string>, unsafeDropped = 0): GitSnapshot {
   return { state: "OK", head, files: new Map(Object.entries(files)), unsafeDropped };
 }
+
+describe("computeTouchedPaths", () => {
+  it("returns sorted changed, added, and removed paths", () => {
+    expect(
+      computeTouchedPaths(
+        git("h1", { "same.ts": "same", "changed.ts": "old", "removed.ts": "old" }),
+        git("h1", { "same.ts": "same", "changed.ts": "new", "added.ts": "new" }),
+      ),
+    ).toEqual(["added.ts", "changed.ts", "removed.ts"]);
+  });
+
+  it("returns null when either snapshot is unavailable", () => {
+    expect(computeTouchedPaths({ state: "UNAVAILABLE" }, git("h1", {}))).toBeNull();
+    expect(computeTouchedPaths(git("h1", {}), { state: "UNAVAILABLE" })).toBeNull();
+  });
+});
 
 function snap(over: Partial<EpochSnapshot> & { baseline?: unknown } = {}): EpochSnapshot {
   return {

@@ -11,6 +11,14 @@ import {
   registerDailyAssurance,
   type DailyRuntimeResult,
 } from "./runtime/daily-superpowers";
+import {
+  createAdvisoryGitPort,
+} from "./runtime/daily-advisory-report";
+import { createAdvisorySessions } from "./runtime/daily-advisory-session";
+import {
+  registerAdvisoryCommands,
+  type AdvisoryCommandContext,
+} from "./runtime/daily-advisory-commands";
 import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-adapter";
 
 /**
@@ -179,6 +187,48 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         const registration = await context.tool.transform((editor: ToolEditor): void => {
           editor.add(tool);
         });
+        let advisory: { readonly dispose: () => Promise<void> } | undefined;
+        try {
+          const directory: unknown = context.location?.directory;
+          if (typeof directory === "string" && directory.length > 0) {
+            const git = createAdvisoryGitPort(directory);
+            const sessions = createAdvisorySessions();
+            advisory = await registerAdvisoryCommands(
+              context as unknown as AdvisoryCommandContext,
+              {
+                sessions,
+                git,
+                show: async (sessionID, text) => {
+                  await context.session.synthetic({ sessionID, text });
+                },
+                readPlan: (relPath) => git.readPlanFile(relPath, new AbortController().signal),
+                version: typeof context.app?.version === "string" ? context.app.version : "unknown",
+                reviewSummary: async () => {
+                  await adapter.ensureInitialized();
+                  const justice = adapter.getJustice();
+                  if (justice === null) return "Justice not initialized.";
+                  const result = await executeJusticeReviewTool({
+                    logReader: justice.getObservationHandler().getLogStore(),
+                    args: {},
+                    requestApproval: denyApproval,
+                    log: adapter.log.bind(adapter),
+                  });
+                  const content = toV2Result(result).content;
+                  if (typeof content === "string") return content;
+                  return (
+                    content
+                      ?.filter((part) => part.type === "text")
+                      .map((part) => part.text)
+                      .join("\n") ?? "No review summary available."
+                  );
+                },
+                strictState: "OFF",
+              },
+            );
+          }
+        } catch {
+          // fail-open: Advisory registration is independent of review and Assurance.
+        }
         let daily: { readonly dispose: () => Promise<void> } | undefined;
         try {
           const runtime = await createDailyRuntime(context);
@@ -194,6 +244,11 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
             await daily?.dispose();
           } catch {
             /* fail-open: Daily cleanup failure must not block the review handle */
+          }
+          try {
+            await advisory?.dispose();
+          } catch {
+            /* fail-open: Advisory cleanup failure must not block the review handle */
           }
           try {
             await registration.dispose();

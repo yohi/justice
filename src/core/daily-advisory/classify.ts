@@ -8,7 +8,10 @@ export type TestOutcome = "RED" | "GREEN" | "UNKNOWN";
  * substitution, redirection, or quoting).
  */
 const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
+  "bun run test",
   "bun test",
+  "npm test",
+  "npm run test",
   "vitest",
   "pytest",
   "cargo test",
@@ -34,12 +37,10 @@ export function deriveOutcome(
   isTestCommand: boolean,
   status: "COMPLETED" | "ERROR" | "INVALID",
   exitCode: number | null,
-  executionVerified = false,
 ): TestOutcome {
   if (
-    !executionVerified ||
     !isTestCommand ||
-    status === "INVALID" ||
+    status !== "COMPLETED" ||
     exitCode === null ||
     !Number.isInteger(exitCode)
   ) {

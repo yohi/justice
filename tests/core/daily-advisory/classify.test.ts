@@ -7,7 +7,10 @@ import {
 
 describe("classifyTestCommand", () => {
   it.each([
+    "bun run test",
     "bun test",
+    "npm test",
+    "npm run test",
     "vitest",
     "pytest",
     "cargo test",
@@ -20,7 +23,6 @@ describe("classifyTestCommand", () => {
 
   it.each([
     "echo bun run test",
-    "bun run test",
     "bun run test && rm -rf x",
     "bun run test | tee out",
     "bun run test; ls",
@@ -31,7 +33,6 @@ describe("classifyTestCommand", () => {
     "vitest --version",
     "vitest list",
     "pytest --collect-only",
-    "npm run test",
     "",
   ])("rejects %s", (cmd) => {
     expect(classifyTestCommand(cmd)).toBe(false);
@@ -44,10 +45,8 @@ describe("classifyTestCommand", () => {
 
 describe("deriveOutcome", () => {
   it("maps exit codes", () => {
-    expect(deriveOutcome(true, "COMPLETED", 0, true)).toBe("GREEN");
-    expect(deriveOutcome(true, "ERROR", 1, true)).toBe("RED");
-    expect(deriveOutcome(true, "COMPLETED", 2, true)).toBe("RED");
-    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("GREEN");
+    expect(deriveOutcome(true, "COMPLETED", 2)).toBe("RED");
     expect(deriveOutcome(true, "ERROR", 1)).toBe("UNKNOWN");
   });
   it("is UNKNOWN for non-test commands or non-integer exit codes", () => {

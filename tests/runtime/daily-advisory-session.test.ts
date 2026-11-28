@@ -122,7 +122,7 @@ describe("createAdvisorySessions", () => {
   it("classifies test commands and keeps one event per callId across AFTER", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
-    const test = hook("a", "t1", { input: { command: "bun test tests/x.test.ts" } });
+    const test = hook("a", "t1", { input: { command: "bun run test tests/x.test.ts" } });
     s.observe(test, "BEFORE");
     expect(s.snapshot("a")?.events).toEqual([
       { callId: "t1", tool: "shell", kind: "TEST", outcome: null },
@@ -130,7 +130,7 @@ describe("createAdvisorySessions", () => {
     s.observe({ ...test, status: "completed", result: { metadata: { exitCode: 0 } } }, "AFTER");
     const events = s.snapshot("a")?.events ?? [];
     expect(events).toHaveLength(1);
-    expect(events[0]?.outcome).toBe("UNKNOWN");
+    expect(events[0]?.outcome).toBe("GREEN");
   });
 
   it("maps exit codes: nonzero RED, exit alias, non-integer UNKNOWN", () => {
@@ -148,7 +148,7 @@ describe("createAdvisorySessions", () => {
     );
     s.observe(hook("a", "u2", { ...base, status: "error", error: "boom" }), "AFTER");
     const o = Object.fromEntries((s.snapshot("a")?.events ?? []).map((e) => [e.callId, e.outcome]));
-    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "UNKNOWN" });
+    expect(o).toEqual({ r: "RED", u1: "UNKNOWN", u2: "UNKNOWN" });
   });
 
   it("maps unsupported completion statuses to UNKNOWN outcomes", () => {
@@ -239,7 +239,7 @@ describe("createAdvisorySessions", () => {
     const snap = s.snapshot("a");
     expect(snap?.truncated).toBe(true);
     expect(snap?.events.length).toBe(ADVISORY_BUFFER_CAP);
-    expect(snap?.events[0]?.outcome).toBe("UNKNOWN");
+    expect(snap?.events[0]?.outcome).toBe("GREEN");
     expect(snap?.events.some((e) => e.callId === "dropped")).toBe(false);
   });
 
