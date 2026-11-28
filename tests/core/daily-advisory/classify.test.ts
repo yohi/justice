@@ -80,6 +80,7 @@ describe("extractPlanScope", () => {
   it("returns null for prose or trailing text", () => {
     expect(extractPlanScope("- Create: `a.ts` (new file)")).toBeNull();
     expect(extractPlanScope("- Test: run the suite")).toBeNull();
+    expect(extractPlanScope("- Create: `unterminated")).toBeNull();
   });
   it("dedupes preserving first-seen order", () => {
     expect(extractPlanScope("- Modify: a.ts\n- Create: b.ts\n- Test: a.ts")).toEqual(["a.ts", "b.ts"]);

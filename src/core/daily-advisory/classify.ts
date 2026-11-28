@@ -32,10 +32,10 @@ export function classifyTestCommand(commandText: unknown): boolean {
 
 export function deriveOutcome(
   isTestCommand: boolean,
-  _status: "COMPLETED" | "ERROR" | "INVALID",
+  status: "COMPLETED" | "ERROR" | "INVALID",
   exitCode: number | null,
 ): TestOutcome {
-  if (!isTestCommand || exitCode === null || !Number.isInteger(exitCode)) {
+  if (!isTestCommand || status === "INVALID" || exitCode === null || !Number.isInteger(exitCode)) {
     return "UNKNOWN";
   }
   return exitCode === 0 ? "GREEN" : "RED";

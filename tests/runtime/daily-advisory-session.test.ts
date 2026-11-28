@@ -117,6 +117,19 @@ describe("createAdvisorySessions", () => {
     expect(o).toEqual({ r: "RED", u1: "UNKNOWN", u2: "UNKNOWN" });
   });
 
+  it("maps unsupported completion statuses to UNKNOWN outcomes", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    const test = hook("a", "invalid-status", {
+      input: { command: "bun test" },
+      status: "unexpected",
+      result: { metadata: { exitCode: 0 } },
+    });
+    s.observe(test, "BEFORE");
+    s.observe(test, "AFTER");
+    expect(s.snapshot("a")?.events[0]?.outcome).toBe("UNKNOWN");
+  });
+
   it("classifies non-shell tools as OTHER even with a test-like command", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
@@ -226,6 +239,11 @@ describe("createAdvisorySessions", () => {
     expect(first.files.has("g")).toBe(false);
     expect(first.files.size).toBe(1);
     expect([...first.files]).toEqual([["f", "1"]]);
+    expect([...first.files.keys()]).toEqual(["f"]);
+    expect([...first.files.values()]).toEqual(["1"]);
+    const entries: Array<[string, string]> = [];
+    first.files.forEach((value, key) => entries.push([key, value]));
+    expect(entries).toEqual([["f", "1"]]);
     expect(first.list).toEqual(["a"]);
     expect(() => {
       first.head = "y";

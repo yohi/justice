@@ -109,7 +109,7 @@ function computeTouched(baseline: OkGit, now: OkGit): { touched: string[]; preOn
   baseline.files.forEach((_hash, path) => {
     if (!now.files.has(path)) touched.push(path);
   });
-  touched.sort();
+  touched.sort((left, right) => left.localeCompare(right, "en"));
   return { touched, preOn };
 }
 
@@ -307,7 +307,7 @@ const defaultRunner: AdvisoryGitRunner = (file, args, options) =>
         windowsHide: true,
       },
       (error, stdout) => {
-        if (error !== null) reject(error);
+        if (error !== null) reject(error instanceof Error ? error : new Error(String(error)));
         else resolve(stdout);
       },
     );

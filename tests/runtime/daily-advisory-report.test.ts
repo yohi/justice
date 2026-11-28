@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildAdvisoryReport,
   PLAN_PATH_REGEX,
@@ -460,4 +464,47 @@ describe("createAdvisoryGitPort", () => {
     expect(r.reasons).toContain("TOO_MANY_CHANGES");
     expect(r.reasons).toContain("GIT_UNAVAILABLE");
   });
+
+  // The paths below are confined to a fresh mkdtemp fixture and removed in finally.
+  /* eslint-disable security/detect-non-literal-fs-filename */
+  it("uses the real read-only git and filesystem adapters", async () => {
+    const root = await mkdtemp(join(tmpdir(), "justice-advisory-git-"));
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      await mkdir(join(root, "docs/superpowers/plans"), { recursive: true });
+      await writeFile(join(root, "docs/superpowers/plans/task.md"), "# Plan");
+      await writeFile(join(root, "src.ts"), "content");
+      await symlink("src.ts", join(root, "link.ts"));
+      execFileSync("git", ["add", "docs/superpowers/plans/task.md"], { cwd: root });
+      execFileSync(
+        "git",
+        ["-c", "user.name=Justice Test", "-c", "user.email=justice@example.test", "commit", "--quiet", "-m", "seed"],
+        { cwd: root },
+      );
+
+      const port = createAdvisoryGitPort(root);
+      const snapshot = await port.snapshot(new AbortController().signal);
+      expect(snapshot.state).toBe("OK");
+      if (snapshot.state !== "OK") return;
+      expect(snapshot.files.has("src.ts")).toBe(true);
+      expect(snapshot.files.has("link.ts")).toBe(true);
+      expect(await port.readPlanFile("docs/superpowers/plans/task.md", new AbortController().signal))
+        .toBe("# Plan");
+      expect(await port.readPlanFile("docs/superpowers/plans/missing.md", new AbortController().signal))
+        .toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns UNAVAILABLE when the default git runner cannot find a repository", async () => {
+    const root = await mkdtemp(join(tmpdir(), "justice-advisory-not-git-"));
+    try {
+      expect(await createAdvisoryGitPort(root).snapshot(new AbortController().signal))
+        .toEqual({ state: "UNAVAILABLE" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  /* eslint-enable security/detect-non-literal-fs-filename */
 });
