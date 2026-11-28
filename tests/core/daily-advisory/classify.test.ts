@@ -7,15 +7,12 @@ import {
 
 describe("classifyTestCommand", () => {
   it.each([
-    "bun run test",
     "bun test",
     "vitest",
     "pytest",
-    "npm test",
-    "npm run test",
     "cargo test",
     "go test",
-    "  bun run test tests/core/x.test.ts  ",
+    "  bun test tests/core/x.test.ts  ",
     "go test ./...",
   ])("accepts %s", (cmd) => {
     expect(classifyTestCommand(cmd)).toBe(true);
@@ -23,27 +20,35 @@ describe("classifyTestCommand", () => {
 
   it.each([
     "echo bun run test",
+    "bun run test",
     "bun run test && rm -rf x",
     "bun run test | tee out",
     "bun run test; ls",
     "bun run test $(whoami)",
     "bun run testing",
     "cat vitest",
+    "bun run test --help",
+    "vitest --version",
+    "vitest list",
+    "pytest --collect-only",
+    "npm run test",
     "",
   ])("rejects %s", (cmd) => {
     expect(classifyTestCommand(cmd)).toBe(false);
   });
 
-  it.each([42, null, undefined, {}, ["bun test"]])("rejects non-string %s", (v) => {
+  it.each([42, null, undefined, {}])("rejects non-string %s", (v) => {
     expect(classifyTestCommand(v)).toBe(false);
   });
 });
 
 describe("deriveOutcome", () => {
   it("maps exit codes", () => {
-    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("GREEN");
-    expect(deriveOutcome(true, "ERROR", 1)).toBe("RED");
-    expect(deriveOutcome(true, "COMPLETED", 2)).toBe("RED");
+    expect(deriveOutcome(true, "COMPLETED", 0, true)).toBe("GREEN");
+    expect(deriveOutcome(true, "ERROR", 1, true)).toBe("RED");
+    expect(deriveOutcome(true, "COMPLETED", 2, true)).toBe("RED");
+    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "ERROR", 1)).toBe("UNKNOWN");
   });
   it("is UNKNOWN for non-test commands or non-integer exit codes", () => {
     expect(deriveOutcome(false, "COMPLETED", 0)).toBe("UNKNOWN");
@@ -83,7 +88,10 @@ describe("extractPlanScope", () => {
     expect(extractPlanScope("- Create: `unterminated")).toBeNull();
   });
   it("dedupes preserving first-seen order", () => {
-    expect(extractPlanScope("- Modify: a.ts\n- Create: b.ts\n- Test: a.ts")).toEqual(["a.ts", "b.ts"]);
+    expect(extractPlanScope("- Modify: a.ts\n- Create: b.ts\n- Test: a.ts")).toEqual([
+      "a.ts",
+      "b.ts",
+    ]);
   });
   it("rejects backslash and traversal, normalizes ./", () => {
     expect(extractPlanScope("- Create: `a\\b`")).toBeNull();

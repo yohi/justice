@@ -8,21 +8,21 @@ export type TestOutcome = "RED" | "GREEN" | "UNKNOWN";
  * substitution, redirection, or quoting).
  */
 const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
-  "bun run test",
   "bun test",
   "vitest",
   "pytest",
-  "npm test",
-  "npm run test",
   "cargo test",
   "go test",
 ];
 const SAFE_ARGS_REGEX = /^[\w./:@=, -]*$/u;
+const NON_EXECUTING_TEST_ARGS =
+  /(?:^|\s)(?:--help|-h|--version|-V|--list|--list-tests|list|--collect-only|--dry-run)(?:\s|$)/iu;
 
 // Note: runner flags/arguments are not vetted beyond a safe character set.
 export function classifyTestCommand(commandText: unknown): boolean {
   if (typeof commandText !== "string") return false;
   const text = commandText.trim();
+  if (NON_EXECUTING_TEST_ARGS.test(text)) return false;
   return TEST_COMMAND_PREFIXES.some((prefix) => {
     if (!text.startsWith(prefix)) return false;
     const rest = text.slice(prefix.length);
@@ -34,8 +34,15 @@ export function deriveOutcome(
   isTestCommand: boolean,
   status: "COMPLETED" | "ERROR" | "INVALID",
   exitCode: number | null,
+  executionVerified = false,
 ): TestOutcome {
-  if (!isTestCommand || status === "INVALID" || exitCode === null || !Number.isInteger(exitCode)) {
+  if (
+    !executionVerified ||
+    !isTestCommand ||
+    status === "INVALID" ||
+    exitCode === null ||
+    !Number.isInteger(exitCode)
+  ) {
     return "UNKNOWN";
   }
   return exitCode === 0 ? "GREEN" : "RED";
@@ -46,7 +53,7 @@ const SAFE_PATH_REGEX = /^[\w./@-]+$/u;
 
 function stripBullet(line: string): string {
   const t = line.trim();
-  return (t.startsWith("- ") || t.startsWith("* ")) ? t.slice(2).trim() : t;
+  return t.startsWith("- ") || t.startsWith("* ") ? t.slice(2).trim() : t;
 }
 
 function isLineSuffix(text: string): boolean {

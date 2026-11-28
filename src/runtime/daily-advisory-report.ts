@@ -13,7 +13,12 @@ import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import type { EpochSnapshot } from "./daily-advisory-session";
 
 export type GitSnapshot =
-  | Readonly<{ state: "OK"; head: string; files: ReadonlyMap<string, string>; unsafeDropped: number }>
+  | Readonly<{
+      state: "OK";
+      head: string;
+      files: ReadonlyMap<string, string>;
+      unsafeDropped: number;
+    }>
   | Readonly<{ state: "UNAVAILABLE"; reason?: "TOO_MANY_CHANGES" }>;
 
 /** The only path shape `readPlanFile` accepts (no `m` flag; `$` cannot match before a trailing newline here). */
@@ -52,9 +57,17 @@ export type AdvisoryReport = Readonly<{
   ownerAuthorityStatus: "NOT_PROVEN";
   coverageCompleteness: "NOT_ESTABLISHED";
   taskBoundary: "UNKNOWN";
-  redGreen: Readonly<{ red: number; green: number; state: "OBSERVED" | "NOT_OBSERVED" | "UNKNOWN" }>;
+  redGreen: Readonly<{
+    red: number;
+    green: number;
+    state: "OBSERVED" | "NOT_OBSERVED" | "UNKNOWN";
+  }>;
   scope: "WITHIN_SCOPE" | "OUTSIDE_SCOPE" | "UNKNOWN";
-  changeSet: Readonly<{ attribution: "ATTRIBUTED" | "UNKNOWN"; touchedCount: number; preOnDirtyCount: number }>;
+  changeSet: Readonly<{
+    attribution: "ATTRIBUTED" | "UNKNOWN";
+    touchedCount: number;
+    preOnDirtyCount: number;
+  }>;
   reasons: ReadonlyArray<AdvisoryReason>;
 }>;
 
@@ -81,7 +94,8 @@ function narrowBaseline(value: unknown): GitSnapshot | null {
     typeof files["has"] !== "function" ||
     typeof files["forEach"] !== "function" ||
     typeof files["size"] !== "number"
-  ) return null;
+  )
+    return null;
   const view = files as unknown as ReadonlyMap<unknown, unknown>;
   let valid = true;
   view.forEach((v, k) => {
@@ -96,7 +110,9 @@ function hasUnreadable(files: ReadonlyMap<string, string>): boolean {
   files.forEach((hash) => {
     hashes.push(hash);
   });
-  return hashes.includes("UNREADABLE");
+  return hashes.some(
+    (hash) => hash === "UNREADABLE" || hash.startsWith("TOO_LARGE:") || hash.startsWith("NONFILE:"),
+  );
 }
 
 function computeTouched(baseline: OkGit, now: OkGit): { touched: string[]; preOn: number } {
@@ -150,13 +166,18 @@ export function buildAdvisoryReport(
   const green = tests.filter((e) => e.outcome === "GREEN").length;
   const anyUnknown = tests.some((e) => e.outcome === null || e.outcome === "UNKNOWN");
   if (anyUnknown) add("TEST_OUTCOME_UNKNOWN");
-  const redGreenState = tests.length === 0
-    ? "NOT_OBSERVED"
-    : anyUnknown || snapshot.truncated ? "UNKNOWN" : "OBSERVED";
+  const redGreenState =
+    tests.length === 0 ? "NOT_OBSERVED" : anyUnknown || snapshot.truncated ? "UNKNOWN" : "OBSERVED";
 
   let attributable = true;
-  if (snapshot.foreignActivity) { add("FOREIGN_ACTIVITY"); attributable = false; }
-  if (snapshot.otherOnSessions) { add("OTHER_SESSION_ON"); attributable = false; }
+  if (snapshot.foreignActivity) {
+    add("FOREIGN_ACTIVITY");
+    attributable = false;
+  }
+  if (snapshot.otherOnSessions) {
+    add("OTHER_SESSION_ON");
+    attributable = false;
+  }
 
   const baseline = narrowBaseline(snapshot.baseline);
   let touchedCount = 0;
@@ -168,10 +189,14 @@ export function buildAdvisoryReport(
     attributable = false;
   } else if (baseline.state === "UNAVAILABLE" || nowGit.state === "UNAVAILABLE") {
     add("GIT_UNAVAILABLE");
-    if (nowGit.state === "UNAVAILABLE" && nowGit.reason === "TOO_MANY_CHANGES") add("TOO_MANY_CHANGES");
+    if (nowGit.state === "UNAVAILABLE" && nowGit.reason === "TOO_MANY_CHANGES")
+      add("TOO_MANY_CHANGES");
     attributable = false;
   } else {
-    if (baseline.head !== nowGit.head) { add("HEAD_CHANGED"); attributable = false; }
+    if (baseline.head !== nowGit.head) {
+      add("HEAD_CHANGED");
+      attributable = false;
+    }
     if (baseline.unsafeDropped > 0 || nowGit.unsafeDropped > 0) {
       add("UNSAFE_PATH_DROPPED");
       attributable = false;
@@ -200,9 +225,10 @@ export function buildAdvisoryReport(
     if (touched.length === 0) add("NO_CHANGES_OBSERVED");
     if (planScope === null || planScope.length === 0) add("PLAN_SCOPE_UNAVAILABLE");
     else if (touched.length > 0) {
-      scope = compareCandidatePaths(planScope, touched).comparison === "WITHIN_CANDIDATE_SCOPE"
-        ? "WITHIN_SCOPE"
-        : "OUTSIDE_SCOPE";
+      scope =
+        compareCandidatePaths(planScope, touched).comparison === "WITHIN_CANDIDATE_SCOPE"
+          ? "WITHIN_SCOPE"
+          : "OUTSIDE_SCOPE";
     }
   }
 
@@ -252,11 +278,16 @@ export type AdvisoryGitRunner = (
   }>,
 ) => Promise<string>;
 
+type AdvisoryFileStat = Readonly<{
+  kind: "FILE" | "DIRECTORY" | "SYMLINK" | "OTHER";
+  size: number;
+  mtimeMs: number;
+  mode: number;
+}>;
+
 export interface AdvisoryFileReader {
   /** Must not follow symlinks. Rejects with `code: "ENOENT"` for a missing path. */
-  stat(absolutePath: string): Promise<
-    Readonly<{ kind: "FILE" | "DIRECTORY" | "SYMLINK" | "OTHER"; size: number; mtimeMs: number }>
-  >;
+  stat(absolutePath: string): Promise<AdvisoryFileStat>;
   readlink(absolutePath: string): Promise<string>;
   /** Reads up to maxBytes + 1 bytes (so callers can detect overflow). */
   read(absolutePath: string, maxBytes: number, signal: AbortSignal): Promise<Buffer>;
@@ -276,7 +307,9 @@ const BASE_GIT_ENV: Readonly<Record<string, string>> = Object.freeze({
   LC_ALL: "C",
 });
 /** Fixed env plus HOME / XDG_CONFIG_HOME (user git config, e.g. core.excludesFile) when non-empty. Nothing else is forwarded. */
-function buildGitEnv(hostEnv: Readonly<Record<string, string | undefined>>): Record<string, string> {
+function buildGitEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
   const env: Record<string, string> = { ...BASE_GIT_ENV };
   const home = hostEnv["HOME"];
   if (typeof home === "string" && home !== "") env["HOME"] = home;
@@ -286,10 +319,19 @@ function buildGitEnv(hostEnv: Readonly<Record<string, string | undefined>>): Rec
 }
 
 const STATUS_ARGS: ReadonlyArray<string> = [
-  "--no-optional-locks", "-c", "core.fsmonitor=false", "status",
-  "--porcelain=v1", "-z", "--untracked-files=all",
+  "--no-optional-locks",
+  "-c",
+  "core.fsmonitor=false",
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--untracked-files=all",
 ];
-const TOPLEVEL_ARGS: ReadonlyArray<string> = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
+const TOPLEVEL_ARGS: ReadonlyArray<string> = [
+  "--no-optional-locks",
+  "rev-parse",
+  "--show-toplevel",
+];
 const HEAD_ARGS: ReadonlyArray<string> = ["--no-optional-locks", "rev-parse", "HEAD"];
 
 const defaultRunner: AdvisoryGitRunner = (file, args, options) =>
@@ -316,14 +358,38 @@ const defaultRunner: AdvisoryGitRunner = (file, args, options) =>
 // Paths reaching the reader are already validated by normalizeSafeRelativePath.
 const fsOps = { lstat: fsPromises.lstat, open: fsPromises.open, readlink: fsPromises.readlink };
 
+async function assertNoSymlinkParents(absolutePath: string): Promise<void> {
+  if (!absolutePath.startsWith("/")) throw new Error("path is not absolute");
+  const parts = absolutePath.split("/").filter(Boolean);
+  let current = "/";
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part);
+    const info = await fsOps.lstat(current);
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error("unsafe parent path");
+    }
+  }
+}
+
 const defaultReader: AdvisoryFileReader = {
   async stat(absolutePath) {
+    await assertNoSymlinkParents(absolutePath);
     const s = await fsOps.lstat(absolutePath);
-    const kind = s.isSymbolicLink() ? "SYMLINK" : s.isDirectory() ? "DIRECTORY" : s.isFile() ? "FILE" : "OTHER";
-    return { kind, size: s.size, mtimeMs: s.mtimeMs };
+    const kind = s.isSymbolicLink()
+      ? "SYMLINK"
+      : s.isDirectory()
+        ? "DIRECTORY"
+        : s.isFile()
+          ? "FILE"
+          : "OTHER";
+    return { kind, size: s.size, mtimeMs: s.mtimeMs, mode: s.mode & 0o7777 };
   },
-  readlink: (absolutePath) => fsOps.readlink(absolutePath),
+  async readlink(absolutePath) {
+    await assertNoSymlinkParents(absolutePath);
+    return fsOps.readlink(absolutePath);
+  },
   async read(absolutePath, maxBytes, signal) {
+    await assertNoSymlinkParents(absolutePath);
     const handle = await fsOps.open(
       absolutePath,
       fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
@@ -346,26 +412,33 @@ const defaultReader: AdvisoryFileReader = {
 };
 
 /** Parses `status --porcelain=v1 -z`; records the destination and, for renames only, the origin path. */
-function parseStatusPaths(output: string): string[] | null {
-  if (output === "") return [];
+function parseStatusPaths(output: string): { paths: string[]; staged: boolean } | null {
+  if (output === "") return { paths: [], staged: false };
   if (!output.endsWith("\0")) return null;
   const queue = output.slice(0, -1).split("\0");
   const paths: string[] = [];
+  let staged = false;
   for (let field = queue.shift(); field !== undefined; field = queue.shift()) {
     if (field.length < 4 || field.at(2) !== " ") return null;
-    paths.push(field.slice(3));
     const code = field.slice(0, 2);
+    if (!/^[ MADRCUT?]{2}$/u.test(code)) return null;
+    if (code[0] !== " " && code !== "??") staged = true;
+    const path = field.slice(3);
+    if (path === "") return null;
+    paths.push(path);
     if (code.includes("R") || code.includes("C")) {
       const origin = queue.shift();
       if (origin === undefined || origin === "") return null;
       if (code.includes("R")) paths.push(origin); // a copy's origin is unchanged
     }
   }
-  return paths;
+  return { paths, staged };
 }
 
 function isEnoent(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+  return (
+    typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT"
+  );
 }
 
 async function hashFile(
@@ -377,13 +450,15 @@ async function hashFile(
     const info = await reader.stat(absolutePath);
     if (info.kind === "SYMLINK") {
       const target = await reader.readlink(absolutePath);
-      return createHash("sha256").update(`symlink:${target}`).digest("hex");
+      return createHash("sha256").update(`symlink:${info.mode}:${target}`).digest("hex");
     }
     if (info.kind !== "FILE") return `NONFILE:${info.kind}:${info.mtimeMs}`;
+    if (!Number.isInteger(info.mode) || info.mode < 0 || info.mode > 0o7777) return "UNREADABLE";
     if (info.size > MAX_HASH_FILE_BYTES) return `TOO_LARGE:${info.size}:${info.mtimeMs}`;
     const content = await reader.read(absolutePath, MAX_HASH_FILE_BYTES, signal);
-    if (content.byteLength > MAX_HASH_FILE_BYTES) return `TOO_LARGE:${content.byteLength}:${info.mtimeMs}`;
-    return createHash("sha256").update(content).digest("hex");
+    if (content.byteLength > MAX_HASH_FILE_BYTES)
+      return `TOO_LARGE:${content.byteLength}:${info.mtimeMs}`;
+    return createHash("sha256").update(`file:${info.mode}:`).update(content).digest("hex");
   } catch (error) {
     return isEnoent(error) ? "ABSENT" : "UNREADABLE";
   }
@@ -444,14 +519,17 @@ export function createAdvisoryGitPort(
           return { state: "UNAVAILABLE" };
         }
         const status = await runner("git", STATUS_ARGS, options);
-        const rawPaths = parseStatusPaths(status);
-        if (rawPaths === null) return { state: "UNAVAILABLE" };
-        if (rawPaths.length > MAX_FILES) return { state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" };
+        const parsedStatus = parseStatusPaths(status);
+        if (parsedStatus === null || parsedStatus.staged) return { state: "UNAVAILABLE" };
+        const rawPaths = parsedStatus.paths;
+        if (rawPaths.length > MAX_FILES)
+          return { state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" };
 
         const files = new Map<string, string>();
         let unsafeDropped = 0;
         for (const raw of rawPaths) {
-          if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS) return { state: "UNAVAILABLE" };
+          if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
+            return { state: "UNAVAILABLE" };
           const safe = normalizeSafeRelativePath(raw);
           if (safe === null) {
             unsafeDropped += 1;
@@ -459,7 +537,8 @@ export function createAdvisoryGitPort(
           }
           files.set(safe, await hashFile(reader, join(top, safe), signal));
         }
-        if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS) return { state: "UNAVAILABLE" };
+        if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
+          return { state: "UNAVAILABLE" };
         return Object.freeze({ state: "OK", head, files, unsafeDropped });
       } catch {
         return { state: "UNAVAILABLE" };

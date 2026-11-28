@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -36,7 +36,10 @@ function snap(over: Partial<EpochSnapshot> & { baseline?: unknown } = {}): Epoch
 }
 
 const testEv = (outcome: AdvisoryEvent["outcome"], callId = "t"): AdvisoryEvent => ({
-  callId, tool: "shell", kind: "TEST", outcome,
+  callId,
+  tool: "shell",
+  kind: "TEST",
+  outcome,
 });
 
 describe("buildAdvisoryReport", () => {
@@ -70,14 +73,37 @@ describe("buildAdvisoryReport", () => {
   });
 
   it("counts pre-ON dirty file with changed hash as touched", () => {
-    const r = buildAdvisoryReport(snap({ baseline: git("h1", { "a.ts": "x" }) }), git("h1", { "a.ts": "z" }), null);
+    const r = buildAdvisoryReport(
+      snap({ baseline: git("h1", { "a.ts": "x" }) }),
+      git("h1", { "a.ts": "z" }),
+      null,
+    );
     expect(r.changeSet.touchedCount).toBe(1);
     expect(r.changeSet.preOnDirtyCount).toBe(0);
   });
 
   it("counts a pre-ON dirty file that was reverted as touched", () => {
-    const r = buildAdvisoryReport(snap({ baseline: git("h1", { "a.ts": "x" }) }), git("h1", {}), null);
+    const r = buildAdvisoryReport(
+      snap({ baseline: git("h1", { "a.ts": "x" }) }),
+      git("h1", {}),
+      null,
+    );
     expect(r.changeSet.touchedCount).toBe(1);
+  });
+
+  it("does not attribute matching incomplete file identities", () => {
+    for (const incompleteHash of ["UNREADABLE", "TOO_LARGE:10:42", "NONFILE:DIRECTORY:42"]) {
+      const incomplete = git("h1", { "large.bin": incompleteHash });
+      const r = buildAdvisoryReport(
+        snap({ baseline: incomplete }),
+        git("h1", { "large.bin": incompleteHash }),
+        ["large.bin"],
+      );
+
+      expect(r.changeSet.attribution).toBe("UNKNOWN");
+      expect(r.scope).toBe("UNKNOWN");
+      expect(r.reasons).toContain("UNHASHABLE_PATH");
+    }
   });
 
   it("foreign activity / other sessions -> UNKNOWN attribution and scope", () => {
@@ -86,6 +112,25 @@ describe("buildAdvisoryReport", () => {
       expect(r.changeSet.attribution).toBe("UNKNOWN");
       expect(r.scope).toBe("UNKNOWN");
     }
+  });
+
+  it("keeps attribution and scope UNKNOWN after overlapping session turns OFF", () => {
+    const sessions = createAdvisorySessions();
+    sessions.turnOn("a", git("h1", {}));
+    sessions.turnOn("b", git("h1", {}));
+    sessions.observe(
+      { tool: "shell", sessionID: "b", id: "b-write", input: { command: "echo change" } },
+      "BEFORE",
+    );
+    const a = sessions.snapshot("a");
+    sessions.turnOff("b");
+
+    const report = buildAdvisoryReport(a, git("h1", { "src/a.ts": "changed" }), ["src/a.ts"]);
+
+    expect(a?.events).toEqual([]);
+    expect(report.changeSet.attribution).toBe("UNKNOWN");
+    expect(report.scope).toBe("UNKNOWN");
+    expect(report.reasons).toContain("OTHER_SESSION_ON");
   });
 
   it("head change -> UNKNOWN attribution", () => {
@@ -98,12 +143,23 @@ describe("buildAdvisoryReport", () => {
     const a = buildAdvisoryReport(snap(), { state: "UNAVAILABLE" }, null);
     expect(a.changeSet.attribution).toBe("UNKNOWN");
     expect(a.reasons).toContain("GIT_UNAVAILABLE");
-    const b = buildAdvisoryReport(snap({ baseline: { state: "UNAVAILABLE" } }), git("h1", {}), null);
+    const b = buildAdvisoryReport(
+      snap({ baseline: { state: "UNAVAILABLE" } }),
+      git("h1", {}),
+      null,
+    );
     expect(b.changeSet.attribution).toBe("UNKNOWN");
   });
 
   it("baseline narrowing failure -> UNKNOWN with BASELINE_UNAVAILABLE", () => {
-    for (const baseline of [undefined, null, 5, { head: "h1" }, { state: "OK", head: 1, files: new Map() }, { state: "OK", head: "h1", files: {} }]) {
+    for (const baseline of [
+      undefined,
+      null,
+      5,
+      { head: "h1" },
+      { state: "OK", head: 1, files: new Map() },
+      { state: "OK", head: "h1", files: {} },
+    ]) {
       const r = buildAdvisoryReport(snap({ baseline }), git("h1", {}), null);
       expect(r.changeSet.attribution).toBe("UNKNOWN");
       expect(r.reasons).toContain("BASELINE_UNAVAILABLE");
@@ -129,7 +185,9 @@ describe("buildAdvisoryReport", () => {
   });
 
   it("scope: out-of-plan touched file -> OUTSIDE_SCOPE", () => {
-    const r = buildAdvisoryReport(snap(), git("h1", { "src/a.ts": "x", "z.ts": "y" }), ["src/a.ts"]);
+    const r = buildAdvisoryReport(snap(), git("h1", { "src/a.ts": "x", "z.ts": "y" }), [
+      "src/a.ts",
+    ]);
     expect(r.scope).toBe("OUTSIDE_SCOPE");
   });
 
@@ -159,7 +217,11 @@ describe("buildAdvisoryReport", () => {
     const a = buildAdvisoryReport(snap(), git("h1", { "a.ts": "UNREADABLE" }), ["a.ts"]);
     expect(a.changeSet.attribution).toBe("UNKNOWN");
     expect(a.reasons).toContain("UNHASHABLE_PATH");
-    const b = buildAdvisoryReport(snap({ baseline: git("h1", { "a.ts": "UNREADABLE" }) }), git("h1", {}), ["a.ts"]);
+    const b = buildAdvisoryReport(
+      snap({ baseline: git("h1", { "a.ts": "UNREADABLE" }) }),
+      git("h1", {}),
+      ["a.ts"],
+    );
     expect(b.changeSet.attribution).toBe("UNKNOWN");
     expect(b.reasons).toContain("UNHASHABLE_PATH");
   });
@@ -196,8 +258,16 @@ describe("buildAdvisoryReport", () => {
   });
 
   it("redGreen states", () => {
-    expect(buildAdvisoryReport(snap(), git("h1", {}), null).redGreen).toEqual({ red: 0, green: 0, state: "NOT_OBSERVED" });
-    const ok = buildAdvisoryReport(snap({ events: [testEv("RED", "1"), testEv("GREEN", "2")] }), git("h1", {}), null);
+    expect(buildAdvisoryReport(snap(), git("h1", {}), null).redGreen).toEqual({
+      red: 0,
+      green: 0,
+      state: "NOT_OBSERVED",
+    });
+    const ok = buildAdvisoryReport(
+      snap({ events: [testEv("RED", "1"), testEv("GREEN", "2")] }),
+      git("h1", {}),
+      null,
+    );
     expect(ok.redGreen).toEqual({ red: 1, green: 1, state: "OBSERVED" });
     for (const o of ["UNKNOWN", null] as const) {
       const u = buildAdvisoryReport(snap({ events: [testEv(o)] }), git("h1", {}), null);
@@ -218,7 +288,11 @@ describe("buildAdvisoryReport", () => {
 
 describe("formatAdvisoryReport", () => {
   it("renders boundary fields, wording and no paths", () => {
-    const r = buildAdvisoryReport(snap({ truncated: true }), git("h1", { "secret/name.ts": "abc" }), ["secret/name.ts"]);
+    const r = buildAdvisoryReport(
+      snap({ truncated: true }),
+      git("h1", { "secret/name.ts": "abc" }),
+      ["secret/name.ts"],
+    );
     const text = formatAdvisoryReport(r);
     expect(text).toContain("formalVerdict=UNKNOWN");
     expect(text).toContain("ownerAuthorityStatus=NOT_PROVEN");
@@ -238,7 +312,12 @@ describe("createAdvisoryGitPort", () => {
   const baseSnap = (): EpochSnapshot => snap({ baseline: git(HEAD, {}) });
   const porcelain = (...f: string[]): string => `${f.join("\0")}\0`;
 
-  function runnerFor(status: string, head = "abc123def456abc123def456abc123def456abcd\n", calls: Array<{ args: ReadonlyArray<string>; opts: Record<string, unknown> }> = [], toplevel = "/repo"): AdvisoryGitRunner {
+  function runnerFor(
+    status: string,
+    head = "abc123def456abc123def456abc123def456abcd\n",
+    calls: Array<{ args: ReadonlyArray<string>; opts: Record<string, unknown> }> = [],
+    toplevel = "/repo",
+  ): AdvisoryGitRunner {
     return (_file, args, opts) => {
       calls.push({ args, opts: opts as unknown as Record<string, unknown> });
       if (args.includes("--show-toplevel")) return Promise.resolve(`${toplevel}\n`);
@@ -247,7 +326,9 @@ describe("createAdvisoryGitPort", () => {
     };
   }
   const enoent = (): Error => Object.assign(new Error("enoent"), { code: "ENOENT" });
-  const reader = (obj: Record<string, string | "DIR" | "LINK" | "ERR" | "BIG" | "OTHER">): AdvisoryFileReader => {
+  const reader = (
+    obj: Record<string, string | "DIR" | "LINK" | "ERR" | "BIG" | "OTHER">,
+  ): AdvisoryFileReader => {
     const contents = new Map(Object.entries(obj));
     const keyOf = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
     return {
@@ -255,13 +336,21 @@ describe("createAdvisoryGitPort", () => {
         const c = contents.get(keyOf(p));
         if (c === undefined) return Promise.reject(enoent());
         if (c === "ERR") return Promise.reject(new Error("eacces"));
-        const kind = c === "DIR" ? "DIRECTORY" : c === "LINK" ? "SYMLINK" : c === "OTHER" ? "OTHER" : "FILE";
-        return Promise.resolve({ kind, size: c === "BIG" ? 10_000_000_000 : 3, mtimeMs: 42 });
+        const kind =
+          c === "DIR" ? "DIRECTORY" : c === "LINK" ? "SYMLINK" : c === "OTHER" ? "OTHER" : "FILE";
+        return Promise.resolve({
+          kind,
+          size: c === "BIG" ? 10_000_000_000 : 3,
+          mtimeMs: 42,
+          mode: 0o644,
+        });
       },
       readlink: (p): Promise<string> => Promise.resolve(`target-of-${keyOf(p)}`),
       read: (p): Promise<Buffer> => {
         const c = contents.get(keyOf(p));
-        return c === "ERR" || c === undefined ? Promise.reject(new Error("x")) : Promise.resolve(Buffer.from(c));
+        return c === "ERR" || c === undefined
+          ? Promise.reject(new Error("x"))
+          : Promise.resolve(Buffer.from(c));
       },
     };
   };
@@ -269,7 +358,11 @@ describe("createAdvisoryGitPort", () => {
   it("uses fixed args, scrubbed env, no shell, and hashes dirty files", async () => {
     const calls: Array<{ args: ReadonlyArray<string>; opts: Record<string, unknown> }> = [];
     const port = createAdvisoryGitPort("/repo", {
-      runner: runnerFor(porcelain(" M a.ts", "?? b.ts"), "abc123def456abc123def456abc123def456abcd\n", calls),
+      runner: runnerFor(
+        porcelain(" M a.ts", "?? b.ts"),
+        "abc123def456abc123def456abc123def456abcd\n",
+        calls,
+      ),
       reader: reader({ "a.ts": "AAA", "b.ts": "BBB" }),
     });
     const s = await port.snapshot(signal);
@@ -281,24 +374,40 @@ describe("createAdvisoryGitPort", () => {
     expect(s.files.get("a.ts")).not.toBe(s.files.get("b.ts"));
     const status = calls.find((c) => c.args.includes("status"));
     expect(status?.args).toEqual([
-      "--no-optional-locks", "-c", "core.fsmonitor=false", "status",
-      "--porcelain=v1", "-z", "--untracked-files=all",
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
     ]);
     expect(status?.opts["cwd"]).toBe("/repo");
     const env = status?.opts["env"] as Record<string, string>;
     expect(env["GIT_OPTIONAL_LOCKS"]).toBe("0");
     expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
-    expect(Object.keys(env).filter((k) => k.startsWith("GIT_")).sort()).toEqual(
-      ["GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"],
-    );
+    expect(
+      Object.keys(env)
+        .filter((k) => k.startsWith("GIT_"))
+        .sort(),
+    ).toEqual(["GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"]);
     expect(status?.opts["timeout"]).toBeTypeOf("number");
     expect(status?.opts["maxBuffer"]).toBeTypeOf("number");
   });
 
   it("hashes/sentinels every listed path: large, unreadable, absent, dir, special, symlink", async () => {
     const port = createAdvisoryGitPort("/repo", {
-      runner: runnerFor(porcelain("?? big.bin", "?? bad.txt", "?? d", "?? l", "?? o", " D gone.ts", "?? l2")),
-      reader: reader({ "big.bin": "BIG", "bad.txt": "ERR", d: "DIR", l: "LINK", o: "OTHER", l2: "LINK" }),
+      runner: runnerFor(
+        porcelain("?? big.bin", "?? bad.txt", "?? d", "?? l", "?? o", " D gone.ts", "?? l2"),
+      ),
+      reader: reader({
+        "big.bin": "BIG",
+        "bad.txt": "ERR",
+        d: "DIR",
+        l: "LINK",
+        o: "OTHER",
+        l2: "LINK",
+      }),
     });
     const s = await port.snapshot(signal);
     if (s.state !== "OK") throw new Error("expected OK");
@@ -314,7 +423,9 @@ describe("createAdvisoryGitPort", () => {
 
   it("records both destination and origin of a rename, origin only of R not C", async () => {
     const port = createAdvisoryGitPort("/repo", {
-      runner: runnerFor(porcelain("R  src/ok.ts", "secret/old.ts", "C  src/copy.ts", "src/orig.ts")),
+      runner: runnerFor(
+        porcelain(" R src/ok.ts", "secret/old.ts", " C src/copy.ts", "src/orig.ts"),
+      ),
       reader: reader({ "ok.ts": "N", "copy.ts": "C" }),
     });
     const s = await port.snapshot(signal);
@@ -360,11 +471,22 @@ describe("createAdvisoryGitPort", () => {
 
   it("failure, abort and bad output -> UNAVAILABLE", async () => {
     const failing: AdvisoryGitRunner = () => Promise.reject(new Error("not a repo"));
-    expect(await createAdvisoryGitPort("/x", { runner: failing, reader: reader({}) }).snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(
+      await createAdvisoryGitPort("/x", { runner: failing, reader: reader({}) }).snapshot(signal),
+    ).toEqual({ state: "UNAVAILABLE" });
     const ac = new AbortController();
     ac.abort();
-    expect(await createAdvisoryGitPort("/x", { runner: runnerFor(""), reader: reader({}) }).snapshot(ac.signal)).toEqual({ state: "UNAVAILABLE" });
-    expect(await createAdvisoryGitPort("/x", { runner: runnerFor("", "not a sha!\n"), reader: reader({}) }).snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(
+      await createAdvisoryGitPort("/x", { runner: runnerFor(""), reader: reader({}) }).snapshot(
+        ac.signal,
+      ),
+    ).toEqual({ state: "UNAVAILABLE" });
+    expect(
+      await createAdvisoryGitPort("/x", {
+        runner: runnerFor("", "not a sha!\n"),
+        reader: reader({}),
+      }).snapshot(signal),
+    ).toEqual({ state: "UNAVAILABLE" });
   });
 
   it("hashes porcelain paths relative to the git toplevel when directory is a subdirectory", async () => {
@@ -372,7 +494,13 @@ describe("createAdvisoryGitPort", () => {
     const base = reader({ "a.ts": "AAA" });
     const port = createAdvisoryGitPort("/repo/sub", {
       runner: runnerFor(porcelain(" M sub/a.ts"), `${HEAD}\n`, [], "/repo"),
-      reader: { ...base, stat: (p) => { seen.push(p); return base.stat(p); } },
+      reader: {
+        ...base,
+        stat: (p) => {
+          seen.push(p);
+          return base.stat(p);
+        },
+      },
     });
     const s = await port.snapshot(signal);
     expect(s.state).toBe("OK");
@@ -380,16 +508,39 @@ describe("createAdvisoryGitPort", () => {
   });
 
   it("returns UNAVAILABLE when the toplevel is not absolute", async () => {
-    const port = createAdvisoryGitPort("/repo", { runner: runnerFor("", `${HEAD}\n`, [], "rel"), reader: reader({}) });
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerFor("", `${HEAD}\n`, [], "rel"),
+      reader: reader({}),
+    });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("returns UNAVAILABLE when the Git index differs from HEAD", async () => {
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerFor(porcelain("M  staged.ts")),
+      reader: reader({ "staged.ts": "worktree" }),
+    });
     expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
   });
 
   describe("readPlanFile", () => {
     const P = "docs/superpowers/plans/p.md";
-    function spyReader(kind: "FILE" | "SYMLINK" | "DIRECTORY", size: number, content = "# plan"): AdvisoryFileReader & { read: ReturnType<typeof vi.fn>; paths: string[] } {
+    function spyReader(
+      kind: "FILE" | "SYMLINK" | "DIRECTORY",
+      size: number,
+      content = "# plan",
+    ): AdvisoryFileReader & { read: ReturnType<typeof vi.fn>; paths: string[] } {
       const paths: string[] = [];
-      const read = vi.fn((p: string) => { paths.push(p); return Promise.resolve(Buffer.from(content)); });
-      return { stat: () => Promise.resolve({ kind, size, mtimeMs: 1 }), readlink: () => Promise.resolve("t"), read, paths };
+      const read = vi.fn((p: string) => {
+        paths.push(p);
+        return Promise.resolve(Buffer.from(content));
+      });
+      return {
+        stat: () => Promise.resolve({ kind, size, mtimeMs: 1, mode: 0o644 }),
+        readlink: () => Promise.resolve("t"),
+        read,
+        paths,
+      };
     }
     const portWith = (r: AdvisoryFileReader): ReturnType<typeof createAdvisoryGitPort> =>
       createAdvisoryGitPort("/repo/sub", { runner: runnerFor(""), reader: r });
@@ -412,7 +563,13 @@ describe("createAdvisoryGitPort", () => {
     it("rejects a directory, bad paths and traversal without touching the fs", async () => {
       const r = spyReader("DIRECTORY", 1);
       expect(await portWith(r).readPlanFile(P, signal)).toBeNull();
-      for (const bad of ["docs/superpowers/plans/p.txt", "docs/superpowers/plans/x/p.md", "docs/superpowers/plans/../../etc/p.md", "../docs/superpowers/plans/p.md", "docs/superpowers/plans/p.md\n"]) {
+      for (const bad of [
+        "docs/superpowers/plans/p.txt",
+        "docs/superpowers/plans/x/p.md",
+        "docs/superpowers/plans/../../etc/p.md",
+        "../docs/superpowers/plans/p.md",
+        "docs/superpowers/plans/p.md\n",
+      ]) {
         expect(await portWith(r).readPlanFile(bad, signal)).toBeNull();
       }
       expect(r.read).not.toHaveBeenCalled();
@@ -423,7 +580,9 @@ describe("createAdvisoryGitPort", () => {
     });
   });
 
-  async function envFor(hostEnv: Record<string, string | undefined>): Promise<Record<string, string>> {
+  async function envFor(
+    hostEnv: Record<string, string | undefined>,
+  ): Promise<Record<string, string>> {
     const calls: Array<{ args: ReadonlyArray<string>; opts: Record<string, unknown> }> = [];
     const port = createAdvisoryGitPort("/repo", {
       runner: runnerFor("", "abc123def456abc123def456abc123def456abcd\n", calls),
@@ -447,17 +606,26 @@ describe("createAdvisoryGitPort", () => {
 
   it("never forwards host GIT_* variables or GIT_CONFIG_GLOBAL", async () => {
     const env = await envFor({
-      HOME: "/h", GIT_DIR: "/d", GIT_CONFIG_GLOBAL: "/g", GIT_EXTERNAL_DIFF: "x", GIT_OPTIONAL_LOCKS: "1",
+      HOME: "/h",
+      GIT_DIR: "/d",
+      GIT_CONFIG_GLOBAL: "/g",
+      GIT_EXTERNAL_DIFF: "x",
+      GIT_OPTIONAL_LOCKS: "1",
     });
-    expect(Object.keys(env).filter((k) => k.startsWith("GIT_")).sort()).toEqual(
-      ["GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"],
-    );
+    expect(
+      Object.keys(env)
+        .filter((k) => k.startsWith("GIT_"))
+        .sort(),
+    ).toEqual(["GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"]);
     expect(env["GIT_OPTIONAL_LOCKS"]).toBe("0");
   });
 
   it("too many changes -> UNAVAILABLE with TOO_MANY_CHANGES reason, surfaced in report", async () => {
     const many = porcelain(...Array.from({ length: 2001 }, (_v, i) => `?? f${i}.txt`));
-    const s = await createAdvisoryGitPort("/repo", { runner: runnerFor(many), reader: reader({}) }).snapshot(signal);
+    const s = await createAdvisoryGitPort("/repo", {
+      runner: runnerFor(many),
+      reader: reader({}),
+    }).snapshot(signal);
     expect(s).toEqual({ state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" });
     const r = buildAdvisoryReport(snap(), s, ["a.ts"]);
     expect(r.changeSet.attribution).toBe("UNKNOWN");
@@ -478,7 +646,16 @@ describe("createAdvisoryGitPort", () => {
       execFileSync("git", ["add", "docs/superpowers/plans/task.md"], { cwd: root });
       execFileSync(
         "git",
-        ["-c", "user.name=Justice Test", "-c", "user.email=justice@example.test", "commit", "--quiet", "-m", "seed"],
+        [
+          "-c",
+          "user.name=Justice Test",
+          "-c",
+          "user.email=justice@example.test",
+          "commit",
+          "--quiet",
+          "-m",
+          "seed",
+        ],
         { cwd: root },
       );
 
@@ -488,10 +665,66 @@ describe("createAdvisoryGitPort", () => {
       if (snapshot.state !== "OK") return;
       expect(snapshot.files.has("src.ts")).toBe(true);
       expect(snapshot.files.has("link.ts")).toBe(true);
-      expect(await port.readPlanFile("docs/superpowers/plans/task.md", new AbortController().signal))
-        .toBe("# Plan");
-      expect(await port.readPlanFile("docs/superpowers/plans/missing.md", new AbortController().signal))
-        .toBeNull();
+      expect(
+        await port.readPlanFile("docs/superpowers/plans/task.md", new AbortController().signal),
+      ).toBe("# Plan");
+      expect(
+        await port.readPlanFile("docs/superpowers/plans/missing.md", new AbortController().signal),
+      ).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not read through a symlinked parent directory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "justice-advisory-symlink-parent-"));
+    const outside = await mkdtemp(join(tmpdir(), "justice-advisory-outside-"));
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      await mkdir(join(outside, "superpowers/plans"), { recursive: true });
+      await writeFile(join(outside, "superpowers/plans", "task.md"), "# outside");
+      await symlink(outside, join(root, "docs"));
+      const port = createAdvisoryGitPort(root);
+
+      expect(
+        await port.readPlanFile("docs/superpowers/plans/task.md", new AbortController().signal),
+      ).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("includes executable mode changes in the snapshot identity", async () => {
+    const root = await mkdtemp(join(tmpdir(), "justice-advisory-mode-"));
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      await writeFile(join(root, "script.sh"), "#!/bin/sh\n");
+      execFileSync("git", ["add", "script.sh"], { cwd: root });
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=Justice Test",
+          "-c",
+          "user.email=justice@example.test",
+          "commit",
+          "--quiet",
+          "-m",
+          "seed",
+        ],
+        { cwd: root },
+      );
+      const port = createAdvisoryGitPort(root);
+      await chmod(join(root, "script.sh"), 0o755);
+      const before = await port.snapshot(new AbortController().signal);
+      await chmod(join(root, "script.sh"), 0o700);
+      const after = await port.snapshot(new AbortController().signal);
+
+      expect(before.state).toBe("OK");
+      expect(after.state).toBe("OK");
+      if (before.state !== "OK" || after.state !== "OK") return;
+      expect(before.files.get("script.sh")).not.toBe(after.files.get("script.sh"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -500,8 +733,9 @@ describe("createAdvisoryGitPort", () => {
   it("returns UNAVAILABLE when the default git runner cannot find a repository", async () => {
     const root = await mkdtemp(join(tmpdir(), "justice-advisory-not-git-"));
     try {
-      expect(await createAdvisoryGitPort(root).snapshot(new AbortController().signal))
-        .toEqual({ state: "UNAVAILABLE" });
+      expect(await createAdvisoryGitPort(root).snapshot(new AbortController().signal)).toEqual({
+        state: "UNAVAILABLE",
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

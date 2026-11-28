@@ -3,7 +3,11 @@
 // RUNTIME layer: per-session in-memory state for Daily Advisory (epochs, isolation,
 // bounded event buffer). Structural typing only; no host plugin types. Never stores
 // command text, args, or outputs. `observe` never throws.
-import { classifyTestCommand, deriveOutcome, type TestOutcome } from "../core/daily-advisory/classify";
+import {
+  classifyTestCommand,
+  deriveOutcome,
+  type TestOutcome,
+} from "../core/daily-advisory/classify";
 
 export const ADVISORY_BUFFER_CAP = 512;
 
@@ -39,6 +43,7 @@ type SessionState = {
   readonly indexByCallId: Map<string, number>;
   truncated: boolean;
   foreignActivity: boolean;
+  otherOnSessions: boolean;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -61,22 +66,25 @@ function extractExitCode(result: unknown): number | null {
 }
 
 function readonlyMapView(source: Map<unknown, unknown>): ReadonlyMap<unknown, unknown> {
-  return Object.freeze({
+  const view = Object.freeze({
     get size(): number {
       return source.size;
     },
     get: (key: unknown): unknown => source.get(key),
     has: (key: unknown): boolean => source.has(key),
-    forEach: (cb: (value: unknown, key: unknown, map: ReadonlyMap<unknown, unknown>) => void): void => {
+    forEach: (
+      cb: (value: unknown, key: unknown, map: ReadonlyMap<unknown, unknown>) => void,
+    ): void => {
       source.forEach((v, k) => {
-        cb(v, k, source);
+        cb(v, k, view as ReadonlyMap<unknown, unknown>);
       });
     },
     keys: (): IterableIterator<unknown> => source.keys(),
     values: (): IterableIterator<unknown> => source.values(),
     entries: (): IterableIterator<[unknown, unknown]> => source.entries(),
     [Symbol.iterator]: (): IterableIterator<[unknown, unknown]> => source.entries(),
-  }) as unknown as ReadonlyMap<unknown, unknown>;
+  });
+  return view as unknown as ReadonlyMap<unknown, unknown>;
 }
 
 /** Deep-clones Maps (as read-only views), arrays and plain objects, then freezes them. */
@@ -135,6 +143,12 @@ export function createAdvisorySessions(): AdvisorySessions {
     turnOn(sessionId: string, baseline: unknown): void {
       const epoch = (epochCounters.get(sessionId) ?? 0) + 1;
       epochCounters.set(sessionId, epoch);
+      const overlapsAnotherSession = [...states.keys()].some((id) => id !== sessionId);
+      if (overlapsAnotherSession) {
+        for (const [id, state] of states) {
+          if (id !== sessionId) state.otherOnSessions = true;
+        }
+      }
       states.set(sessionId, {
         epoch,
         baseline: cloneFrozen(baseline),
@@ -142,6 +156,7 @@ export function createAdvisorySessions(): AdvisorySessions {
         indexByCallId: new Map(),
         truncated: false,
         foreignActivity: false,
+        otherOnSessions: overlapsAnotherSession,
       });
     },
 
@@ -167,9 +182,10 @@ export function createAdvisorySessions(): AdvisorySessions {
         const rawInput = input["input"];
         const command = isRecord(rawInput) ? rawInput["command"] : undefined;
         const isTest = tool === "shell" && classifyTestCommand(command);
-        const outcome: TestOutcome | null = phase === "AFTER"
-          ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]))
-          : null;
+        const outcome: TestOutcome | null =
+          phase === "AFTER"
+            ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]))
+            : null;
         record(state, { callId, tool, kind: isTest ? "TEST" : "OTHER", outcome }, phase);
       } catch {
         // fail-open: malformed input is ignored
@@ -185,7 +201,7 @@ export function createAdvisorySessions(): AdvisorySessions {
         events: Object.freeze(state.events.map((e) => Object.freeze({ ...e }))),
         truncated: state.truncated,
         foreignActivity: state.foreignActivity,
-        otherOnSessions: states.size > 1,
+        otherOnSessions: state.otherOnSessions || [...states.keys()].some((id) => id !== sessionId),
         baseline: state.baseline,
       });
     },
