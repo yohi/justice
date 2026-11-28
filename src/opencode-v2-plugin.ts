@@ -118,6 +118,16 @@ function toV2Result(result: JusticeReviewToolResult): ReviewToolResult {
     : { content: result.output, metadata: result.metadata };
 }
 
+function isErrorContent(content: unknown): boolean {
+  if (typeof content !== "string") return false;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return isRecord(parsed) && parsed["status"] === "ERROR";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The V2 ToolContext exposes no approval (`ask`) channel, so review resolution is
  * denied fail-closed: an approval can never be assumed.
@@ -200,6 +210,8 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
             } else {
               strictState = "UNAVAILABLE";
             }
+          } else if (runtime.reason !== "NOT_OPTED_IN") {
+            strictState = "UNAVAILABLE";
           }
         } catch {
           // fail-open: a runtime or Assurance setup failure does not block Advisory or review.
@@ -239,6 +251,7 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
                     log: adapter.log.bind(adapter),
                   });
                   const content = toV2Result(result).content;
+                  if (isErrorContent(content)) return "Review summary unavailable.";
                   if (typeof content === "string") return content;
                   return (
                     content

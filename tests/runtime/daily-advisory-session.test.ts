@@ -119,6 +119,29 @@ describe("createAdvisorySessions", () => {
     expect(s.snapshot("a")?.foreignActivity).toBe(false);
   });
 
+  it("does not invalidate ON sessions for non-ON events without a valid call id", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+
+    s.observe({ sessionID: "other", tool: "shell" }, "BEFORE");
+    expect(s.snapshot("a")?.foreignActivity).toBe(false);
+    s.observe({ sessionID: "other", tool: "shell", id: 1 }, "AFTER");
+    expect(s.snapshot("a")?.foreignActivity).toBe(false);
+
+    s.observe(hook("other", "valid-call"), "BEFORE");
+    expect(s.snapshot("a")?.foreignActivity).toBe(true);
+  });
+
+  it("ignores empty call ids instead of colliding in the event index", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+
+    s.observe(hook("a", ""), "BEFORE");
+    s.observe(hook("a", "", { input: { command: "bun test" } }), "BEFORE");
+
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
   it("classifies test commands and keeps one event per callId across AFTER", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
@@ -130,7 +153,7 @@ describe("createAdvisorySessions", () => {
     s.observe({ ...test, status: "completed", result: { metadata: { exitCode: 0 } } }, "AFTER");
     const events = s.snapshot("a")?.events ?? [];
     expect(events).toHaveLength(1);
-    expect(events[0]?.outcome).toBe("GREEN");
+    expect(events[0]?.outcome).toBe("UNKNOWN");
   });
 
   it("maps exit codes: nonzero RED, exit alias, non-integer UNKNOWN", () => {
@@ -148,7 +171,7 @@ describe("createAdvisorySessions", () => {
     );
     s.observe(hook("a", "u2", { ...base, status: "error", error: "boom" }), "AFTER");
     const o = Object.fromEntries((s.snapshot("a")?.events ?? []).map((e) => [e.callId, e.outcome]));
-    expect(o).toEqual({ r: "RED", u1: "UNKNOWN", u2: "UNKNOWN" });
+    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "UNKNOWN" });
   });
 
   it("maps unsupported completion statuses to UNKNOWN outcomes", () => {
@@ -239,7 +262,7 @@ describe("createAdvisorySessions", () => {
     const snap = s.snapshot("a");
     expect(snap?.truncated).toBe(true);
     expect(snap?.events.length).toBe(ADVISORY_BUFFER_CAP);
-    expect(snap?.events[0]?.outcome).toBe("GREEN");
+    expect(snap?.events[0]?.outcome).toBe("UNKNOWN");
     expect(snap?.events.some((e) => e.callId === "dropped")).toBe(false);
   });
 

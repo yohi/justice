@@ -19,7 +19,7 @@ const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
 ];
 const SAFE_ARGS_REGEX = /^[\w./:@=, -]*$/u;
 const NON_EXECUTING_TEST_ARGS =
-  /(?:^|\s)(?:--help|-h|--version|-V|--list|--list-tests|list|--collect-only|--dry-run)(?:\s|$)/iu;
+  /(?:^|\s)(?:--help|-h|--version|-V|--list|--list-tests|-list(?:=[^\s]*)?|list|--collect-only|--dry-run)(?:\s|$)/iu;
 
 // Note: runner flags/arguments are not vetted beyond a safe character set.
 export function classifyTestCommand(commandText: unknown): boolean {
@@ -37,9 +37,11 @@ export function deriveOutcome(
   isTestCommand: boolean,
   status: "COMPLETED" | "ERROR" | "INVALID",
   exitCode: number | null,
+  hasVerifiedExecutionProof = false,
 ): TestOutcome {
   if (
     !isTestCommand ||
+    !hasVerifiedExecutionProof ||
     status !== "COMPLETED" ||
     exitCode === null ||
     !Number.isInteger(exitCode)
@@ -49,7 +51,7 @@ export function deriveOutcome(
   return exitCode === 0 ? "GREEN" : "RED";
 }
 
-const SCOPE_LINE_REGEX = /^(?:Create|Modify|Test):\s*(\S.*)$/u;
+const SCOPE_LINE_REGEX = /^(?:Create|Modify|Test):(?:\s*(.*))?$/u;
 const SAFE_PATH_REGEX = /^[\w./@-]+$/u;
 
 function stripBullet(line: string): string {
@@ -84,7 +86,9 @@ export function extractPlanScope(planText: unknown): readonly string[] | null {
   for (const line of planText.split(/\r?\n/u)) {
     const match = SCOPE_LINE_REGEX.exec(stripBullet(line));
     if (match === null) continue;
-    const raw = candidatePath((match[1] ?? "").trim());
+    const declaration = (match[1] ?? "").trim();
+    if (declaration === "") return null;
+    const raw = candidatePath(declaration);
     if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;
     const safe = normalizeSafeRelativePath(raw);
     if (safe === null || !SAFE_PATH_REGEX.test(safe)) return null;

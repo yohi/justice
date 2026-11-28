@@ -17,6 +17,7 @@ function setup(
     now?: GitSnapshot;
     plan?: string | null;
     existing?: readonly { readonly name: string }[];
+    listResponse?: unknown;
   } = {},
 ) {
   const sessions = createAdvisorySessions();
@@ -33,7 +34,7 @@ function setup(
   const disposals: string[] = [];
   const context: AdvisoryCommandContext = {
     command: {
-      list: async () => options.existing ?? [],
+      list: async () => options.listResponse ?? options.existing ?? [],
       transform: async (callback) => {
         callback({ add: (definition) => definitions.push(definition) });
         return { dispose: async () => disposals.push("commands") };
@@ -170,6 +171,111 @@ describe("registerAdvisoryCommands", () => {
     await registration.dispose();
   });
 
+  it("rejects an unparseable command list without registering commands or hooks", async () => {
+    const f = setup({ listResponse: { data: null } });
+
+    await expect(f.registration).rejects.toThrow("Daily Advisory command registration unavailable");
+
+    expect(f.definitions()).toEqual([]);
+    expect(f.before()).toBeUndefined();
+    expect(f.after()).toBeUndefined();
+  });
+
+  it("does not let a stale justice-on finish after justice-off", async () => {
+    const f = setup();
+    let resolveSnapshot!: (snapshot: GitSnapshot) => void;
+    f.snapshot.mockImplementationOnce(
+      () => new Promise<GitSnapshot>((resolve) => {
+        resolveSnapshot = resolve;
+      }),
+    );
+    const registration = await f.registration;
+    const on = f.definitions().find((command) => command.name === "justice-on");
+    const off = f.definitions().find((command) => command.name === "justice-off");
+    if (on === undefined || off === undefined) throw new Error("commands not registered");
+
+    const pendingOn = on.execute({ sessionID: "s1" });
+    await off.execute({ sessionID: "s1" });
+    resolveSnapshot(git({ stale: "baseline" }));
+    await pendingOn;
+
+    expect(f.sessions.isOn("s1")).toBe(false);
+    await registration.dispose();
+  });
+
+  it("keeps the newest justice-on baseline when an older snapshot completes last", async () => {
+    const f = setup();
+    let resolveFirst!: (snapshot: GitSnapshot) => void;
+    f.snapshot
+      .mockImplementationOnce(
+        () => new Promise<GitSnapshot>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(git({ newest: "baseline" }));
+    const registration = await f.registration;
+    const on = f.definitions().find((command) => command.name === "justice-on");
+    if (on === undefined) throw new Error("justice-on not registered");
+
+    const first = on.execute({ sessionID: "s1" });
+    await on.execute({ sessionID: "s1" });
+    resolveFirst(git({ stale: "baseline" }));
+    await first;
+
+    const baseline = f.sessions.snapshot("s1")?.baseline as
+      | { readonly files: ReadonlyMap<string, string> }
+      | undefined;
+    expect(baseline?.files.has("newest")).toBe(true);
+    expect(baseline?.files.has("stale")).toBe(false);
+    await registration.dispose();
+  });
+
+  it("suppresses a report when its session epoch changed during Git snapshot", async () => {
+    const f = setup();
+    let resolveSnapshot!: (snapshot: GitSnapshot) => void;
+    f.snapshot.mockImplementationOnce(
+      () => new Promise<GitSnapshot>((resolve) => {
+        resolveSnapshot = resolve;
+      }),
+    );
+    f.sessions.turnOn("s1", git({}));
+    const registration = await f.registration;
+    const report = f.definitions().find((command) => command.name === "justice-report");
+    if (report === undefined) throw new Error("justice-report not registered");
+
+    const pendingReport = report.execute({ sessionID: "s1" });
+    f.sessions.turnOff("s1");
+    f.sessions.turnOn("s1", git({ newer: "epoch" }));
+    resolveSnapshot(git({ "src/a.ts": "changed" }));
+    await pendingReport;
+
+    expect(f.show).not.toHaveBeenCalled();
+    await registration.dispose();
+  });
+
+  it("uses foreign activity observed during Git snapshot for the report", async () => {
+    const f = setup();
+    let resolveSnapshot!: (snapshot: GitSnapshot) => void;
+    f.snapshot.mockImplementationOnce(
+      () => new Promise<GitSnapshot>((resolve) => {
+        resolveSnapshot = resolve;
+      }),
+    );
+    f.sessions.turnOn("s1", git({}));
+    const registration = await f.registration;
+    const report = f.definitions().find((command) => command.name === "justice-report");
+    if (report === undefined) throw new Error("justice-report not registered");
+
+    const pendingReport = report.execute({ sessionID: "s1" });
+    f.sessions.observe({ sessionID: "other", tool: "shell", id: "foreign" }, "BEFORE");
+    resolveSnapshot(git({ "src/a.ts": "changed" }));
+    await pendingReport;
+
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("changeSet=UNKNOWN");
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("FOREIGN_ACTIVITY");
+    await registration.dispose();
+  });
+
   it("observes hooks, provides status/review output, and disposes registrations", async () => {
     const f = setup();
     const registration = await f.registration;
@@ -183,7 +289,7 @@ describe("registerAdvisoryCommands", () => {
       status: "completed",
       result: { metadata: { exitCode: 0 } },
     });
-    expect(f.sessions.snapshot("s1")?.events[0]).toMatchObject({ kind: "TEST", outcome: "GREEN" });
+    expect(f.sessions.snapshot("s1")?.events[0]).toMatchObject({ kind: "TEST", outcome: "UNKNOWN" });
 
     await f.definitions().find((command) => command.name === "justice-status")?.execute({ sessionID: "s1" });
     expect(f.show.mock.calls.at(-1)?.[1]).toContain("test-version");

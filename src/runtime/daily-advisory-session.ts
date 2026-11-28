@@ -170,21 +170,25 @@ export function createAdvisorySessions(): AdvisorySessions {
         const sessionId = input["sessionID"];
         const tool = input["tool"];
         const callId = input["id"];
-        if (typeof sessionId !== "string" || typeof tool !== "string") return;
+        if (
+          typeof sessionId !== "string" ||
+          typeof tool !== "string" ||
+          typeof callId !== "string" ||
+          callId.length === 0
+        )
+          return;
 
         const state = states.get(sessionId);
         if (state === undefined) {
           for (const other of states.values()) other.foreignActivity = true;
           return;
         }
-        if (typeof callId !== "string") return;
-
         const rawInput = input["input"];
         const command = isRecord(rawInput) ? rawInput["command"] : undefined;
         const isTest = tool === "shell" && classifyTestCommand(command);
         const outcome: TestOutcome | null =
           phase === "AFTER"
-            ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]))
+            ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]), false)
             : null;
         record(state, { callId, tool, kind: isTest ? "TEST" : "OTHER", outcome }, phase);
       } catch {

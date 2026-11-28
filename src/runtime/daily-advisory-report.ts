@@ -296,6 +296,9 @@ type AdvisoryFileStat = Readonly<{
   kind: "FILE" | "DIRECTORY" | "SYMLINK" | "OTHER";
   size: number;
   mtimeMs: number;
+  ctimeMs?: number;
+  ino?: number;
+  dev?: number;
   mode: number;
 }>;
 
@@ -396,7 +399,15 @@ const defaultReader: AdvisoryFileReader = {
         : s.isFile()
           ? "FILE"
           : "OTHER";
-    return { kind, size: s.size, mtimeMs: s.mtimeMs, mode: s.mode & 0o7777 };
+    return {
+      kind,
+      size: s.size,
+      mtimeMs: s.mtimeMs,
+      ctimeMs: s.ctimeMs,
+      ino: s.ino,
+      dev: s.dev,
+      mode: s.mode & 0o7777,
+    };
   },
   async readlink(absolutePath) {
     await assertNoSymlinkParents(absolutePath);
@@ -426,11 +437,14 @@ const defaultReader: AdvisoryFileReader = {
 };
 
 /** Parses `status --porcelain=v1 -z`; records the destination and, for renames only, the origin path. */
-function parseStatusPaths(output: string): { paths: string[]; staged: boolean } | null {
-  if (output === "") return { paths: [], staged: false };
+function parseStatusPaths(
+  output: string,
+): { paths: string[]; staged: boolean; knownAbsentPaths: Set<string> } | null {
+  if (output === "") return { paths: [], staged: false, knownAbsentPaths: new Set() };
   if (!output.endsWith("\0")) return null;
   const queue = output.slice(0, -1).split("\0");
   const paths: string[] = [];
+  const knownAbsentPaths = new Set<string>();
   let staged = false;
   for (let field = queue.shift(); field !== undefined; field = queue.shift()) {
     if (field.length < 4 || field.at(2) !== " ") return null;
@@ -440,13 +454,17 @@ function parseStatusPaths(output: string): { paths: string[]; staged: boolean } 
     const path = field.slice(3);
     if (path === "") return null;
     paths.push(path);
+    if (code === " D") knownAbsentPaths.add(path);
     if (code.includes("R") || code.includes("C")) {
       const origin = queue.shift();
       if (origin === undefined || origin === "") return null;
-      if (code.includes("R")) paths.push(origin); // a copy's origin is unchanged
+      if (code.includes("R")) {
+        paths.push(origin);
+        knownAbsentPaths.add(origin);
+      } // a copy's origin is unchanged
     }
   }
-  return { paths, staged };
+  return { paths, staged, knownAbsentPaths };
 }
 
 function isEnoent(error: unknown): boolean {
@@ -472,6 +490,22 @@ async function hashFile(
     const content = await reader.read(absolutePath, MAX_HASH_FILE_BYTES, signal);
     if (content.byteLength > MAX_HASH_FILE_BYTES)
       return `TOO_LARGE:${content.byteLength}:${info.mtimeMs}`;
+    let afterRead: AdvisoryFileStat;
+    try {
+      afterRead = await reader.stat(absolutePath);
+    } catch {
+      return "UNSTABLE";
+    }
+    if (
+      afterRead.kind !== info.kind ||
+      afterRead.mode !== info.mode ||
+      afterRead.size !== info.size ||
+      afterRead.mtimeMs !== info.mtimeMs ||
+      afterRead.ctimeMs !== info.ctimeMs ||
+      afterRead.ino !== info.ino ||
+      afterRead.dev !== info.dev
+    )
+      return "UNSTABLE";
     return createHash("sha256").update(`file:${info.mode}:`).update(content).digest("hex");
   } catch (error) {
     return isEnoent(error) ? "ABSENT" : "UNREADABLE";
@@ -500,7 +534,8 @@ export function createAdvisoryGitPort(
   });
   /** Absolute worktree root; porcelain paths are relative to it (not to `directory`). */
   const resolveToplevel = async (signal: AbortSignal): Promise<string | null> => {
-    const out = (await runner("git", TOPLEVEL_ARGS, optionsFor(signal))).trim();
+    const output = await runner("git", TOPLEVEL_ARGS, optionsFor(signal));
+    const out = output.replace(/\r?\n$/u, "");
     return out.startsWith("/") && !out.includes("\0") ? out : null;
   };
   return {
@@ -549,8 +584,20 @@ export function createAdvisoryGitPort(
             unsafeDropped += 1;
             continue;
           }
-          files.set(safe, await hashFile(reader, join(top, safe), signal));
+          const hash = await hashFile(reader, join(top, safe), signal);
+          if (hash === "UNSTABLE") return { state: "UNAVAILABLE" };
+          if (hash === "ABSENT" && !parsedStatus.knownAbsentPaths.has(raw)) {
+            return { state: "UNAVAILABLE" };
+          }
+          files.set(safe, hash);
         }
+        if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
+          return { state: "UNAVAILABLE" };
+        const [statusAfter, headAfter] = await Promise.all([
+          runner("git", STATUS_ARGS, options),
+          runner("git", HEAD_ARGS, options),
+        ]);
+        if (statusAfter !== status || headAfter.trim() !== head) return { state: "UNAVAILABLE" };
         if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
           return { state: "UNAVAILABLE" };
         return Object.freeze({ state: "OK", head, files, unsafeDropped });

@@ -139,8 +139,8 @@ describe("buildAdvisoryReport", () => {
       { tool: "shell", sessionID: "b", id: "b-write", input: { command: "echo change" } },
       "BEFORE",
     );
-    const a = sessions.snapshot("a");
     sessions.turnOff("b");
+    const a = sessions.snapshot("a");
 
     const report = buildAdvisoryReport(a, git("h1", { "src/a.ts": "changed" }), ["src/a.ts"]);
 
@@ -342,6 +342,19 @@ describe("createAdvisoryGitPort", () => {
       return Promise.resolve(status);
     };
   }
+  function runnerForStatuses(statuses: readonly string[]): AdvisoryGitRunner {
+    let statusIndex = 0;
+    return (_file, args) => {
+      if (args.includes("--show-toplevel")) return Promise.resolve("/repo\n");
+      if (args.includes("rev-parse")) return Promise.resolve(`${HEAD}\n`);
+      if (args.includes("status")) {
+        const status = statuses[Math.min(statusIndex, statuses.length - 1)] ?? "";
+        statusIndex += 1;
+        return Promise.resolve(status);
+      }
+      return Promise.resolve("");
+    };
+  }
   const enoent = (): Error => Object.assign(new Error("enoent"), { code: "ENOENT" });
   const reader = (
     obj: Record<string, string | "DIR" | "LINK" | "ERR" | "BIG" | "OTHER">,
@@ -521,7 +534,7 @@ describe("createAdvisoryGitPort", () => {
     });
     const s = await port.snapshot(signal);
     expect(s.state).toBe("OK");
-    expect(seen).toEqual(["/repo/sub/a.ts"]);
+    expect(seen).toEqual(["/repo/sub/a.ts", "/repo/sub/a.ts"]);
   });
 
   it("returns UNAVAILABLE when the toplevel is not absolute", async () => {
@@ -529,6 +542,79 @@ describe("createAdvisoryGitPort", () => {
       runner: runnerFor("", `${HEAD}\n`, [], "rel"),
       reader: reader({}),
     });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("preserves trailing whitespace in the Git worktree name", async () => {
+    const seen: string[] = [];
+    const base = reader({ "a.ts": "AAA" });
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerFor(porcelain(" M a.ts"), `${HEAD}\n`, [], "/repo "),
+      reader: {
+        ...base,
+        stat: (path) => {
+          seen.push(path);
+          return base.stat(path);
+        },
+      },
+    });
+
+    await port.snapshot(signal);
+
+    expect(seen).toContain("/repo /a.ts");
+  });
+
+  it("returns UNAVAILABLE when an untracked path disappears during snapshot acquisition", async () => {
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerForStatuses([porcelain("?? vanishing.ts"), ""]),
+      reader: reader({}),
+    });
+
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("keeps a confirmed worktree deletion distinct from an untracked path disappearance", async () => {
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerForStatuses([porcelain(" D deleted.ts"), porcelain(" D deleted.ts")]),
+      reader: reader({}),
+    });
+
+    const snapshot = await port.snapshot(signal);
+
+    expect(snapshot.state).toBe("OK");
+    if (snapshot.state === "OK") expect(snapshot.files.get("deleted.ts")).toBe("ABSENT");
+  });
+
+  it("returns UNAVAILABLE when status changes while dirty files are hashed", async () => {
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerForStatuses([porcelain(" M a.ts"), porcelain("?? a.ts")]),
+      reader: reader({ "a.ts": "content" }),
+    });
+
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("returns UNAVAILABLE when a dirty file changes during hashing without changing Git status", async () => {
+    let statCalls = 0;
+    const reader: AdvisoryFileReader = {
+      stat: () => {
+        statCalls += 1;
+        return Promise.resolve({
+          kind: "FILE",
+          size: 7,
+          mtimeMs: 42,
+          ctimeMs: statCalls === 1 ? 42 : 43,
+          mode: 0o644,
+        });
+      },
+      readlink: () => Promise.resolve(""),
+      read: () => Promise.resolve(Buffer.from("content")),
+    };
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerForStatuses([porcelain(" M a.ts"), porcelain(" M a.ts")]),
+      reader,
+    });
+
     expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
   });
 

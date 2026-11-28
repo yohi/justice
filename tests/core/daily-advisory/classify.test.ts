@@ -32,6 +32,8 @@ describe("classifyTestCommand", () => {
     "bun run test --help",
     "vitest --version",
     "vitest list",
+    "go test -list",
+    "go test -list=Test",
     "pytest --collect-only",
     "",
   ])("rejects %s", (cmd) => {
@@ -45,15 +47,17 @@ describe("classifyTestCommand", () => {
 
 describe("deriveOutcome", () => {
   it("maps exit codes", () => {
-    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("GREEN");
-    expect(deriveOutcome(true, "COMPLETED", 2)).toBe("RED");
+    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 2)).toBe("UNKNOWN");
     expect(deriveOutcome(true, "ERROR", 1)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 0, true)).toBe("GREEN");
+    expect(deriveOutcome(true, "COMPLETED", 2, true)).toBe("RED");
   });
   it("is UNKNOWN for non-test commands or non-integer exit codes", () => {
-    expect(deriveOutcome(false, "COMPLETED", 0)).toBe("UNKNOWN");
-    expect(deriveOutcome(true, "COMPLETED", null)).toBe("UNKNOWN");
-    expect(deriveOutcome(true, "INVALID", Number.NaN)).toBe("UNKNOWN");
-    expect(deriveOutcome(true, "COMPLETED", 0.5)).toBe("UNKNOWN");
+    expect(deriveOutcome(false, "COMPLETED", 0, true)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", null, true)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "INVALID", Number.NaN, true)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 0.5, true)).toBe("UNKNOWN");
   });
 });
 
@@ -75,6 +79,12 @@ describe("extractPlanScope", () => {
   it("returns null for unsafe paths", () => {
     expect(extractPlanScope("- Create: `../x`")).toBeNull();
     expect(extractPlanScope("- Create: `/etc/x`\n- Modify: `a.ts`")).toBeNull();
+  });
+  it("rejects empty scope declarations, including alongside valid declarations", () => {
+    for (const declaration of ["Create:", "Modify:", "Test:"]) {
+      expect(extractPlanScope(declaration)).toBeNull();
+      expect(extractPlanScope(`Modify: src/a.ts\n${declaration}`)).toBeNull();
+    }
   });
   it("strips :line suffix inside or after backticks", () => {
     expect(extractPlanScope("- Modify: `src/b.ts`:10")).toEqual(["src/b.ts"]);

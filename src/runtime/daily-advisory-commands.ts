@@ -52,17 +52,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function commandNames(value: unknown): Set<string> {
+function commandNames(value: unknown): Set<string> | null {
   const result = new Set<string>();
   const entries = Array.isArray(value)
     ? value
     : isRecord(value) && Array.isArray(value["data"])
       ? value["data"]
-      : [];
+      : null;
+  if (entries === null) return null;
   for (const entry of entries) {
-    if (!isRecord(entry)) continue;
+    if (!isRecord(entry)) return null;
     const name = entry["name"];
-    if (typeof name === "string") result.add(name);
+    if (typeof name !== "string") return null;
+    result.add(name);
   }
   return result;
 }
@@ -100,8 +102,10 @@ export async function registerAdvisoryCommands(
   deps: AdvisoryCommandDeps,
 ): Promise<{ dispose: () => Promise<void> }> {
   const registrations: Array<{ dispose(): Promise<void> }> = [];
+  const commandGenerations = new Map<string, number>();
   try {
     const existing = commandNames(await context.command.list());
+    if (existing === null) throw new Error("Invalid command list response");
     registrations.push(
       await context.command.transform((editor) => {
         for (const [name, description] of COMMANDS) {
@@ -112,12 +116,19 @@ export async function registerAdvisoryCommands(
             execute: async ({ sessionID }): Promise<void> => {
               try {
                 if (name === "justice-on") {
+                  const generation = (commandGenerations.get(sessionID) ?? 0) + 1;
+                  commandGenerations.set(sessionID, generation);
                   const baseline = await deps.git.snapshot(new AbortController().signal);
+                  if (commandGenerations.get(sessionID) !== generation) return;
                   deps.sessions.turnOn(sessionID, baseline);
                   await safeShow(deps, sessionID, "Daily Advisory is ON (advisory only).");
                   return;
                 }
                 if (name === "justice-off") {
+                  commandGenerations.set(
+                    sessionID,
+                    (commandGenerations.get(sessionID) ?? 0) + 1,
+                  );
                   deps.sessions.turnOff(sessionID);
                   await safeShow(deps, sessionID, "Daily Advisory is OFF.");
                   return;
@@ -152,8 +163,10 @@ export async function registerAdvisoryCommands(
                   return;
                 }
 
-                const snapshot = deps.sessions.snapshot(sessionID);
+                const initialSnapshot = deps.sessions.snapshot(sessionID);
                 const nowGit = await deps.git.snapshot(new AbortController().signal);
+                let snapshot = deps.sessions.snapshot(sessionID);
+                if (snapshot?.epoch !== initialSnapshot?.epoch) return;
                 let planScope: readonly string[] | null = null;
                 if (snapshot !== null && isGitSnapshot(snapshot.baseline)) {
                   const touched = computeTouchedPaths(snapshot.baseline, nowGit);
@@ -170,6 +183,9 @@ export async function registerAdvisoryCommands(
                     }
                   }
                 }
+                const latestSnapshot = deps.sessions.snapshot(sessionID);
+                if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return;
+                snapshot = latestSnapshot;
                 await safeShow(
                   deps,
                   sessionID,

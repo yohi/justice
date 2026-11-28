@@ -940,6 +940,74 @@ describe('V2 wiring: opt-in Daily registration',()=>{
     expect(sdk.log).toContain('dispose:advisory-commands');
   });
 
+  it.each(['APPROVAL_INVALID','TIMEOUT'] as const)(
+    'reports Strict Assurance UNAVAILABLE when Daily initialization ends with %s',
+    async(reason)=>{
+      const sdk=makeSdk();
+      const commands:unknown[]=[];
+      Object.assign(sdk.context.command,{
+        list:async()=>[],
+        transform:async(cb:(editor:{add(command:unknown):void})=>void)=>{
+          cb({add:(command)=>commands.push(command)});
+          return {dispose:async()=>undefined};
+        },
+      });
+      const synthetic=vi.fn(async()=>undefined);
+      Object.assign(sdk.context.session,{synthetic});
+
+      const cleanup=await createJusticeV2Plugin({
+        createAdapter:fakeAdapter,
+        createDailyRuntime:async()=>({state:'OFF',reason}),
+      }).setup(sdk.context as never);
+
+      const status=commands.find((command)=>(command as {name:string}).name==='justice-status') as
+        {execute(input:{sessionID:string}):Promise<void>}|undefined;
+      if(status===undefined)throw Error('justice-status not registered');
+      await status.execute({sessionID:'session-advisory'});
+
+      expect(synthetic).toHaveBeenCalledWith(expect.objectContaining({
+        text:expect.stringContaining('Strict Assurance=UNAVAILABLE'),
+      }));
+      if(typeof cleanup!=='function')throw Error('cleanup missing');
+      await cleanup();
+    },
+  );
+
+  it('does not forward a review-read error as the session review summary',async()=>{
+    const sdk=makeSdk();
+    const commands:unknown[]=[];
+    Object.assign(sdk.context.command,{
+      list:async()=>[],
+      transform:async(cb:(editor:{add(command:unknown):void})=>void)=>{
+        cb({add:(command)=>commands.push(command)});
+        return {dispose:async()=>undefined};
+      },
+    });
+    const synthetic=vi.fn(async()=>undefined);
+    Object.assign(sdk.context.session,{synthetic});
+    const adapter={
+      ensureInitialized:async()=>undefined,
+      getJustice:()=>({
+        getObservationHandler:()=>({
+          getLogStore:()=>({readAll:async()=>{throw new Error('/private/worktree/.justice/log.jsonl');}}),
+        }),
+      }),
+      log:async()=>undefined,
+    } as unknown as JusticeV2AdapterPort;
+    const cleanup=await createJusticeV2Plugin({createAdapter:()=>adapter}).setup(sdk.context as never);
+
+    const review=commands.find((command)=>(command as {name:string}).name==='justice-review') as
+      {execute(input:{sessionID:string}):Promise<void>}|undefined;
+    if(review===undefined)throw Error('justice-review not registered');
+    await review.execute({sessionID:'session-advisory'});
+
+    const shown=String((synthetic.mock.calls[0]?.[0] as {text?:unknown}|undefined)?.text);
+    expect(shown).toBe('Review summary unavailable.');
+    expect(shown).not.toContain('/private/worktree');
+    if(typeof cleanup!=='function')throw Error('cleanup missing');
+    await cleanup();
+  });
+
   it('OFF registers only the existing justice_review tool',async()=>{
     const sdk=makeSdk();
     const plugin=createJusticeV2Plugin({createAdapter:fakeAdapter,createDailyRuntime:async()=>({state:'OFF',reason:'NOT_OPTED_IN'})});
