@@ -85,6 +85,20 @@ function isGitSnapshot(value: unknown): value is GitSnapshot {
   );
 }
 
+function sameGitSnapshot(left: GitSnapshot, right: GitSnapshot): boolean {
+  if (left.state !== "OK" || right.state !== "OK") return false;
+  if (
+    left.head !== right.head ||
+    left.unsafeDropped !== right.unsafeDropped ||
+    left.files.size !== right.files.size
+  )
+    return false;
+  for (const [path, hash] of left.files) {
+    if (right.files.get(path) !== hash) return false;
+  }
+  return true;
+}
+
 async function safeShow(
   deps: AdvisoryCommandDeps,
   sessionID: string,
@@ -120,8 +134,42 @@ export async function registerAdvisoryCommands(
                   commandGenerations.set(sessionID, generation);
                   const baseline = await deps.git.snapshot(new AbortController().signal);
                   if (commandGenerations.get(sessionID) !== generation) return;
+                  // Start observing before confirmation so edits after activation are never
+                  // treated as pre-activation baseline changes.
                   deps.sessions.turnOn(sessionID, baseline);
-                  await safeShow(deps, sessionID, "Daily Advisory is ON (advisory only).");
+                  const activated = deps.sessions.snapshot(sessionID);
+                  let baselineConfirmed = false;
+                  if (activated !== null && baseline.state === "OK") {
+                    let confirmation: GitSnapshot;
+                    try {
+                      confirmation = await deps.git.snapshot(new AbortController().signal);
+                    } catch {
+                      if (commandGenerations.get(sessionID) !== generation) return;
+                      if (deps.sessions.snapshot(sessionID)?.epoch !== activated.epoch) return;
+                      deps.sessions.invalidateBaseline(sessionID, activated.epoch);
+                      await safeShow(
+                        deps,
+                        sessionID,
+                        "Daily Advisory is ON (baseline unavailable).",
+                      );
+                      return;
+                    }
+                    if (commandGenerations.get(sessionID) !== generation) return;
+                    const current = deps.sessions.snapshot(sessionID);
+                    if (current?.epoch !== activated.epoch) return;
+                    if (!sameGitSnapshot(baseline, confirmation)) {
+                      deps.sessions.invalidateBaseline(sessionID, activated.epoch);
+                    } else {
+                      baselineConfirmed = true;
+                    }
+                  }
+                  await safeShow(
+                    deps,
+                    sessionID,
+                    baselineConfirmed
+                      ? "Daily Advisory is ON (advisory only)."
+                      : "Daily Advisory is ON (baseline unavailable).",
+                  );
                   return;
                 }
                 if (name === "justice-off") {

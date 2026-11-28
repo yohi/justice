@@ -30,6 +30,7 @@ export type EpochSnapshot = Readonly<{
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
   turnOn(sessionId: string, baseline: unknown): void;
+  invalidateBaseline(sessionId: string, epoch: number): void;
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
@@ -37,7 +38,7 @@ export interface AdvisorySessions {
 
 type SessionState = {
   readonly epoch: number;
-  readonly baseline: unknown;
+  baseline: unknown;
   readonly events: AdvisoryEvent[];
   readonly indexByCallId: Map<string, number>;
   truncated: boolean;
@@ -142,6 +143,12 @@ export function createAdvisorySessions(): AdvisorySessions {
         foreignActivity: false,
         otherOnSessions: overlapsAnotherSession,
       });
+    },
+
+    invalidateBaseline(sessionId: string, epoch: number): void {
+      const state = states.get(sessionId);
+      if (state === undefined || state.epoch !== epoch) return;
+      state.baseline = Object.freeze({ state: "UNAVAILABLE" });
     },
 
     turnOff(sessionId: string): void {

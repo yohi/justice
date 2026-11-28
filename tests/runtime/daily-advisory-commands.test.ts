@@ -203,6 +203,41 @@ describe("registerAdvisoryCommands", () => {
     await registration.dispose();
   });
 
+  it("invalidates the baseline when files change across activation", async () => {
+    const f = setup();
+    f.snapshot
+      .mockResolvedValueOnce(git({ "src/a.ts": "before-activation" }))
+      .mockResolvedValueOnce(git({ "src/a.ts": "changed-before-activation" }));
+    const registration = await f.registration;
+    const on = f.definitions().find((command) => command.name === "justice-on");
+    const status = f.definitions().find((command) => command.name === "justice-status");
+    if (on === undefined || status === undefined) throw new Error("commands not registered");
+
+    await on.execute({ sessionID: "s1" });
+    await status.execute({ sessionID: "s1" });
+
+    expect(f.snapshot).toHaveBeenCalledTimes(2);
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("Daily Advisory: UNAVAILABLE");
+    await registration.dispose();
+  });
+
+  it("invalidates the baseline when activation confirmation fails", async () => {
+    const f = setup();
+    f.snapshot
+      .mockResolvedValueOnce(git({ "src/a.ts": "before-activation" }))
+      .mockRejectedValueOnce(new Error("snapshot failed"));
+    const registration = await f.registration;
+    const on = f.definitions().find((command) => command.name === "justice-on");
+    const status = f.definitions().find((command) => command.name === "justice-status");
+    if (on === undefined || status === undefined) throw new Error("commands not registered");
+
+    await on.execute({ sessionID: "s1" });
+    await status.execute({ sessionID: "s1" });
+
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("Daily Advisory: UNAVAILABLE");
+    await registration.dispose();
+  });
+
   it("keeps the newest justice-on baseline when an older snapshot completes last", async () => {
     const f = setup();
     let resolveFirst!: (snapshot: GitSnapshot) => void;
@@ -212,6 +247,7 @@ describe("registerAdvisoryCommands", () => {
           resolveFirst = resolve;
         }),
       )
+      .mockResolvedValueOnce(git({ newest: "baseline" }))
       .mockResolvedValueOnce(git({ newest: "baseline" }));
     const registration = await f.registration;
     const on = f.definitions().find((command) => command.name === "justice-on");
