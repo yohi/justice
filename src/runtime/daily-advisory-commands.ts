@@ -238,7 +238,8 @@ export async function registerAdvisoryCommands(
       let baselineConfirmed = false;
       const activated = sessions.snapshot(sessionId);
       if (baseline.state === "OK" && activated !== null) {
-        const confirmation: GitSnapshot = await git.snapshot(signal).catch(
+        const confirmationSignal = AbortSignal.timeout(GIT_TIMEOUT_MS);
+        const confirmation: GitSnapshot = await git.snapshot(confirmationSignal).catch(
           (): GitSnapshot => ({ state: "UNAVAILABLE" }),
         );
         if (!isCurrent(sessionId, token)) return undefined;

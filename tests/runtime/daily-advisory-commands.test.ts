@@ -290,6 +290,16 @@ describe("registerAdvisoryCommands", () => {
     expect(t.last()).toContain("reason=GIT_UNAVAILABLE");
   });
 
+  it("uses an independent timeout signal for the activation confirmation snapshot", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-on", "A");
+
+    expect(t.gitSnapshot).toHaveBeenCalledTimes(2);
+    expect(t.gitSnapshot.mock.calls[0]?.[0]).not.toBe(t.gitSnapshot.mock.calls[1]?.[0]);
+  });
+
   it("invalidates the baseline when the activation confirmation snapshot fails", async () => {
     const t = setup();
     t.gitSnapshot
@@ -372,7 +382,11 @@ describe("registerAdvisoryCommands", () => {
       throw new Error("x");
     });
     await registerAdvisoryCommands(t.context, t.deps);
-    expect(() => t.hooks.get("execute.before")?.(toolEvent("A", "c1"))).not.toThrow();
+    const before = t.hooks.get("execute.before");
+    expect(before).toBeTypeOf("function");
+    if (before === undefined) throw new Error("execute.before hook was not registered");
+    await expect(Promise.resolve(before(toolEvent("A", "c1")))).resolves.toBeUndefined();
+    expect(t.spies.observe).toHaveBeenCalledTimes(1);
   });
 
   it("status has no absolute path/secret, shows Strict separately and Advisory only", async () => {
