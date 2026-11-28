@@ -37,9 +37,9 @@ Let a user who explicitly opts in, per session, get an advisory about negative d
 | Attribution | If more than one session is observed on the same worktree, or attribution cannot be proven, ChangeSet attribution is `UNKNOWN`. |
 | RED/GREEN | Recognised only from tool calls identifiable as test commands (command-pattern match), not from exit codes alone. Anything else is `NOT_OBSERVED`. |
 | Scope | Only an observably obtained scope allows `WITHIN_SCOPE`/`OUTSIDE_SCOPE`. No clear scope means never `WITHIN_SCOPE` (`UNKNOWN`). |
-| Task boundary | Ambiguous boundary yields `BOUNDARY_UNCERTAIN`; completion and attribution are not inferred. |
+| Task boundary | The report's fixed `taskBoundary` value is `UNKNOWN`; completion and attribution are not inferred from an ambiguous boundary. |
 | Report | Generated on `/justice-report` from the current epoch only. Pure and idempotent; starts no review or corrective task. Fixed vocabulary. Always carries `formalVerdict=UNKNOWN`, `ownerAuthorityStatus=NOT_PROVEN`, `coverageCompleteness=NOT_ESTABLISHED`, trust level `OBSERVED`. |
-| Status | `OFF` / `READY` / `UNAVAILABLE` with safe reason codes, version, available features, Strict state shown separately. No secrets, raw evidence or absolute paths. |
+| Status | `OFF` / `READY` / `UNAVAILABLE` with safe reason codes. An ON session whose baseline is unavailable reports `UNAVAILABLE` (for example, `GIT_UNAVAILABLE`); an unavailable/invalid baseline is never reported as `READY`. Also show version, available features, and Strict state separately. No secrets, raw evidence or absolute paths. |
 | Commands | Registered via `command.transform`. Existing same-name command is never overwritten (skip + warn). `execute` is not treated as authority; commands only toggle in-memory advisory state and read. |
 | Output path | Determined by spike item 1. |
 

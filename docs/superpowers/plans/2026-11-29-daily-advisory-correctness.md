@@ -70,7 +70,7 @@
 **Interfaces:**
 - Add `readPlan(relPath: string): Promise<string | null>` to `AdvisoryCommandDeps`.
 - Use `AdvisoryGitPort.snapshot(signal)` and `readPlanFile(relPath, signal)` in the adapter. Keep the injected reader seam narrow and permit host-free unit tests.
-- `AdvisoryPluginContext` covers only the V2 command transform/list, tool hook, and session synthetic APIs used by the implementation.
+- `AdvisoryCommandContext` covers only the V2 command transform/list and tool hook APIs. The V2 plugin implements `deps.show` through `context.session.synthetic`; that session API is behind the injected display boundary, not part of the command context.
 
 - [ ] Add command tests proving exactly one touched plan path is read, zero/multiple matching paths are not read, and a missing/invalid plan yields null scope.
 - [ ] Add command tests for read failure, report generation, duplicate command names, hook observation, and disposal.

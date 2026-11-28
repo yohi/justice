@@ -123,12 +123,22 @@ export async function registerAdvisoryCommands(
                   return;
                 }
                 if (name === "justice-status") {
-                  const state = deps.sessions.isOn(sessionID) ? "READY" : "OFF";
+                  const snapshot = deps.sessions.snapshot(sessionID);
+                  const enabled = deps.sessions.isOn(sessionID);
+                  const baseline = snapshot?.baseline;
+                  const reason = !enabled
+                    ? "NOT_ENABLED_OR_NO_EPOCH"
+                    : !isGitSnapshot(baseline)
+                      ? "BASELINE_UNAVAILABLE"
+                      : baseline.state === "UNAVAILABLE"
+                        ? "GIT_UNAVAILABLE"
+                        : null;
+                  const state = !enabled ? "OFF" : reason === null ? "READY" : "UNAVAILABLE";
                   await safeShow(
                     deps,
                     sessionID,
                     [
-                      `Daily Advisory: ${state}`,
+                      `Daily Advisory: ${state}${reason === null ? "" : ` (reason=${reason})`}`,
                       `version=${deps.version}`,
                       "features=per-session observation, read-only report, candidate plan scope",
                       `Strict Assurance=${deps.strictState}`,
@@ -151,8 +161,12 @@ export async function registerAdvisoryCommands(
                   if (planPaths.length === 1) {
                     const planPath = planPaths[0];
                     if (planPath !== undefined) {
-                      const planText = await deps.readPlan(planPath);
-                      planScope = extractPlanScope(planText);
+                      try {
+                        const planText = await deps.readPlan(planPath);
+                        planScope = extractPlanScope(planText);
+                      } catch {
+                        planScope = null;
+                      }
                     }
                   }
                 }

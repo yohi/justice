@@ -130,6 +130,33 @@ describe("registerAdvisoryCommands", () => {
     await registration.dispose();
   });
 
+  it("reports an unavailable baseline in status with a safe reason code", async () => {
+    const f = setup({ baseline: { state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" } });
+    const registration = await f.registration;
+    f.sessions.turnOn("s1", { state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" });
+
+    await f.definitions().find((command) => command.name === "justice-status")?.execute({ sessionID: "s1" });
+
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("Daily Advisory: UNAVAILABLE");
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("reason=GIT_UNAVAILABLE");
+    await registration.dispose();
+  });
+
+  it("still shows a report with unknown scope when an injected plan reader rejects", async () => {
+    const f = setup({
+      now: git({ "docs/superpowers/plans/active.md": "Modify: src/a.ts" }),
+    });
+    f.readPlan.mockRejectedValueOnce(new Error("reader failed"));
+    f.sessions.turnOn("s1", git({}));
+    const registration = await f.registration;
+
+    await f.definitions().find((command) => command.name === "justice-report")?.execute({ sessionID: "s1" });
+
+    expect(f.show.mock.calls.at(-1)?.[1]).toContain("scope=UNKNOWN");
+    expect(f.show.mock.calls.at(-1)?.[1]).not.toContain("Daily Advisory unavailable.");
+    await registration.dispose();
+  });
+
   it("skips pre-existing commands but still registers the remaining definitions", async () => {
     const f = setup({ existing: [{ name: "justice-on" }] });
     const registration = await f.registration;
