@@ -591,6 +591,23 @@ export function createAdvisoryGitPort(
           }
           files.set(safe, hash);
         }
+        // Re-read the complete baseline before accepting it. Git status alone cannot
+        // detect a second edit to a file that was already dirty during the first pass.
+        for (const raw of rawPaths) {
+          if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
+            return { state: "UNAVAILABLE" };
+          const safe = normalizeSafeRelativePath(raw);
+          if (safe === null) continue;
+          const firstHash = files.get(safe);
+          if (firstHash === undefined) return { state: "UNAVAILABLE" };
+          const secondHash = await hashFile(reader, join(top, safe), signal);
+          if (
+            secondHash === "UNSTABLE" ||
+            (secondHash === "ABSENT" && !parsedStatus.knownAbsentPaths.has(raw)) ||
+            secondHash !== firstHash
+          )
+            return { state: "UNAVAILABLE" };
+        }
         if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
           return { state: "UNAVAILABLE" };
         const [statusAfter, headAfter] = await Promise.all([

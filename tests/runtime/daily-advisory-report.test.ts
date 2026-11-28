@@ -534,7 +534,12 @@ describe("createAdvisoryGitPort", () => {
     });
     const s = await port.snapshot(signal);
     expect(s.state).toBe("OK");
-    expect(seen).toEqual(["/repo/sub/a.ts", "/repo/sub/a.ts"]);
+    expect(seen).toEqual([
+      "/repo/sub/a.ts",
+      "/repo/sub/a.ts",
+      "/repo/sub/a.ts",
+      "/repo/sub/a.ts",
+    ]);
   });
 
   it("returns UNAVAILABLE when the toplevel is not absolute", async () => {
@@ -609,6 +614,31 @@ describe("createAdvisoryGitPort", () => {
       },
       readlink: () => Promise.resolve(""),
       read: () => Promise.resolve(Buffer.from("content")),
+    };
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerForStatuses([porcelain(" M a.ts"), porcelain(" M a.ts")]),
+      reader,
+    });
+
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("returns UNAVAILABLE when a dirty file changes between baseline passes", async () => {
+    let readCalls = 0;
+    const reader: AdvisoryFileReader = {
+      stat: () =>
+        Promise.resolve({
+          kind: "FILE",
+          size: 7,
+          mtimeMs: 42,
+          ctimeMs: 42,
+          mode: 0o644,
+        }),
+      readlink: () => Promise.resolve(""),
+      read: () => {
+        readCalls += 1;
+        return Promise.resolve(Buffer.from(readCalls <= 1 ? "content" : "changed"));
+      },
     };
     const port = createAdvisoryGitPort("/repo", {
       runner: runnerForStatuses([porcelain(" M a.ts"), porcelain(" M a.ts")]),
