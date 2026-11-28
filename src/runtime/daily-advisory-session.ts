@@ -5,7 +5,6 @@
 // command text, args, or outputs. `observe` never throws.
 import {
   classifyTestCommand,
-  deriveOutcome,
   type TestOutcome,
 } from "../core/daily-advisory/classify";
 
@@ -48,21 +47,6 @@ type SessionState = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function mapStatus(status: unknown): "COMPLETED" | "ERROR" | "INVALID" {
-  if (status === "completed") return "COMPLETED";
-  if (status === "error") return "ERROR";
-  return "INVALID";
-}
-
-function extractExitCode(result: unknown): number | null {
-  if (!isRecord(result)) return null;
-  const metadata = result["metadata"];
-  if (!isRecord(metadata)) return null;
-  const candidates: ReadonlyArray<unknown> = [metadata["exitCode"], metadata["exit"]];
-  const found = candidates.find((v) => typeof v === "number" && Number.isInteger(v));
-  return typeof found === "number" ? found : null;
 }
 
 function readonlyMapView(source: Map<unknown, unknown>): ReadonlyMap<unknown, unknown> {
@@ -195,10 +179,7 @@ export function createAdvisorySessions(): AdvisorySessions {
           existingEvent?.kind === "TEST";
         const isTest =
           tool === "shell" && (classifyTestCommand(command) || preserveTestCandidate);
-        const outcome: TestOutcome | null =
-          phase === "AFTER"
-            ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]), false)
-            : null;
+        const outcome: TestOutcome | null = phase === "AFTER" ? "UNKNOWN" : null;
         record(state, { callId, tool, kind: isTest ? "TEST" : "OTHER", outcome }, phase);
       } catch {
         // fail-open: malformed input is ignored
