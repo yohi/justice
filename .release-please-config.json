@@ -3,7 +3,10 @@
   "packages": {
     ".": {
       "release-type": "node",
-      "prerelease": true
+      "prerelease": true,
+      "extra-files": [
+        "src/opencode-v2-plugin.ts"
+      ]
     }
   }
 }
