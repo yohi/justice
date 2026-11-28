@@ -27,7 +27,7 @@
 - Changes dirty before `/justice-on` appear in the report → must be reported as pre-ON, never as task changes.
 - `/justice-off` then tool calls then `/justice-on` → old and OFF-period observations absent.
 - Two sessions ON on one worktree, or a non-ON session writing during the epoch → attribution `UNKNOWN`.
-- `bun run test` exiting 0 but matching no test command text (e.g. `echo ok`) → not GREEN.
+- An exit code observed only in hook metadata, including for a test command, is unverified and remains UNKNOWN; a package script such as `bun run test` is not classified as a direct test runner.
 - Buffer beyond cap → `TRUNCATED`, never complete.
 - No scope observed → never `WITHIN_SCOPE`.
 - Malformed hook input (missing ids, non-string tool) → ignored, no throw.
@@ -41,7 +41,7 @@
 Each item is independent; one failure does not stop the others unless its stop condition applies.
 
 - [ ] **Step 1: Output path.** Inspect `@opencode/plugin` 2.3.2 types (`promise/session.d.ts`: `synthetic`, `prompt`, `command`; `CommandInvocation.delivery`) and, if a pinned 2.3.2 source/host is available, its behavior. Decide one safe display route that does not trigger an LLM turn or new task. Record the route as `showToSession(sessionID, text)`. No route and no alternative: STOP and report to the Owner.
-- [ ] **Step 2: S1-d.** Read `runS1dDiagnostic` / `s1d-read-only-input.ts` / S1-a loader inputs. Record whether it runs without Owner Package inputs and without any Strict change. Not usable (expected): record "DEGRADE: S1-c + RED/GREEN" and continue.
+- [ ] **Step 2: S1-d.** Read `runS1dDiagnostic` / `s1d-read-only-input.ts` / S1-a loader inputs. Record whether it runs without Owner Package inputs and without any Strict change. Not usable (expected): record "DEGRADE: S1-c + test-command candidate observation; hook outcomes UNKNOWN without verified execution proof" and continue.
 - [ ] **Step 3: tool.hook.** From `ToolHooks` types and `observeHook` in `src/runtime/daily-superpowers.ts`, record the fields available for shell and write/edit tools (`tool` name strings, `input` shape for command text and target path, `status`, any exit-code field in `result`). If test-command text or write target path is unavailable and no safe existing route exists: STOP and report. If only the exit-code/write-target is missing, record the degradation (outcome `UNKNOWN` / scope `NOT_OBSERVED`) and continue.
 - [ ] **Step 4:** Write the three decisions (route name, S1-d verdict, hook field map with tool-name strings) into the findings file. Later tasks use the field map verbatim.
 
@@ -54,11 +54,11 @@ Each item is independent; one failure does not stop the others unless its stop c
 **Interfaces:**
 - Produces:
   - `type TestOutcome = "RED" | "GREEN" | "UNKNOWN"`
-  - `classifyTestCommand(commandText: unknown): boolean` — true only for a conservative allowlist of test runners as the command's executable/script (`bun run test`, `bun test`, `vitest`, `pytest`, `npm test`, `npm run test`, `cargo test`, `go test`); false for `echo`, chained/piped commands that merely mention them, non-strings.
-  - `deriveOutcome(isTestCommand: boolean, status: "COMPLETED" | "ERROR" | "INVALID", exitCode: number | null): TestOutcome` — `UNKNOWN` unless `isTestCommand`, `status === "COMPLETED"`, and `exitCode` is an integer; `0`→`GREEN`, non-zero→`RED`. `ERROR` and `INVALID` statuses always yield `UNKNOWN`.
+  - `classifyTestCommand(commandText: unknown): boolean` — true only for a conservative allowlist of directly identifiable test runners (`bun test`, `vitest`, `pytest`, `cargo test`, `go test`); package scripts such as `bun run test`, `npm test`, and `npm run test`, chained/piped commands, mentions, and non-strings are rejected.
+  - `deriveOutcome(isTestCommand: boolean, status: "COMPLETED" | "ERROR" | "INVALID", exitCode: number | null, hasVerifiedExecutionProof?: boolean): TestOutcome` — `UNKNOWN` unless the command is a test, status is `COMPLETED`, the exit code is an integer, and execution proof is verified; then `0`→`GREEN`, non-zero→`RED`. `ERROR`, `INVALID`, and unverified execution always yield `UNKNOWN`.
   - `extractPlanScope(planText: unknown): readonly string[] | null` — relative paths from `Create:`/`Modify:`/`Test:` lines (backticked, `:line` suffix stripped), each through `normalizeSafeRelativePath`; `null` when none or any invalid.
 
-- [ ] **Step 1: Write failing tests** — `classifyTestCommand("bun run test")===true`; `("echo bun run test")===false`; `("bun run test && rm -rf x")===false`; `(42)===false`; `deriveOutcome(true,"COMPLETED",0)==="GREEN"`; `(true,"COMPLETED",1)==="RED"`; `(true,"ERROR",1)==="UNKNOWN"`; `(false,"COMPLETED",0)==="UNKNOWN"`; `(true,"COMPLETED",null)==="UNKNOWN"`; `extractPlanScope` with a Files block returns the paths, `"../x"` returns `null`, empty returns `null`.
+- [ ] **Step 1: Write failing tests** — direct runner `classifyTestCommand("bun test")===true`; package scripts such as `("bun run test")===false`; `("echo bun run test")===false`; `("bun run test && rm -rf x")===false`; `(42)===false`; `deriveOutcome(true,"COMPLETED",0)==="UNKNOWN"` without proof and `"GREEN"` with verified proof; nonzero exit maps to `"RED"` only with verified proof; ERROR/INVALID, non-test, and missing exit code remain `"UNKNOWN"`; `extractPlanScope` with a Files block returns paths, `"../x"` and empty scope return `null`.
 - [ ] **Step 2: Run** `bun run test tests/core/daily-advisory/classify.test.ts` — Expected: FAIL (module missing).
 - [ ] **Step 3: Implement** the three functions exactly as signed above (pure; reuse `normalizeSafeRelativePath` from its existing module).
 - [ ] **Step 4: Run** the same test — Expected: PASS.
@@ -94,7 +94,7 @@ Behavior: `observe` records into an ON session's epoch only (keyed by the hook's
 **Interfaces:**
 - Consumes: `EpochSnapshot` (Task 3); `inspectChangeSet` from `src/core/s1c/path-rules.ts` for path safety.
 - Produces:
-  - `type GitSnapshot = Readonly<{ state: "OK"; head: string; files: ReadonlyMap<string, string> }> | Readonly<{ state: "UNAVAILABLE" }>` (relative path → content hash of dirty/untracked files)
+  - `type GitSnapshot = Readonly<{ state: "OK"; head: string; files: ReadonlyMap<string, string>; unsafeDropped: number }> | Readonly<{ state: "UNAVAILABLE" }>` (relative path → content hash of dirty/untracked files; `unsafeDropped` counts paths excluded because they could not be safely represented)
   - `interface AdvisoryGitPort { snapshot(signal: AbortSignal): Promise<GitSnapshot>; readPlanFile(relPath: string, signal: AbortSignal): Promise<string | null> }` — plan reads are read-only and return `null` for invalid paths, non-regular files, oversized files, or I/O failures.
   - `createAdvisoryGitPort(directory: string): AdvisoryGitPort` — read-only `git` via `execFile`, fixed args, bounded output; any snapshot failure → `UNAVAILABLE`; plan reads are constrained to safe plan paths.
   - `computeTouchedPaths(baseline: GitSnapshot, nowGit: GitSnapshot): ReadonlyArray<string> | null` — exported helper returning changed paths only when both snapshots are available.
@@ -145,7 +145,7 @@ Behavior: `/justice-on` takes a Git baseline via `deps.git.snapshot` then `sessi
 Source: `docs/superpowers/specs/2026-11-29-daily-advisory-spike-findings.md`. Decisions: `OUTPUT_ROUTE=context.session.synthetic({sessionID,text,description,metadata,delivery:"queue",resume:false})` (real-host behavior UNVERIFIED), `S1D=DEGRADE`, `HOOK=DEGRADED`.
 
 - **Hook fields:** shell tool name is `"shell"`, `input` is `{command, workdir, timeout, background}`; `execute.after` has `status: "completed"|"error"`; no typed exit code. Write/edit tool names are not verifiable, so the hook never classifies `WRITE` (Task 3 `kind` is `"TEST" | "OTHER"` only).
-- **Outcome:** Task 3 passes `exitCode` to `deriveOutcome` only if `result.metadata.exitCode` or `result.metadata.exit` is an integer, else `null` (→ `UNKNOWN`). `status:"error"` is never treated as RED. Report: test command observed with unknown outcome stays `redGreen.state="UNKNOWN"`.
+- **Outcome:** `Tool.Result` metadata is untyped and provides no verified execution proof. Hook observations therefore record test candidates with `outcome="UNKNOWN"` regardless of `status`, `result.metadata.exitCode`, or `result.metadata.exit`; do not extract host metadata exit codes in the session observer. `deriveOutcome` may produce GREEN/RED only for callers that independently supply verified execution proof. `status:"error"` is never treated as RED. Report: test command observed through the hook stays `redGreen.state="UNKNOWN"`.
 - **Foreign activity:** because writes cannot be classified, `foreignActivity=true` on every ON epoch when ANY hook event arrives from a non-ON session during the epoch.
 - **Plan scope:** not taken from the hook. Task 3 drops `planScope` from `EpochSnapshot`. Task 4 `buildAdvisoryReport(snapshot, nowGit, planScope: ReadonlyArray<string> | null)`. Task 5 computes `planScope` at report time: if exactly one touched path matches `docs/superpowers/plans/*.md`, read it read-only from the worktree through an injected `readPlan(relPath: string): Promise<string | null>` and pass it to `extractPlanScope`; otherwise `null`.
 - **Output:** `deps.show` is implemented with `context.session.synthetic`; the text enters the transcript (the model sees it on its next turn) — documented in README as a limitation. `AdvisoryPluginContext` additionally needs `session.synthetic`.

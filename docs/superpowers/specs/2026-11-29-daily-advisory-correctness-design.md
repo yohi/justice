@@ -8,14 +8,17 @@ without exposing raw touched paths in report output.
 
 ## Design
 
-1. Extend the conservative test-command allowlist to recognize `bun run test`,
-   `npm test`, and `npm run test`, retaining the existing safe-argument and
-   shell-metacharacter rejection behavior.
-2. Keep `deriveOutcome` aligned with its three-argument public contract:
-   a recognized test command with an integer exit code is GREEN for zero and
-   RED for nonzero, except `status: "ERROR"` remains UNKNOWN per the Spike
-   Ruling. Missing/noninteger exit codes and invalid status remain UNKNOWN.
-   Remove the unused `executionVerified` gate.
+1. Keep the conservative test-command allowlist limited to directly identifiable
+   test runners. Package-script commands such as `bun run test`, `npm test`,
+   and `npm run test` are not classified because their scripts can invoke
+   arbitrary commands. Retain safe-argument and shell-metacharacter rejection.
+2. Keep `deriveOutcome` gated by verified execution proof: a recognized test
+   command with `status: "COMPLETED"` and an integer exit code is GREEN for zero
+   and RED for nonzero only when `hasVerifiedExecutionProof` is true. Missing
+   or unverified proof, missing/noninteger exit codes, ERROR status, and invalid
+   status remain UNKNOWN. The current `Tool.Result` hook provides no verified
+   execution proof, so hook-observed test outcomes remain UNKNOWN regardless of
+   host metadata.
 3. Export a pure helper that computes touched paths from baseline and current
    Git snapshots using the same comparison as the report builder. At report
    time, the command layer uses it only when there is exactly one touched path

@@ -21,8 +21,8 @@
 
 ## Review Focus
 
-- Runner names followed by extra arguments remain classified safely; shell syntax is rejected.
-- An ERROR hook status with a nonzero exit remains UNKNOWN, while completed tests use their integer exit code.
+- Direct runner names followed by extra arguments remain classified safely; package scripts and shell syntax are rejected.
+- Hook-observed test outcomes remain UNKNOWN without verified execution proof, regardless of status or metadata exit code.
 - Unavailable Git snapshots and zero/multiple matching plan paths do not trigger plan reads.
 - A plan read failure or invalid path cannot produce an inferred scope.
 - Existing V2 tool registration and Daily Assurance remain unaffected if Advisory registration fails.
@@ -37,11 +37,12 @@
 
 **Interfaces:**
 - `classifyTestCommand(commandText: unknown): boolean`
-- `deriveOutcome(isTestCommand, status, exitCode): TestOutcome`
+- `deriveOutcome(isTestCommand, status, exitCode, hasVerifiedExecutionProof?): TestOutcome`
 
-- [ ] Add tests for `bun run test`, `npm test`, and `npm run test`, and retain negative tests for shell chaining and command mentions.
-- [ ] Run `bun test tests/core/daily-advisory/classify.test.ts`; confirm the new positive tests fail first.
-- [ ] Add the three command prefixes and remove the unused `executionVerified` gate. Return UNKNOWN for INVALID status, non-test commands, missing/noninteger exit codes, and ERROR status; otherwise map 0 to GREEN and nonzero to RED.
+- [ ] Add rejection tests for package scripts (`bun run test`, `npm test`, `npm run test`), and retain negative tests for shell chaining and command mentions.
+- [ ] Run `bun test tests/core/daily-advisory/classify.test.ts`; confirm the new package-script rejection tests fail first.
+- [ ] Keep package scripts out of the direct-runner allowlist. Require verified execution proof before mapping a completed test's integer exit code (0→GREEN, nonzero→RED); without proof, or for INVALID/ERROR status, non-test commands, and missing/noninteger exit codes, return UNKNOWN.
+- [ ] Pin the hook observer contract: test candidates recorded from `execute.before`/`execute.after` have UNKNOWN outcomes because host hook metadata is not verified execution proof.
 - [ ] Run `bun test tests/core/daily-advisory/classify.test.ts`; confirm all pass.
 
 ### Task 2: Expose safe touched-path computation
@@ -53,6 +54,9 @@
 **Interfaces:**
 - Export `computeTouchedPaths(baseline: GitSnapshot, now: GitSnapshot): readonly string[] | null`.
 - Return null unless both snapshots are OK; otherwise return sorted changed/added/removed relative paths using the same logic as `buildAdvisoryReport`.
+- Define/export `GitSnapshot` as either `{ state: "OK"; head: string; files: ReadonlyMap<string, string>; unsafeDropped: number }` or `{ state: "UNAVAILABLE"; reason?: "TOO_MANY_CHANGES" }`.
+- Export `PLAN_PATH_REGEX` for the single-file `docs/superpowers/plans/*.md` path shape.
+- Define `AdvisoryGitPort.snapshot(signal: AbortSignal): Promise<GitSnapshot>` and `readPlanFile(relPath: string, signal: AbortSignal): Promise<string | null>`; the reader must reject invalid paths, symlinks, non-files, oversized files, and I/O failures.
 
 - [ ] Add tests for modified, added, and removed paths, stable sorting, and unavailable snapshots.
 - [ ] Run `bun test tests/runtime/daily-advisory-report.test.ts`; confirm new tests fail first.
@@ -68,8 +72,11 @@
 - Modify: `tests/integration/opencode-v2-daily-advisory.test.ts`
 
 **Interfaces:**
-- Add `readPlan(relPath: string): Promise<string | null>` to `AdvisoryCommandDeps`.
-- Use `AdvisoryGitPort.snapshot(signal)` and `readPlanFile(relPath, signal)` in the adapter. Keep the injected reader seam narrow and permit host-free unit tests.
+- `AdvisoryCommandDefinition = { name: string; description: string; execute(input: { sessionID: string }): Promise<void> }`.
+- `AdvisoryCommandDeps = { sessions: AdvisorySessions; git: AdvisoryGitPort; show(sessionID: string, text: string): Promise<void>; readPlan(relPath: string): Promise<string | null>; version: string; reviewSummary(sessionID: string): Promise<string>; strictState: "OFF" | "READY" | "UNAVAILABLE" }`.
+- `AdvisoryCommandContext = { command: { list(): Promise<unknown>; transform(callback: (editor: { add(definition: AdvisoryCommandDefinition): void }) => void): Promise<{ dispose(): Promise<void> }> }; tool: { hook(name: "execute.before" | "execute.after", callback: (input: unknown) => void): Promise<{ dispose(): Promise<void> }> } }`.
+- Use `AdvisoryGitPort.snapshot(signal)` and `readPlanFile(relPath, signal)` in the adapter. Task 2 defines `GitSnapshot`, `PLAN_PATH_REGEX`, and `AdvisoryGitPort.readPlanFile`.
+- Handlers: `justice-on` captures a baseline then starts the session epoch; `justice-off` ends it; `justice-status` shows state and safe reason; `justice-report` reads the current snapshot and at most one matching changed plan before formatting the report; `justice-review` displays the existing review summary. Hook callbacks forward observations to the session store. Existing command names are not overwritten, and registration/disposal failures remain fail-open.
 - `AdvisoryCommandContext` covers only the V2 command transform/list and tool hook APIs. The V2 plugin implements `deps.show` through `context.session.synthetic`; that session API is behind the injected display boundary, not part of the command context.
 
 - [ ] Add command tests proving exactly one touched plan path is read, zero/multiple matching paths are not read, and a missing/invalid plan yields null scope.

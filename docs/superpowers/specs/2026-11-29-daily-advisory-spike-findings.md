@@ -47,7 +47,7 @@ Stop condition for item 1 ("no route and no alternative"): NOT triggered.
 - Feeding it a synthetic/virtual Owner Package would require fabricating Owner-derived artifacts, which is an Anti-goal (loosening a Strict boundary / implying Owner authority). The Daily Strict path does exactly this inside `daily-advisory.ts` with a Daily-only virtual source bound to an Owner-derived `DailyBinding`; that must not be reused.
 - Reusable without Owner inputs: `inspectChangeSet` (`src/core/s1c/path-rules.js`) and the Git ChangeSet collection port.
 
-Verdict: S1-d is NOT usable without Owner Package inputs. DEGRADE: S1-c + RED/GREEN. (ChangeSet/scope comparison via `inspectChangeSet` plus RED/GREEN from observed test-command tool calls; scope never `WITHIN_SCOPE` without an observably obtained scope.) No Strict change needed.
+Verdict: S1-d is NOT usable without Owner Package inputs. DEGRADE: S1-c + test-command candidate observation. (ChangeSet/scope comparison via `inspectChangeSet`; hook observations identify test-command candidates, but their outcomes remain `UNKNOWN` because no verified execution proof is available. Scope never `WITHIN_SCOPE` without an observably obtained scope.) No Strict change needed.
 
 ## Item 3: tool.hook field map
 
