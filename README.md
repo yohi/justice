@@ -194,9 +194,9 @@ OpenCode V2 SDK (`@opencode/plugin@2.3.2`) 向けのエントリは `@yohi/justi
 - NodeNext で型チェック (`skipLibCheck: false`) する場合は `@types/json-schema@7.0.15` も追加してください。SDK の依存 `@ai-sdk/provider@3.0.8` がこの型依存を宣言していないためです (TS7016)。
 - V1 利用者 (`@yohi/justice` / `@yohi/justice/opencode`) には影響しません。
 - 既知の制限:
-  - V2 エントリが公開する機能は `justice_review` ツールのみです。本 README 中の V1 の機能説明 (`/justice-start`、`/justice-implement`、各種フック、Gate 評価の自動発火など) は V2 には当てはまりません。
+  - V2 エントリが公開する **ツール** は `justice_review` のみです (スラッシュコマンドは後述の Daily Advisory 用に 5 つ登録されます)。本 README 中の V1 の機能説明 (`/justice-start`、`/justice-implement`、各種フック、Gate 評価の自動発火など) は V2 には当てはまりません。
   - V2 の Context には承認チャネルがないため、`justice_review` の `resolve` による解決要求は常に拒否されます (fail-closed)。利用できるのはレビュー要約の閲覧のみです。
-  - `/justice-*` コマンドと、`task()` 実行前の制御 (implementation arm など) は利用できません。実行前強制は提供していません。
+  - V1 の `/justice-start` / `/justice-implement` と、`task()` 実行前の制御 (implementation arm など) は利用できません。実行前強制は提供していません。
   - 実際の OpenCode ホスト (v2.3.2) でのプラグインロードは未検証です。ロード可否や実行時の互換性は保証されません。
   - `./server` の型は default export のみを公開します (`createJusticeV2Plugin` は型付けされていません)。
 
@@ -204,6 +204,48 @@ OpenCode V2 SDK (`@opencode/plugin@2.3.2`) 向けのエントリは `@yohi/justi
 npm install @yohi/justice @opencode/plugin@2.3.2
 npm install --save-dev @types/json-schema@7.0.15
 ```
+
+#### Daily Advisory (Opt-in)
+
+V2 プラグインは、日常作業向けの助言専用モード Daily Advisory を提供します。導入は上記の V2 プラグインと同じ手順です (`@yohi/justice/server` と `@opencode/plugin@2.3.2`)。既定は OFF で、セッションごとに明示的にオン・オフします。
+
+| コマンド | 意味 |
+| --- | --- |
+| `/justice-status` | 現在のセッションの状態を表示 (Strict Assurance の状態も別掲) |
+| `/justice-on` | このセッションで観測を開始し、Git 作業ツリーのベースラインを取得 |
+| `/justice-off` | このセッションの観測を停止 |
+| `/justice-review` | レビュー要約を表示 (`justice_review` と同じ情報源) |
+| `/justice-report` | 診断レポートを生成 (読み取り専用・冪等) |
+
+- 観測 (ON 中のツールフック) と診断は分離されています。診断は `/justice-report` の実行時のみ行い、状態を変更しません。
+- 観察対象:
+  - Git 作業ツリーの変更を、ON 時点のベースラインと比較します。ON より前の変更は帰属しません。
+  - テストコマンドの実行を観測します。
+  - 計画スコープは、変更された `docs/superpowers/plans/*.md` がちょうど 1 件のときのみ、その内容から取得します。
+- Strict Assurance との違い: Owner Package / digest / 読み取り専用マウントはありません。信頼レベルは OBSERVED で、`formalVerdict=UNKNOWN`、`ownerAuthorityStatus=NOT_PROVEN`、`coverageCompleteness=NOT_ESTABLISHED` 固定です。両モード間の昇格やフォールバックはありません。
+
+| 項目 | 値 | 意味 |
+| --- | --- | --- |
+| 状態 | `OFF` / `READY` / `UNAVAILABLE` | 無効 / 有効 / ベースライン取得不可など |
+| 観測 | `UNKNOWN` / `NOT_OBSERVED` | 判定不能 / 観測されていない |
+| 帰属 | `UNKNOWN` | 他セッションの活動、複数セッションが ON、HEAD の変更、読めない・多すぎるファイル。観測バッファ上限に達してテストイベントが保存されなかった場合は `redGreen=NOT_OBSERVED`、保存済みのテストイベントがある場合は `redGreen=UNKNOWN` になります。いずれもレポートは `LIMITED` です |
+
+手動確認の手順:
+
+1. `/justice-on` を実行し、ON になったことを確認します。
+2. 小さなファイル変更を行い、必要ならテストを実行します。
+3. `/justice-report` を実行します。変更ファイルが帰属され、テスト実行の有無が示され、保証値が上記の固定値であることを確認します。
+4. `/justice-off` を実行します。
+
+保証の限界 / 未検証事項:
+
+- 実際の OpenCode 2.3.2 ホストでの `command.transform` / `session.synthetic` / `tool.hook` の挙動は未検証です。
+- コマンド出力は `session.synthetic` (`resume:false`) で注入されるため、セッションの transcript に残り、モデルが次のターンで目にする可能性があります。
+- フックは終了コードを公開しないため、RED/GREEN の結果は通常 UNKNOWN になります。
+- 書き込みツールはフックから分類しないため、変更は Git からのみ得られます。`.gitignore` 対象のファイルは見えません。
+- S1-d は使用していません。
+- `JUSTICE_PLUGIN_VERSION` は Release Please の `extra-files` / `x-release-please-version` で更新され、package.json との一致をテストで検証します。
+- 実 LLM を用いたパイロットは未実施です。
 
 ### ライブラリとして利用する場合（v3.0.0 以降）
 

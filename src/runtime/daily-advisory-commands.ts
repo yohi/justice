@@ -1,3 +1,10 @@
+// src/runtime/daily-advisory-commands.ts
+//
+// RUNTIME layer: registers the five Daily Advisory slash commands and the two read-only
+// observation hooks on a V2 plugin context. Structural typing only (no `@opencode/*` imports).
+// Advisory only; not Strict Assurance. A command `execute` is NOT Owner/human authority; the
+// prompt/arguments are ignored entirely and never echoed. Every handler is fail-open: any error
+// becomes a fixed UNAVAILABLE text and nothing is thrown to the Host.
 import { extractPlanScope } from "../core/daily-advisory/classify";
 import {
   buildAdvisoryReport,
@@ -9,64 +16,87 @@ import {
 } from "./daily-advisory-report";
 import type { AdvisorySessions } from "./daily-advisory-session";
 
-export interface AdvisoryCommandDefinition {
-  readonly name: string;
-  readonly description: string;
-  readonly execute: (input: { readonly sessionID: string }) => Promise<void>;
-}
+export type AdvisoryStrictState = "OFF" | "READY" | "UNAVAILABLE";
 
+export type AdvisoryCommandDeps = Readonly<{
+  sessions: AdvisorySessions;
+  git: AdvisoryGitPort;
+  show: (sessionId: string, text: string) => Promise<void>;
+  version: string;
+  reviewSummary: (sessionId: string) => Promise<string>;
+  strictState: AdvisoryStrictState;
+  log?: (level: "info" | "warn", message: string) => void;
+}>;
+
+type Registration = Readonly<{ dispose: () => Promise<void> | void }>;
+
+export type AdvisoryCommandDefinition = Readonly<{
+  name: string;
+  description?: string;
+  execute: (
+    input: Readonly<{ sessionID: string; prompt?: unknown; delivery?: unknown }>,
+  ) => Promise<void>;
+}>;
+
+/** Narrow command and observation surface consumed by Daily Advisory. */
 export interface AdvisoryCommandContext {
   readonly command: {
+    transform(callback: (editor: { add(definition: AdvisoryCommandDefinition): void }) => void): Promise<Registration>;
     list(): Promise<unknown>;
-    transform(callback: (editor: { add(definition: AdvisoryCommandDefinition): void }) => void): Promise<{
-      dispose(): Promise<void>;
-    }>;
   };
   readonly tool: {
     hook(
       name: "execute.before" | "execute.after",
-      callback: (input: unknown) => void,
-    ): Promise<{ dispose(): Promise<void> }>;
+      callback: (input: unknown) => Promise<void> | void,
+    ): Promise<Registration>;
   };
 }
 
-export interface AdvisoryCommandDeps {
-  readonly sessions: AdvisorySessions;
-  readonly git: AdvisoryGitPort;
-  readonly show: (sessionID: string, text: string) => Promise<void>;
-  readonly readPlan: (relPath: string) => Promise<string | null>;
-  readonly version: string;
-  readonly reviewSummary: (sessionID: string) => Promise<string>;
-  readonly strictState: "OFF" | "READY" | "UNAVAILABLE";
+/** V2 plugin context with the safe synthetic-session display boundary. */
+export interface AdvisoryPluginContext extends AdvisoryCommandContext {
+  readonly session: {
+    synthetic(input: {
+      sessionID: string;
+      text: string;
+      description?: string;
+      metadata?: Record<string, string>;
+      delivery?: "steer" | "queue";
+      resume?: boolean;
+    }): Promise<unknown>;
+  };
 }
 
-const COMMANDS = [
-  ["justice-on", "Enable the opt-in Daily Advisory for this session."],
-  ["justice-off", "Disable the Daily Advisory for this session."],
-  ["justice-status", "Show Daily Advisory status and available features."],
-  ["justice-report", "Show the read-only Daily Advisory report."],
-  ["justice-review", "Show the existing Justice review summary."],
+export type AdvisoryRegistration = Readonly<{
+  dispose: () => Promise<void>;
+  skipped: ReadonlyArray<string>;
+}>;
+
+/** Names carry no leading slash, like the V1 `registerJusticeCommands` entries. */
+export const ADVISORY_COMMAND_NAMES = [
+  "justice-on",
+  "justice-off",
+  "justice-status",
+  "justice-report",
+  "justice-review",
 ] as const;
+type CommandName = (typeof ADVISORY_COMMAND_NAMES)[number];
+
+const DESCRIPTIONS: ReadonlyMap<CommandName, string> = new Map<CommandName, string>([
+  ["justice-status", "Show Justice Daily Advisory status for this session (advisory only)"],
+  ["justice-on", "Turn Justice Daily Advisory observation ON for this session (advisory only)"],
+  ["justice-off", "Turn Justice Daily Advisory observation OFF for this session"],
+  ["justice-review", "Show the Justice review summary (read-only)"],
+  ["justice-report", "Show the Justice Daily Advisory report for this session (read-only, advisory only)"],
+]);
+
+export const ADVISORY_UNAVAILABLE_TEXT =
+  "Justice Daily Advisory: UNAVAILABLE (internal error; advisory only, not Strict Assurance)";
+export const ADVISORY_SUPERSEDED_TEXT =
+  "Justice Daily Advisory: this ON request was superseded by a later ON/OFF; no change applied (advisory only).";
+const GIT_TIMEOUT_MS = 15_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function commandNames(value: unknown): Set<string> | null {
-  const result = new Set<string>();
-  const entries = Array.isArray(value)
-    ? value
-    : isRecord(value) && Array.isArray(value["data"])
-      ? value["data"]
-      : null;
-  if (entries === null) return null;
-  for (const entry of entries) {
-    if (!isRecord(entry)) return null;
-    const name = entry["name"];
-    if (typeof name !== "string") return null;
-    result.add(name);
-  }
-  return result;
 }
 
 function isGitSnapshot(value: unknown): value is GitSnapshot {
@@ -76,12 +106,12 @@ function isGitSnapshot(value: unknown): value is GitSnapshot {
   return (
     value["state"] === "OK" &&
     typeof value["head"] === "string" &&
+    typeof value["unsafeDropped"] === "number" &&
     isRecord(files) &&
     typeof files["get"] === "function" &&
     typeof files["has"] === "function" &&
     typeof files["forEach"] === "function" &&
-    typeof files["size"] === "number" &&
-    typeof value["unsafeDropped"] === "number"
+    typeof files["size"] === "number"
   );
 }
 
@@ -99,171 +129,253 @@ function sameGitSnapshot(left: GitSnapshot, right: GitSnapshot): boolean {
   return true;
 }
 
-async function safeShow(
+function commandNames(value: unknown): Set<string> | null {
+  const entries = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value["data"])
+      ? value["data"]
+      : null;
+  if (entries === null) return null;
+  const names = new Set<string>();
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry["name"] !== "string") return null;
+    names.add(entry["name"].replace(/^\//, ""));
+  }
+  return names;
+}
+
+async function computePlanScope(
   deps: AdvisoryCommandDeps,
-  sessionID: string,
-  text: string,
-): Promise<void> {
+  baseline: unknown,
+  now: GitSnapshot,
+  signal: AbortSignal,
+): Promise<ReadonlyArray<string> | null> {
+  if (!isGitSnapshot(baseline)) return null;
+  const touched = computeTouchedPaths(baseline, now);
+  if (touched === null) return null;
+  const plans = touched.filter((p) => PLAN_PATH_REGEX.test(p));
+  if (plans.length !== 1) return null;
   try {
-    await deps.show(sessionID, text);
+    const text = await deps.git.readPlanFile(plans[0] as string, signal);
+    return text === null ? null : extractPlanScope(text);
   } catch {
-    // The display channel is best-effort and must not fail the host command.
+    return null;
   }
 }
 
 export async function registerAdvisoryCommands(
   context: AdvisoryCommandContext,
   deps: AdvisoryCommandDeps,
-): Promise<{ dispose: () => Promise<void> }> {
-  const registrations: Array<{ dispose(): Promise<void> }> = [];
-  const commandGenerations = new Map<string, number>();
+): Promise<AdvisoryRegistration> {
+  const log = (level: "info" | "warn", message: string): void => {
+    try {
+      deps.log?.(level, message);
+    } catch {
+      /* fail-open */
+    }
+  };
+  const all: ReadonlyArray<string> = ADVISORY_COMMAND_NAMES;
+  const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined, skipped: all };
+
+  let existing: Set<string> | null = null;
   try {
-    const existing = commandNames(await context.command.list());
-    if (existing === null) throw new Error("Invalid command list response");
+    existing = commandNames(await context.command.list());
+    if (existing === null) throw new Error("unexpected command list shape");
+  } catch {
+    log("warn", "[Justice] command list unavailable; Daily Advisory commands not registered.");
+    return none;
+  }
+
+  const skipped = ADVISORY_COMMAND_NAMES.filter((name) => existing.has(name));
+  for (const name of skipped) {
+    log("warn", `[Justice] Command "${name}" is already defined; skipping Daily Advisory registration.`);
+  }
+  const toRegister = ADVISORY_COMMAND_NAMES.filter((name) => !existing.has(name));
+  if (toRegister.length === 0) return { dispose: async (): Promise<void> => undefined, skipped };
+
+  const { sessions, git } = deps;
+  // Per-session ON/OFF generation: each /justice-on and /justice-off bumps it before awaiting.
+  const generations = new Map<string, number>();
+  const isCurrent = (sessionId: string, current: number): boolean => generations.get(sessionId) === current;
+  const bump = (sessionId: string): number => {
+    const next = (generations.get(sessionId) ?? 0) + 1;
+    generations.set(sessionId, next);
+    return next;
+  };
+
+  async function respond(
+    sessionId: string,
+    build: () => Promise<string | undefined>,
+  ): Promise<void> {
+    let text: string | undefined;
+    try {
+      text = await build();
+    } catch {
+      text = ADVISORY_UNAVAILABLE_TEXT;
+    }
+    if (text === undefined) return;
+    try {
+      await deps.show(sessionId, text);
+    } catch {
+      /* fail-open: display failure must not reach the Host */
+    }
+  }
+
+  const handlerTable: Readonly<
+    Record<CommandName, (sessionId: string) => Promise<string | undefined>>
+  > = {
+    "justice-on": async (sessionId) => {
+      const token = bump(sessionId);
+      const signal = AbortSignal.timeout(GIT_TIMEOUT_MS);
+      const initialSnapshot: GitSnapshot = await git.snapshot(signal).catch(
+        (): GitSnapshot => ({ state: "UNAVAILABLE" }),
+      );
+      if (!isCurrent(sessionId, token)) return ADVISORY_SUPERSEDED_TEXT;
+      const baseline = isGitSnapshot(initialSnapshot)
+        ? initialSnapshot
+        : ({ state: "UNAVAILABLE" } as const);
+      sessions.turnOn(sessionId, baseline);
+      let baselineConfirmed = false;
+      const activated = sessions.snapshot(sessionId);
+      if (baseline.state === "OK" && activated !== null) {
+        const confirmationSignal = AbortSignal.timeout(GIT_TIMEOUT_MS);
+        const confirmation: GitSnapshot = await git.snapshot(confirmationSignal).catch(
+          (): GitSnapshot => ({ state: "UNAVAILABLE" }),
+        );
+        if (!isCurrent(sessionId, token)) return undefined;
+        const current = sessions.snapshot(sessionId);
+        if (current?.epoch !== activated.epoch) return undefined;
+        if (sameGitSnapshot(baseline, confirmation)) {
+          baselineConfirmed = true;
+        } else {
+          sessions.invalidateBaseline(sessionId, activated.epoch);
+        }
+      }
+      return [
+        "Justice Daily Advisory: ON for this session. Advisory only; not Strict Assurance.",
+        "Changes made before ON are not attributed.",
+        baselineConfirmed
+          ? "baseline=OK"
+          : "baseline=UNAVAILABLE (attribution will be UNKNOWN)",
+      ].join("\n");
+    },
+    "justice-off": async (sessionId) => {
+      bump(sessionId);
+      sessions.turnOff(sessionId);
+      return "Justice Daily Advisory: OFF for this session. Advisory only; not Strict Assurance.";
+    },
+    "justice-status": async (sessionId) => {
+      let state: "OFF" | "READY" | "UNAVAILABLE" = "OFF";
+      let reason = "NOT_ENABLED_OR_NO_EPOCH";
+      if (sessions.isOn(sessionId)) {
+        const snap = sessions.snapshot(sessionId);
+        const baseline = snap?.baseline;
+        if (!isGitSnapshot(baseline)) {
+          state = "UNAVAILABLE";
+          reason = "BASELINE_UNAVAILABLE";
+        } else if (baseline.state === "UNAVAILABLE") {
+          state = "UNAVAILABLE";
+          reason = "GIT_UNAVAILABLE";
+        } else {
+          state = "READY";
+          reason = "NONE";
+        }
+      }
+      return [
+        `Daily Advisory: ${state} (reason=${reason})`,
+        "Justice Daily Advisory status (Advisory only; not Strict Assurance)",
+        `advisoryState=${state}`,
+        `reason=${reason}`,
+        `version=${deps.version}`,
+        "features=status,on,off,review,report",
+        "note=git baseline is confirmed at ON; /justice-review shows the existing V1 review log summary",
+        `strictAssurance=${deps.strictState} (Strict Assurance=${deps.strictState}; separate from Daily Advisory)`,
+      ].join("\n");
+    },
+    "justice-report": async (sessionId) => {
+      const initialSnapshot = sessions.snapshot(sessionId);
+      const signal = AbortSignal.timeout(GIT_TIMEOUT_MS);
+      const now = await git.snapshot(signal);
+      let currentSnapshot = sessions.snapshot(sessionId);
+      if (currentSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
+      const planScope =
+        currentSnapshot === null
+          ? null
+          : await computePlanScope(deps, currentSnapshot.baseline, now, signal);
+      const latestSnapshot = sessions.snapshot(sessionId);
+      if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
+      currentSnapshot = latestSnapshot;
+      return formatAdvisoryReport(buildAdvisoryReport(currentSnapshot, now, planScope));
+    },
+    "justice-review": async (sessionId) => deps.reviewSummary(sessionId),
+  };
+
+  const handlers: ReadonlyMap<CommandName, (sessionId: string) => Promise<string | undefined>> = new Map(
+    Object.entries(handlerTable) as Array<
+      [CommandName, (sessionId: string) => Promise<string | undefined>]
+    >,
+  );
+
+  const editorAdd = (add: (definition: AdvisoryCommandDefinition) => void): void => {
+    for (const name of toRegister) {
+      add({
+        name,
+        description: DESCRIPTIONS.get(name),
+        execute: async (input): Promise<void> => {
+          const sessionId: unknown = isRecord(input) ? input["sessionID"] : undefined;
+          if (typeof sessionId !== "string" || sessionId.length === 0) return;
+          const handler = handlers.get(name);
+          if (handler === undefined) return;
+          await respond(sessionId, () => handler(sessionId));
+        },
+      });
+    }
+  };
+
+  const registrations: Registration[] = [];
+  try {
     registrations.push(
       await context.command.transform((editor) => {
-        for (const [name, description] of COMMANDS) {
-          if (existing.has(name)) continue;
-          editor.add({
-            name,
-            description,
-            execute: async ({ sessionID }): Promise<void> => {
-              try {
-                if (name === "justice-on") {
-                  const generation = (commandGenerations.get(sessionID) ?? 0) + 1;
-                  commandGenerations.set(sessionID, generation);
-                  const baseline = await deps.git.snapshot(new AbortController().signal);
-                  if (commandGenerations.get(sessionID) !== generation) return;
-                  // Start observing before confirmation so edits after activation are never
-                  // treated as pre-activation baseline changes.
-                  deps.sessions.turnOn(sessionID, baseline);
-                  const activated = deps.sessions.snapshot(sessionID);
-                  let baselineConfirmed = false;
-                  if (activated !== null && baseline.state === "OK") {
-                    let confirmation: GitSnapshot;
-                    try {
-                      confirmation = await deps.git.snapshot(new AbortController().signal);
-                    } catch {
-                      if (commandGenerations.get(sessionID) !== generation) return;
-                      if (deps.sessions.snapshot(sessionID)?.epoch !== activated.epoch) return;
-                      deps.sessions.invalidateBaseline(sessionID, activated.epoch);
-                      await safeShow(
-                        deps,
-                        sessionID,
-                        "Daily Advisory is ON (baseline unavailable).",
-                      );
-                      return;
-                    }
-                    if (commandGenerations.get(sessionID) !== generation) return;
-                    const current = deps.sessions.snapshot(sessionID);
-                    if (current?.epoch !== activated.epoch) return;
-                    if (!sameGitSnapshot(baseline, confirmation)) {
-                      deps.sessions.invalidateBaseline(sessionID, activated.epoch);
-                    } else {
-                      baselineConfirmed = true;
-                    }
-                  }
-                  await safeShow(
-                    deps,
-                    sessionID,
-                    baselineConfirmed
-                      ? "Daily Advisory is ON (advisory only)."
-                      : "Daily Advisory is ON (baseline unavailable).",
-                  );
-                  return;
-                }
-                if (name === "justice-off") {
-                  commandGenerations.set(
-                    sessionID,
-                    (commandGenerations.get(sessionID) ?? 0) + 1,
-                  );
-                  deps.sessions.turnOff(sessionID);
-                  await safeShow(deps, sessionID, "Daily Advisory is OFF.");
-                  return;
-                }
-                if (name === "justice-status") {
-                  const snapshot = deps.sessions.snapshot(sessionID);
-                  const enabled = deps.sessions.isOn(sessionID);
-                  const baseline = snapshot?.baseline;
-                  const reason = !enabled
-                    ? "NOT_ENABLED_OR_NO_EPOCH"
-                    : !isGitSnapshot(baseline)
-                      ? "BASELINE_UNAVAILABLE"
-                      : baseline.state === "UNAVAILABLE"
-                        ? "GIT_UNAVAILABLE"
-                        : null;
-                  const state = !enabled ? "OFF" : reason === null ? "READY" : "UNAVAILABLE";
-                  await safeShow(
-                    deps,
-                    sessionID,
-                    [
-                      `Daily Advisory: ${state}${reason === null ? "" : ` (reason=${reason})`}`,
-                      `version=${deps.version}`,
-                      "features=per-session observation, read-only report, candidate plan scope",
-                      `Strict Assurance=${deps.strictState}`,
-                      "Advisory only; not Strict Assurance",
-                    ].join("\n"),
-                  );
-                  return;
-                }
-                if (name === "justice-review") {
-                  await safeShow(deps, sessionID, await deps.reviewSummary(sessionID));
-                  return;
-                }
-
-                const initialSnapshot = deps.sessions.snapshot(sessionID);
-                const nowGit = await deps.git.snapshot(new AbortController().signal);
-                let snapshot = deps.sessions.snapshot(sessionID);
-                if (snapshot?.epoch !== initialSnapshot?.epoch) return;
-                let planScope: readonly string[] | null = null;
-                if (snapshot !== null && isGitSnapshot(snapshot.baseline)) {
-                  const touched = computeTouchedPaths(snapshot.baseline, nowGit);
-                  const planPaths = touched?.filter((path) => PLAN_PATH_REGEX.test(path)) ?? [];
-                  if (planPaths.length === 1) {
-                    const planPath = planPaths[0];
-                    if (planPath !== undefined) {
-                      try {
-                        const planText = await deps.readPlan(planPath);
-                        planScope = extractPlanScope(planText);
-                      } catch {
-                        planScope = null;
-                      }
-                    }
-                  }
-                }
-                const latestSnapshot = deps.sessions.snapshot(sessionID);
-                if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return;
-                snapshot = latestSnapshot;
-                await safeShow(
-                  deps,
-                  sessionID,
-                  formatAdvisoryReport(buildAdvisoryReport(snapshot, nowGit, planScope)),
-                );
-              } catch {
-                await safeShow(deps, sessionID, "Daily Advisory unavailable.");
-              }
-            },
-          });
-        }
+        editorAdd((definition) => editor.add(definition));
       }),
     );
-    registrations.push(
-      await context.tool.hook("execute.before", (input) => deps.sessions.observe(input, "BEFORE")),
-    );
-    registrations.push(
-      await context.tool.hook("execute.after", (input) => deps.sessions.observe(input, "AFTER")),
-    );
   } catch {
-    await Promise.allSettled(registrations.reverse().map((registration) => registration.dispose()));
-    throw new Error("Daily Advisory command registration unavailable");
+    log("warn", "[Justice] Daily Advisory command registration failed.");
+    return none;
+  }
+
+  for (const [hookName, phase] of [
+    ["execute.before", "BEFORE"],
+    ["execute.after", "AFTER"],
+  ] as const) {
+    try {
+      registrations.push(
+        await context.tool.hook(hookName, (input: unknown): void => {
+          try {
+            sessions.observe(input, phase);
+          } catch {
+            /* fail-open */
+          }
+        }),
+      );
+    } catch {
+      log("warn", `[Justice] Daily Advisory ${hookName} hook registration failed.`);
+    }
   }
 
   let disposed = false;
   return {
+    skipped,
     dispose: async (): Promise<void> => {
       if (disposed) return;
       disposed = true;
-      await Promise.allSettled(registrations.reverse().map((registration) => registration.dispose()));
+      for (const registration of registrations.reverse()) {
+        try {
+          await registration.dispose();
+        } catch {
+          /* fail-open */
+        }
+      }
     },
   };
 }
