@@ -145,7 +145,7 @@ describe("createAdvisorySessions", () => {
   it("classifies test commands and keeps one event per callId across AFTER", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
-    const test = hook("a", "t1", { input: { command: "bun run test tests/x.test.ts" } });
+    const test = hook("a", "t1", { input: { command: "vitest run tests/x.test.ts" } });
     s.observe(test, "BEFORE");
     expect(s.snapshot("a")?.events).toEqual([
       { callId: "t1", tool: "shell", kind: "TEST", outcome: null },
@@ -154,6 +154,28 @@ describe("createAdvisorySessions", () => {
     const events = s.snapshot("a")?.events ?? [];
     expect(events).toHaveLength(1);
     expect(events[0]?.outcome).toBe("UNKNOWN");
+  });
+
+  it("preserves a BEFORE test candidate when AFTER omits its command", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: "vitest" } }), "BEFORE");
+
+    s.observe(
+      {
+        tool: "shell",
+        sessionID: "a",
+        messageID: "m1",
+        id: "t1",
+        status: "completed",
+        result: { metadata: { exitCode: 0 } },
+      },
+      "AFTER",
+    );
+
+    expect(s.snapshot("a")?.events).toEqual([
+      { callId: "t1", tool: "shell", kind: "TEST", outcome: "UNKNOWN" },
+    ]);
   });
 
   it("maps exit codes: nonzero RED, exit alias, non-integer UNKNOWN", () => {

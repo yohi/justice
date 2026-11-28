@@ -185,7 +185,16 @@ export function createAdvisorySessions(): AdvisorySessions {
         }
         const rawInput = input["input"];
         const command = isRecord(rawInput) ? rawInput["command"] : undefined;
-        const isTest = tool === "shell" && classifyTestCommand(command);
+        const existingIndex = state.indexByCallId.get(callId);
+        const existingEvent =
+          existingIndex === undefined ? undefined : state.events[existingIndex];
+        const preserveTestCandidate =
+          phase === "AFTER" &&
+          tool === "shell" &&
+          command === undefined &&
+          existingEvent?.kind === "TEST";
+        const isTest =
+          tool === "shell" && (classifyTestCommand(command) || preserveTestCandidate);
         const outcome: TestOutcome | null =
           phase === "AFTER"
             ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]), false)
