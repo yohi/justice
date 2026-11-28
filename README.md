@@ -244,7 +244,7 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 - フックは終了コードを公開しないため、RED/GREEN の結果は通常 UNKNOWN になります。
 - 書き込みツールはフックから分類しないため、変更は Git からのみ得られます。`.gitignore` 対象のファイルは見えません。
 - S1-d は使用していません。
-- `JUSTICE_PLUGIN_VERSION` は package.json と一致することをテストで検証していますが、自動では更新されません。
+- `JUSTICE_PLUGIN_VERSION` は Release Please の `extra-files` / `x-release-please-version` で更新され、package.json との一致をテストで検証します。
 - 実 LLM を用いたパイロットは未実施です。
 
 ### ライブラリとして利用する場合（v3.0.0 以降）
