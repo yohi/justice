@@ -12,6 +12,13 @@ import {
   type DailyRuntimeResult,
 } from "./runtime/daily-superpowers";
 import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-adapter";
+import {
+  registerAdvisoryCommands,
+  type AdvisoryPluginContext,
+  type AdvisoryStrictState,
+} from "./runtime/daily-advisory-commands";
+import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
+import { createAdvisorySessions } from "./runtime/daily-advisory-session";
 
 /**
  * OpenCode V2 (Promise API, `@opencode/plugin@2.3.2`) entry.
@@ -36,6 +43,11 @@ import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-ada
  * direct boundary tools and the fixed Skill transform. OFF or any Daily failure keeps the
  * `justice_review` registration only. Cleanup disposes Daily first, then the review handle.
  *
+ * Daily Advisory (always available, advisory only; not Strict Assurance): after the Daily block, setup
+ * registers `justice-status|on|off|review|report` and read-only `execute.before/after` observers in its
+ * own fail-open step. Skipped when the context lacks `command`/`session`/`tool.hook`. Output goes through
+ * `session.synthetic` (queued, no resume); the text enters the transcript.
+ *
  * Importing this module has no side effects; `setup` is only invoked by a host.
  * This entry makes no Host-enforcement claim.
  */
@@ -50,6 +62,9 @@ export interface JusticeV2PluginDeps {
 }
 
 const PLUGIN_ID = "justice";
+/** Shown by `/justice-status`; bumped by release-please extra-files and asserted equal to package.json in tests. */
+export const JUSTICE_PLUGIN_VERSION = "6.0.0-rc.1";
+const ADVISORY_REVIEW_UNAVAILABLE = "Justice review summary: UNAVAILABLE (Justice not initialized)";
 const JUSTICE_REVIEW_TOOL_NAME = "justice_review";
 // Must stay identical to the V1 `defineJusticeReviewTool` description.
 const JUSTICE_REVIEW_DESCRIPTION = "Review Summary Artifact を表示・解決します";
@@ -148,6 +163,60 @@ function defineV2JusticeReviewTool(
   };
 }
 
+function fn(value: unknown): boolean {
+  return typeof value === "function";
+}
+
+function advisoryContextOf(context: Plugin.Context): AdvisoryPluginContext | undefined {
+  const c = context as unknown as {
+    command?: { transform?: unknown; list?: unknown };
+    session?: { synthetic?: unknown };
+    tool?: { hook?: unknown };
+  };
+  if (!fn(c.command?.transform) || !fn(c.command?.list)) return undefined;
+  if (!fn(c.session?.synthetic) || !fn(c.tool?.hook)) return undefined;
+  return context as unknown as AdvisoryPluginContext;
+}
+
+async function registerDailyAdvisory(
+  context: Plugin.Context,
+  adapter: JusticeV2AdapterPort,
+  strictState: AdvisoryStrictState,
+): Promise<{ readonly dispose: () => Promise<void> } | undefined> {
+  const advisory = advisoryContextOf(context);
+  if (advisory === undefined) return undefined;
+  const directory: unknown = context.location?.directory;
+  const root = typeof directory === "string" && directory.length > 0 ? directory : process.cwd();
+  return registerAdvisoryCommands(advisory, {
+    sessions: createAdvisorySessions(),
+    git: createAdvisoryGitPort(root),
+    version: JUSTICE_PLUGIN_VERSION,
+    strictState,
+    show: async (sessionId, text): Promise<void> => {
+      await advisory.session.synthetic({
+        sessionID: sessionId,
+        text,
+        description: "justice-advisory",
+        metadata: { justice: "advisory-display" },
+        delivery: "queue",
+        resume: false,
+      });
+    },
+    reviewSummary: async (): Promise<string> => {
+      await adapter.ensureInitialized();
+      const justice = adapter.getJustice();
+      if (justice === null) return ADVISORY_REVIEW_UNAVAILABLE;
+      const result = await executeJusticeReviewTool({
+        logReader: justice.getObservationHandler().getLogStore(),
+        args: {},
+        requestApproval: denyApproval,
+        log: adapter.log.bind(adapter),
+      });
+      return typeof result === "string" ? result : result.output;
+    },
+  });
+}
+
 function unavailableShell(): never {
   throw new Error("shell is not available to the Justice V2 entry");
 }
@@ -180,16 +249,36 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           editor.add(tool);
         });
         let daily: { readonly dispose: () => Promise<void> } | undefined;
+        let strictState: AdvisoryStrictState = "OFF";
         try {
           const runtime = await createDailyRuntime(context);
+          // The declared runtime type has no UNAVAILABLE member; treat it defensively as fixed UNAVAILABLE.
+          if ((runtime.state as string) === "UNAVAILABLE") strictState = "UNAVAILABLE";
           if (runtime.state === "READY") {
             const registered = await registerDailyAssurance(context, runtime);
-            if (registered.state === "REGISTERED") daily = registered;
+            if (registered.state === "REGISTERED") {
+              daily = registered;
+              strictState = "READY";
+            } else if (registered.reason === "SETUP_FAILED" || registered.reason === "CLEANUP_FAILED") {
+              strictState = "UNAVAILABLE";
+            }
           }
         } catch {
+          strictState = "UNAVAILABLE";
           // fail-open: Daily stays OFF; the existing justice_review registration is kept.
         }
+        let advisory: { readonly dispose: () => Promise<void> } | undefined;
+        try {
+          advisory = await registerDailyAdvisory(context, adapter, strictState);
+        } catch {
+          // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
+        }
         return async (): Promise<void> => {
+          try {
+            await advisory?.dispose();
+          } catch {
+            /* fail-open: Advisory cleanup failure must not block Daily/review cleanup */
+          }
           try {
             await daily?.dispose();
           } catch {

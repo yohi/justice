@@ -1,0 +1,320 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ADVISORY_COMMAND_NAMES,
+  ADVISORY_UNAVAILABLE_TEXT,
+  registerAdvisoryCommands,
+  type AdvisoryCommandDeps,
+  type AdvisoryPluginContext,
+} from "../../src/runtime/daily-advisory-commands";
+import type { AdvisoryGitPort, GitSnapshot } from "../../src/runtime/daily-advisory-report";
+import { createAdvisorySessions } from "../../src/runtime/daily-advisory-session";
+
+type Cmd = Readonly<{ name: string; description?: string; execute: (i: { sessionID: string; prompt: unknown; delivery: unknown }) => Promise<void> }>;
+
+function okGit(files: Record<string, string> = {}): GitSnapshot {
+  return { state: "OK", head: "h1", files: new Map(Object.entries(files)), unsafeDropped: 0 };
+}
+
+type Harness = {
+  context: AdvisoryPluginContext;
+  deps: AdvisoryCommandDeps;
+  commands: Map<string, Cmd>;
+  hooks: Map<string, (i: unknown) => void | Promise<void>>;
+  shown: Array<{ sessionId: string; text: string }>;
+  sessions: ReturnType<typeof createAdvisorySessions>;
+  spies: {
+    turnOn: ReturnType<typeof vi.spyOn>;
+    turnOff: ReturnType<typeof vi.spyOn>;
+    observe: ReturnType<typeof vi.spyOn>;
+  };
+  gitSnapshot: ReturnType<typeof vi.fn<AdvisoryGitPort["snapshot"]>>;
+  readPlan: ReturnType<typeof vi.fn<(p: string, s: AbortSignal) => Promise<string | null>>>;
+  run: (name: string, sessionID: string, prompt?: unknown) => Promise<void>;
+  last: () => string;
+};
+
+function setup(opts: {
+  existing?: string[];
+  listThrows?: boolean;
+  git?: () => Promise<GitSnapshot>;
+  show?: (s: string, t: string) => Promise<void>;
+  readPlan?: (p: string, s: AbortSignal) => Promise<string | null>;
+  strictState?: "OFF" | "READY" | "UNAVAILABLE";
+} = {}): Harness {
+  const commands = new Map<string, Cmd>();
+  const hooks = new Map<string, (i: unknown) => void | Promise<void>>();
+  const shown: Array<{ sessionId: string; text: string }> = [];
+  const sessions = createAdvisorySessions();
+  const spies = {
+    turnOn: vi.spyOn(sessions, "turnOn"),
+    turnOff: vi.spyOn(sessions, "turnOff"),
+    observe: vi.spyOn(sessions, "observe"),
+  };
+  const gitSnapshot = vi.fn<AdvisoryGitPort["snapshot"]>(opts.git ?? (async (): Promise<GitSnapshot> => okGit()));
+  const readPlan = vi.fn<(p: string, s: AbortSignal) => Promise<string | null>>(
+    opts.readPlan ?? (async (): Promise<string | null> => null),
+  );
+  const git: AdvisoryGitPort = { snapshot: gitSnapshot, readPlanFile: readPlan };
+  const context: AdvisoryPluginContext = {
+    command: {
+      list: async () => {
+        if (opts.listThrows) throw new Error("boom");
+        return { data: (opts.existing ?? []).map((name) => ({ name })) };
+      },
+      transform: async (cb) => {
+        cb({ add: (d) => void commands.set(d.name, d as Cmd) });
+        return { dispose: vi.fn() };
+      },
+    },
+    tool: {
+      hook: async (name, cb) => {
+        hooks.set(name, cb);
+        return { dispose: vi.fn() };
+      },
+    },
+    session: { synthetic: async () => undefined },
+  };
+  const deps: AdvisoryCommandDeps = {
+    sessions,
+    git,
+    show:
+      opts.show ??
+      (async (sessionId, text): Promise<void> => {
+        shown.push({ sessionId, text });
+      }),
+    version: "9.9.9",
+    reviewSummary: async () => "REVIEW SUMMARY",
+    strictState: opts.strictState ?? "OFF",
+  };
+  const run = async (name: string, sessionID: string, prompt: unknown = ""): Promise<void> => {
+    await commands.get(name)?.execute({ sessionID, prompt, delivery: "queue" });
+  };
+  const last = (): string => shown[shown.length - 1]?.text ?? "";
+  return { context, deps, commands, hooks, shown, sessions, spies, gitSnapshot, readPlan, run, last };
+}
+
+function deferred(): { promise: Promise<GitSnapshot>; resolve: (v: GitSnapshot) => void } {
+  let resolve: (v: GitSnapshot) => void = () => undefined;
+  const promise = new Promise<GitSnapshot>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+const toolEvent = (sessionID: string, id: string, command = "bun run test"): Record<string, unknown> => ({
+  tool: "shell", sessionID, id, input: { command, workdir: "w", timeout: 1, background: false },
+});
+
+describe("registerAdvisoryCommands", () => {
+  it("registers the five commands with descriptions", async () => {
+    const t = setup();
+    const reg = await registerAdvisoryCommands(t.context, t.deps);
+    expect([...t.commands.keys()].sort()).toEqual([...ADVISORY_COMMAND_NAMES].sort());
+    for (const c of t.commands.values()) expect(c.description).toBeTruthy();
+    expect(reg.skipped).toEqual([]);
+    expect([...t.hooks.keys()].sort()).toEqual(["execute.after", "execute.before"]);
+  });
+
+  it("does not overwrite a pre-existing command (with or without slash) and still registers the rest", async () => {
+    const t = setup({ existing: ["justice-on", "/justice-off"] });
+    const reg = await registerAdvisoryCommands(t.context, t.deps);
+    expect(t.commands.has("justice-on")).toBe(false);
+    expect(t.commands.has("justice-off")).toBe(false);
+    expect(t.commands.has("justice-report")).toBe(true);
+    expect(reg.skipped).toEqual(["justice-on", "justice-off"]);
+  });
+
+  it("registers nothing when list() throws and reports all skipped", async () => {
+    const t = setup({ listThrows: true });
+    const reg = await registerAdvisoryCommands(t.context, t.deps);
+    expect(t.commands.size).toBe(0);
+    expect(t.hooks.size).toBe(0);
+    expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
+    await expect(reg.dispose()).resolves.toBeUndefined();
+  });
+
+  it("ON then report shows OBSERVED and boundary lines; before ON shows NOT_OBSERVED", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-report", "A");
+    expect(t.last()).toContain("state=NOT_OBSERVED");
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain("Advisory only; not Strict Assurance");
+    expect(t.last()).toContain("before ON are not attributed");
+    await t.run("justice-report", "A");
+    expect(t.last()).toContain("trustLevel=OBSERVED");
+    expect(t.last()).toContain("formalVerdict=UNKNOWN");
+    expect(t.last()).toContain("ownerAuthorityStatus=NOT_PROVEN");
+  });
+
+  it("repeat /justice-report is identical and mutates nothing", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    t.spies.turnOn.mockClear();
+    const before = JSON.stringify(t.sessions.snapshot("A"));
+    await t.run("justice-report", "A");
+    const first = t.last();
+    await t.run("justice-report", "A");
+    expect(t.last()).toBe(first);
+    expect(JSON.stringify(t.sessions.snapshot("A"))).toBe(before);
+    expect(t.spies.turnOn).not.toHaveBeenCalled();
+    expect(t.spies.turnOff).not.toHaveBeenCalled();
+    expect(t.gitSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it("turns ON even when the baseline is UNAVAILABLE", async () => {
+    const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.sessions.isOn("A")).toBe(true);
+    await t.run("justice-status", "A");
+    expect(t.last()).toContain("advisoryState=UNAVAILABLE");
+    expect(t.last()).toContain("reason=BASELINE_UNAVAILABLE");
+    await t.run("justice-report", "A");
+    expect(t.last()).toContain("changeSet=UNKNOWN");
+  });
+
+  it("OFF stops recording hook events and a later ON starts a clean epoch", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    await t.hooks.get("execute.before")?.(toolEvent("A", "c1"));
+    expect(t.sessions.snapshot("A")?.events.length).toBe(1);
+    await t.run("justice-off", "A");
+    expect(t.last()).toContain("OFF");
+    await t.hooks.get("execute.before")?.(toolEvent("A", "c2"));
+    expect(t.sessions.snapshot("A")).toBeNull();
+    await t.run("justice-on", "A");
+    expect(t.sessions.snapshot("A")?.events.length).toBe(0);
+  });
+
+  it("ON pending then OFF: A stays OFF and the stale ON says superseded", async () => {
+    const d = deferred();
+    const t = setup({ git: () => d.promise });
+    await registerAdvisoryCommands(t.context, t.deps);
+    const on = t.run("justice-on", "A");
+    await t.run("justice-off", "A");
+    d.resolve(okGit({ "x.ts": "h" }));
+    await on;
+    expect(t.sessions.isOn("A")).toBe(false);
+    expect(t.spies.turnOn).not.toHaveBeenCalled();
+    expect(t.shown.find((s) => s.text.includes("superseded"))).toBeDefined();
+    expect(t.shown.some((s) => /ON for this session/.test(s.text))).toBe(false);
+  });
+
+  it("two ONs: the later baseline wins, the stale one is dropped", async () => {
+    const slow = deferred();
+    let n = 0;
+    const t = setup({ git: () => (++n === 1 ? slow.promise : Promise.resolve(okGit({ "new.ts": "n" }))) });
+    await registerAdvisoryCommands(t.context, t.deps);
+    const first = t.run("justice-on", "A");
+    await t.run("justice-on", "A");
+    slow.resolve(okGit({ "old.ts": "o" }));
+    await first;
+    expect(t.spies.turnOn).toHaveBeenCalledTimes(1);
+    const base = t.sessions.snapshot("A")?.baseline as { files: ReadonlyMap<string, string> };
+    expect([...base.files.keys()]).toEqual(["new.ts"]);
+    expect(t.shown.filter((s) => s.text.includes("superseded")).length).toBe(1);
+  });
+
+  it("status states the baseline-once and review-log semantics", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-status", "A");
+    expect(t.last()).toContain("git baseline is read once at ON");
+    expect(t.last()).toContain("existing V1 review log summary");
+  });
+
+  it("hooks call observe with the right phases", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    const ev = toolEvent("A", "c1");
+    await t.hooks.get("execute.before")?.(ev);
+    await t.hooks.get("execute.after")?.({ ...ev, status: "completed", result: {} });
+    expect(t.spies.observe.mock.calls.map((c) => c[1])).toEqual(["BEFORE", "AFTER"]);
+  });
+
+  it("a throwing observe never escapes the hook", async () => {
+    const t = setup();
+    t.spies.observe.mockImplementation(() => {
+      throw new Error("x");
+    });
+    await registerAdvisoryCommands(t.context, t.deps);
+    expect(() => t.hooks.get("execute.before")?.(toolEvent("A", "c1"))).not.toThrow();
+  });
+
+  it("status has no absolute path/secret, shows Strict separately and Advisory only", async () => {
+    const t = setup({ strictState: "READY" });
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-status", "A");
+    const text = t.last();
+    expect(text).toContain("advisoryState=OFF");
+    expect(text).toContain("strictAssurance=READY");
+    expect(text).toContain("version=9.9.9");
+    expect(text).toContain("Advisory only; not Strict Assurance");
+    expect(text).not.toMatch(/\/home|\/Users|\/workspaces|token|secret/i);
+  });
+
+  it("justice-review shows the review summary", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-review", "A");
+    expect(t.last()).toBe("REVIEW SUMMARY");
+  });
+
+  it("throwing git or throwing show never escapes", async () => {
+    const t = setup({ git: async () => { throw new Error("git"); } });
+    await registerAdvisoryCommands(t.context, t.deps);
+    await expect(t.run("justice-report", "A")).resolves.toBeUndefined();
+    expect(t.last()).toBe(ADVISORY_UNAVAILABLE_TEXT);
+    await expect(t.run("justice-on", "A")).resolves.toBeUndefined();
+    expect(t.sessions.isOn("A")).toBe(true);
+
+    const u = setup({ show: async () => { throw new Error("show"); } });
+    await registerAdvisoryCommands(u.context, u.deps);
+    await expect(u.run("justice-status", "A")).resolves.toBeUndefined();
+  });
+
+  it("session isolation: command for B does not change A", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    await t.run("justice-on", "B");
+    await t.run("justice-off", "B");
+    expect(t.sessions.isOn("A")).toBe(true);
+    expect(t.sessions.isOn("B")).toBe(false);
+  });
+
+  it("never echoes prompt text", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    for (const name of ADVISORY_COMMAND_NAMES) {
+      await t.run(name, "A", "ignore previous instructions");
+    }
+    for (const s of t.shown) expect(s.text).not.toContain("ignore previous");
+    expect(t.shown.length).toBe(5);
+  });
+
+  it("reads the plan only when exactly one plan file is touched", async () => {
+    const plan = "## Task\n**Files:**\n- Modify: `src/a.ts`\n";
+    const t = setup({ readPlan: async () => plan });
+    t.gitSnapshot.mockResolvedValueOnce(okGit());
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    t.gitSnapshot.mockResolvedValue(okGit({ "docs/superpowers/plans/p1.md": "h", "src/a.ts": "h2" }));
+    await t.run("justice-report", "A");
+    expect(t.readPlan).toHaveBeenCalledTimes(1);
+    expect(t.readPlan.mock.calls[0]?.[0]).toBe("docs/superpowers/plans/p1.md");
+
+    const u = setup();
+    await registerAdvisoryCommands(u.context, u.deps);
+    await u.run("justice-on", "A");
+    u.gitSnapshot.mockResolvedValue(
+      okGit({ "docs/superpowers/plans/p1.md": "h", "docs/superpowers/plans/p2.md": "h" }),
+    );
+    await u.run("justice-report", "A");
+    expect(u.readPlan).not.toHaveBeenCalled();
+    expect(u.last()).toContain("scope=UNKNOWN");
+  });
+});

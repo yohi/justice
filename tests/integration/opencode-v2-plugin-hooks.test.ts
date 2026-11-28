@@ -300,3 +300,47 @@ describe("V2 entry: setup/cleanup fail-open", () => {
     expect(handles.dispose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
+  it("keeps justice_review and does not throw when command/session are missing", async () => {
+    const handles = createMockContext();
+    const bare = {
+      location: { directory: "/nonexistent/justice-v2-test" },
+      tool: { transform: handles.toolTransform, hook: handles.toolHook },
+    } as unknown as Plugin.Context;
+
+    const cleanup = await createJusticeV2Plugin({ createAdapter: () => fakeAdapter(null) }).setup(bare);
+
+    expect(handles.added.map((t) => t.name)).toEqual(["justice_review"]);
+    expect(handles.toolHook).not.toHaveBeenCalled();
+    if (typeof cleanup === "function") await expect(cleanup()).resolves.toBeUndefined();
+  });
+
+  it("registers the five advisory commands (no new tool) and disposes them in cleanup", async () => {
+    const handles = createMockContext();
+    const commands: string[] = [];
+    const advisoryDispose = vi.fn(async (): Promise<void> => undefined);
+    const full = {
+      location: { directory: "/nonexistent/justice-v2-test" },
+      tool: { transform: handles.toolTransform, hook: vi.fn(async () => ({ dispose: advisoryDispose })) },
+      session: { synthetic: vi.fn(async () => undefined) },
+      command: {
+        list: vi.fn(async () => ({ data: [] })),
+        transform: vi.fn(async (cb: (e: { add(d: { name: string }): void }) => void) => {
+          cb({ add: (d) => void commands.push(d.name) });
+          return { dispose: advisoryDispose };
+        }),
+      },
+    } as unknown as Plugin.Context;
+
+    const cleanup = await createJusticeV2Plugin({ createAdapter: () => fakeAdapter(null) }).setup(full);
+
+    expect(commands.sort()).toEqual(
+      ["justice-off", "justice-on", "justice-report", "justice-review", "justice-status"],
+    );
+    expect(handles.added.map((t) => t.name)).toEqual(["justice_review"]);
+    if (typeof cleanup === "function") await cleanup();
+    expect(advisoryDispose).toHaveBeenCalledTimes(3);
+    expect(handles.dispose).toHaveBeenCalledTimes(1);
+  });
+});
