@@ -339,7 +339,9 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
       ["justice-off", "justice-on", "justice-report", "justice-review", "justice-status"],
     );
     expect(handles.added.map((t) => t.name)).toEqual(["justice_review"]);
-    if (typeof cleanup === "function") await cleanup();
+    expect(typeof cleanup).toBe("function");
+    if (typeof cleanup !== "function") throw new Error("setup did not return cleanup");
+    await cleanup();
     expect(advisoryDispose).toHaveBeenCalledTimes(3);
     expect(handles.dispose).toHaveBeenCalledTimes(1);
   });
