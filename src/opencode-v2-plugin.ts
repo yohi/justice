@@ -11,6 +11,14 @@ import {
   registerDailyAssurance,
   type DailyRuntimeResult,
 } from "./runtime/daily-superpowers";
+import {
+  createAdvisoryGitPort,
+} from "./runtime/daily-advisory-report";
+import { createAdvisorySessions } from "./runtime/daily-advisory-session";
+import {
+  registerAdvisoryCommands,
+  type AdvisoryCommandContext,
+} from "./runtime/daily-advisory-commands";
 import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-adapter";
 
 /**
@@ -110,6 +118,16 @@ function toV2Result(result: JusticeReviewToolResult): ReviewToolResult {
     : { content: result.output, metadata: result.metadata };
 }
 
+function isErrorContent(content: unknown): boolean {
+  if (typeof content !== "string") return false;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return isRecord(parsed) && parsed["status"] === "ERROR";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The V2 ToolContext exposes no approval (`ask`) channel, so review resolution is
  * denied fail-closed: an approval can never be assumed.
@@ -179,21 +197,86 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         const registration = await context.tool.transform((editor: ToolEditor): void => {
           editor.add(tool);
         });
+        let advisory: { readonly dispose: () => Promise<void> } | undefined;
         let daily: { readonly dispose: () => Promise<void> } | undefined;
+        let strictState: "OFF" | "READY" | "UNAVAILABLE" = "OFF";
         try {
           const runtime = await createDailyRuntime(context);
           if (runtime.state === "READY") {
             const registered = await registerDailyAssurance(context, runtime);
-            if (registered.state === "REGISTERED") daily = registered;
+            if (registered.state === "REGISTERED") {
+              daily = registered;
+              strictState = "READY";
+            } else {
+              strictState = "UNAVAILABLE";
+            }
+          } else if (runtime.reason !== "NOT_OPTED_IN") {
+            strictState = "UNAVAILABLE";
           }
         } catch {
-          // fail-open: Daily stays OFF; the existing justice_review registration is kept.
+          // fail-open: a runtime or Assurance setup failure does not block Advisory or review.
+          strictState = "UNAVAILABLE";
+        }
+
+        try {
+          const directory: unknown = context.location?.directory;
+          if (typeof directory === "string" && directory.length > 0) {
+            const git = createAdvisoryGitPort(directory);
+            const sessions = createAdvisorySessions();
+            advisory = await registerAdvisoryCommands(
+              context as unknown as AdvisoryCommandContext,
+              {
+                sessions,
+                git,
+                show: async (sessionID, text) => {
+                  await context.session.synthetic({
+                    sessionID,
+                    text,
+                    description: "Justice Daily Advisory",
+                    metadata: { source: "justice-daily-advisory" },
+                    delivery: "queue",
+                    resume: false,
+                  });
+                },
+                readPlan: (relPath) => git.readPlanFile(relPath, new AbortController().signal),
+                version: typeof context.app?.version === "string" ? context.app.version : "unknown",
+                reviewSummary: async () => {
+                  await adapter.ensureInitialized();
+                  const justice = adapter.getJustice();
+                  if (justice === null) return "Justice not initialized.";
+                  const result = await executeJusticeReviewTool({
+                    logReader: justice.getObservationHandler().getLogStore(),
+                    args: {},
+                    requestApproval: denyApproval,
+                    log: adapter.log.bind(adapter),
+                  });
+                  const content = toV2Result(result).content;
+                  if (isErrorContent(content)) return "Review summary unavailable.";
+                  if (typeof content === "string") return content;
+                  return (
+                    content
+                      ?.filter((part) => part.type === "text")
+                      .map((part) => part.text)
+                      .join("\n") ?? "No review summary available."
+                  );
+                },
+                strictState,
+              },
+            );
+          }
+        } catch {
+          // fail-open: Advisory registration is independent of review and Assurance.
         }
         return async (): Promise<void> => {
           try {
             await daily?.dispose();
           } catch {
             /* fail-open: Daily cleanup failure must not block the review handle */
+          }
+          try {
+            await advisory?.dispose();
+          } catch {
+            /* fail-open: Advisory cleanup failure must not block the review handle */
           }
           try {
             await registration.dispose();
