@@ -1,0 +1,86 @@
+import { normalizeSafeRelativePath } from "../trigger-detector";
+
+export type TestOutcome = "RED" | "GREEN" | "UNKNOWN";
+
+/**
+ * Conservative allowlist: the command must START with a known test runner and
+ * contain only plain argument characters (no shell chaining, piping,
+ * substitution, redirection, or quoting).
+ */
+const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
+  "bun run test",
+  "bun test",
+  "vitest",
+  "pytest",
+  "npm test",
+  "npm run test",
+  "cargo test",
+  "go test",
+];
+const SAFE_ARGS_REGEX = /^[\w./:@=, -]*$/u;
+
+// Note: runner flags/arguments are not vetted beyond a safe character set.
+export function classifyTestCommand(commandText: unknown): boolean {
+  if (typeof commandText !== "string") return false;
+  const text = commandText.trim();
+  return TEST_COMMAND_PREFIXES.some((prefix) => {
+    if (!text.startsWith(prefix)) return false;
+    const rest = text.slice(prefix.length);
+    return rest === "" || (/^\s/u.test(rest) && SAFE_ARGS_REGEX.test(rest));
+  });
+}
+
+export function deriveOutcome(
+  isTestCommand: boolean,
+  _status: "COMPLETED" | "ERROR" | "INVALID",
+  exitCode: number | null,
+): TestOutcome {
+  if (!isTestCommand || exitCode === null || !Number.isInteger(exitCode)) {
+    return "UNKNOWN";
+  }
+  return exitCode === 0 ? "GREEN" : "RED";
+}
+
+const SCOPE_LINE_REGEX = /^(?:Create|Modify|Test):\s*(\S.*)$/u;
+const SAFE_PATH_REGEX = /^[\w./@-]+$/u;
+
+function stripBullet(line: string): string {
+  const t = line.trim();
+  return (t.startsWith("- ") || t.startsWith("* ")) ? t.slice(2).trim() : t;
+}
+
+function isLineSuffix(text: string): boolean {
+  const parts = text.split("-");
+  return parts.length <= 2 && parts.every((part) => part.length > 0 && /^\d+$/u.test(part));
+}
+
+function stripLineSuffix(text: string): string {
+  const idx = text.lastIndexOf(":");
+  return idx > 0 && isLineSuffix(text.slice(idx + 1)) ? text.slice(0, idx) : text;
+}
+
+/** Returns the candidate path text for a scope entry, or null if it has trailing prose. */
+function candidatePath(entry: string): string | null {
+  if (!entry.startsWith("`")) return stripLineSuffix(entry);
+  const close = entry.indexOf("`", 1);
+  if (close < 0) return null;
+  const tail = entry.slice(close + 1).trim();
+  if (tail !== "" && !(tail.startsWith(":") && isLineSuffix(tail.slice(1)))) return null;
+  return stripLineSuffix(entry.slice(1, close));
+}
+
+export function extractPlanScope(planText: unknown): readonly string[] | null {
+  if (typeof planText !== "string") return null;
+
+  const paths: string[] = [];
+  for (const line of planText.split(/\r?\n/u)) {
+    const match = SCOPE_LINE_REGEX.exec(stripBullet(line));
+    if (match === null) continue;
+    const raw = candidatePath((match[1] ?? "").trim());
+    if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;
+    const safe = normalizeSafeRelativePath(raw);
+    if (safe === null || !SAFE_PATH_REGEX.test(safe)) return null;
+    if (!paths.includes(safe)) paths.push(safe);
+  }
+  return paths.length > 0 ? paths : null;
+}
