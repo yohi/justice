@@ -9,7 +9,11 @@ import {
 import type { AdvisoryGitPort, GitSnapshot } from "../../src/runtime/daily-advisory-report";
 import { createAdvisorySessions } from "../../src/runtime/daily-advisory-session";
 
-type Cmd = Readonly<{ name: string; description?: string; execute: (i: { sessionID: string; prompt: unknown; delivery: unknown }) => Promise<void> }>;
+type Cmd = Readonly<{
+  name: string;
+  description?: string;
+  execute: (i: { sessionID: string; prompt: unknown; delivery: unknown }) => Promise<void>;
+}>;
 
 function okGit(files: Record<string, string> = {}): GitSnapshot {
   return { state: "OK", head: "h1", files: new Map(Object.entries(files)), unsafeDropped: 0 };
@@ -34,14 +38,20 @@ type Harness = {
   disposals: string[];
 };
 
-function setup(opts: {
-  existing?: string[];
-  listThrows?: boolean;
-  git?: () => Promise<GitSnapshot>;
-  show?: (s: string, t: string) => Promise<void>;
-  readPlan?: (p: string, s: AbortSignal) => Promise<string | null>;
-  strictState?: "OFF" | "READY" | "UNAVAILABLE";
-} = {}): Harness {
+function setup(
+  opts: {
+    existing?: string[];
+    listThrows?: boolean;
+    listValue?: unknown;
+    transformThrows?: boolean;
+    hookThrows?: string;
+    disposeThrows?: boolean;
+    git?: () => Promise<GitSnapshot>;
+    show?: (s: string, t: string) => Promise<void>;
+    readPlan?: (p: string, s: AbortSignal) => Promise<string | null>;
+    strictState?: "OFF" | "READY" | "UNAVAILABLE";
+  } = {},
+): Harness {
   const commands = new Map<string, Cmd>();
   const hooks = new Map<string, (i: unknown) => void | Promise<void>>();
   const shown: Array<{ sessionId: string; text: string }> = [];
@@ -52,7 +62,9 @@ function setup(opts: {
     turnOff: vi.spyOn(sessions, "turnOff"),
     observe: vi.spyOn(sessions, "observe"),
   };
-  const gitSnapshot = vi.fn<AdvisoryGitPort["snapshot"]>(opts.git ?? (async (): Promise<GitSnapshot> => okGit()));
+  const gitSnapshot = vi.fn<AdvisoryGitPort["snapshot"]>(
+    opts.git ?? (async (): Promise<GitSnapshot> => okGit()),
+  );
   const readPlan = vi.fn<(p: string, s: AbortSignal) => Promise<string | null>>(
     opts.readPlan ?? (async (): Promise<string | null> => null),
   );
@@ -61,23 +73,27 @@ function setup(opts: {
     command: {
       list: async () => {
         if (opts.listThrows) throw new Error("boom");
-        return { data: (opts.existing ?? []).map((name) => ({ name })) };
+        return opts.listValue ?? { data: (opts.existing ?? []).map((name) => ({ name })) };
       },
       transform: async (cb) => {
+        if (opts.transformThrows) throw new Error("transform failed");
         cb({ add: (d) => void commands.set(d.name, d as Cmd) });
         return {
           dispose: vi.fn(() => {
             disposals.push("commands");
+            if (opts.disposeThrows) throw new Error("dispose failed");
           }),
         };
       },
     },
     tool: {
       hook: async (name, cb) => {
+        if (opts.hookThrows === name) throw new Error("hook failed");
         hooks.set(name, cb);
         return {
           dispose: vi.fn(() => {
             disposals.push(name);
+            if (opts.disposeThrows) throw new Error("dispose failed");
           }),
         };
       },
@@ -124,8 +140,15 @@ function deferred(): { promise: Promise<GitSnapshot>; resolve: (v: GitSnapshot) 
   return { promise, resolve };
 }
 
-const toolEvent = (sessionID: string, id: string, command = "bun run test"): Record<string, unknown> => ({
-  tool: "shell", sessionID, id, input: { command, workdir: "w", timeout: 1, background: false },
+const toolEvent = (
+  sessionID: string,
+  id: string,
+  command = "bun run test",
+): Record<string, unknown> => ({
+  tool: "shell",
+  sessionID,
+  id,
+  input: { command, workdir: "w", timeout: 1, background: false },
 });
 
 describe("registerAdvisoryCommands", () => {
@@ -154,6 +177,51 @@ describe("registerAdvisoryCommands", () => {
     expect(t.hooks.size).toBe(0);
     expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
     await expect(reg.dispose()).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["unexpected list shape", { data: "not-an-array" }],
+    ["entry without a string name", { data: [{ name: 42 }] }],
+  ])("fails open when the command list has %s", async (_name, listValue) => {
+    const t = setup({ listValue });
+
+    const reg = await registerAdvisoryCommands(t.context, t.deps);
+
+    expect(t.commands.size).toBe(0);
+    expect(t.hooks.size).toBe(0);
+    expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
+  });
+
+  it("fails open when command transformation rejects", async () => {
+    const t = setup({ transformThrows: true });
+
+    const reg = await registerAdvisoryCommands(t.context, t.deps);
+
+    expect(t.commands.size).toBe(0);
+    expect(t.hooks.size).toBe(0);
+    expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
+  });
+
+  it("keeps commands available when one observation hook cannot be registered", async () => {
+    const t = setup({ hookThrows: "execute.before" });
+
+    const reg = await registerAdvisoryCommands(t.context, t.deps);
+
+    expect(t.commands.size).toBe(ADVISORY_COMMAND_NAMES.length);
+    expect(t.hooks.has("execute.before")).toBe(false);
+    expect(t.hooks.has("execute.after")).toBe(true);
+    await expect(reg.dispose()).resolves.toBeUndefined();
+  });
+
+  it("ignores command executions without a non-empty session ID", async () => {
+    const t = setup();
+    await registerAdvisoryCommands(t.context, t.deps);
+    const execute = t.commands.get("justice-status")?.execute;
+
+    await execute?.({} as Parameters<Cmd["execute"]>[0]);
+    await execute?.({ sessionID: "" } as Parameters<Cmd["execute"]>[0]);
+
+    expect(t.shown).toHaveLength(0);
   });
 
   it("ON then report shows OBSERVED and boundary lines; before ON shows NOT_OBSERVED", async () => {
@@ -267,7 +335,9 @@ describe("registerAdvisoryCommands", () => {
   it("two ONs: the later baseline wins, the stale one is dropped", async () => {
     const slow = deferred();
     let n = 0;
-    const t = setup({ git: () => (++n === 1 ? slow.promise : Promise.resolve(okGit({ "new.ts": "n" }))) });
+    const t = setup({
+      git: () => (++n === 1 ? slow.promise : Promise.resolve(okGit({ "new.ts": "n" }))),
+    });
     await registerAdvisoryCommands(t.context, t.deps);
     const first = t.run("justice-on", "A");
     await t.run("justice-on", "A");
@@ -325,14 +395,22 @@ describe("registerAdvisoryCommands", () => {
   });
 
   it("throwing git or throwing show never escapes", async () => {
-    const t = setup({ git: async () => { throw new Error("git"); } });
+    const t = setup({
+      git: async () => {
+        throw new Error("git");
+      },
+    });
     await registerAdvisoryCommands(t.context, t.deps);
     await expect(t.run("justice-report", "A")).resolves.toBeUndefined();
     expect(t.last()).toBe(ADVISORY_UNAVAILABLE_TEXT);
     await expect(t.run("justice-on", "A")).resolves.toBeUndefined();
     expect(t.sessions.isOn("A")).toBe(true);
 
-    const u = setup({ show: async () => { throw new Error("show"); } });
+    const u = setup({
+      show: async () => {
+        throw new Error("show");
+      },
+    });
     await registerAdvisoryCommands(u.context, u.deps);
     await expect(u.run("justice-status", "A")).resolves.toBeUndefined();
   });
@@ -363,7 +441,9 @@ describe("registerAdvisoryCommands", () => {
     t.gitSnapshot.mockResolvedValueOnce(okGit());
     await registerAdvisoryCommands(t.context, t.deps);
     await t.run("justice-on", "A");
-    t.gitSnapshot.mockResolvedValue(okGit({ "docs/superpowers/plans/p1.md": "h", "src/a.ts": "h2" }));
+    t.gitSnapshot.mockResolvedValue(
+      okGit({ "docs/superpowers/plans/p1.md": "h", "src/a.ts": "h2" }),
+    );
     await t.run("justice-report", "A");
     expect(t.readPlan).toHaveBeenCalledTimes(1);
     expect(t.readPlan.mock.calls[0]?.[0]).toBe("docs/superpowers/plans/p1.md");
@@ -433,6 +513,15 @@ describe("registerAdvisoryCommands", () => {
 
     await registration.dispose();
     await registration.dispose();
+
+    expect(t.disposals).toEqual(["execute.after", "execute.before", "commands"]);
+  });
+
+  it("continues disposing registrations when a disposer throws", async () => {
+    const t = setup({ disposeThrows: true });
+    const registration = await registerAdvisoryCommands(t.context, t.deps);
+
+    await expect(registration.dispose()).resolves.toBeUndefined();
 
     expect(t.disposals).toEqual(["execute.after", "execute.before", "commands"]);
   });
