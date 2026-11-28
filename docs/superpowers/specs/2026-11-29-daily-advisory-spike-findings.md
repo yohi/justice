@@ -47,7 +47,7 @@ Stop condition for item 1 ("no route and no alternative"): NOT triggered.
 - Feeding it a synthetic/virtual Owner Package would require fabricating Owner-derived artifacts, which is an Anti-goal (loosening a Strict boundary / implying Owner authority). The Daily Strict path does exactly this inside `daily-advisory.ts` with a Daily-only virtual source bound to an Owner-derived `DailyBinding`; that must not be reused.
 - Reusable without Owner inputs: `inspectChangeSet` (`src/core/s1c/path-rules.js`) and the Git ChangeSet collection port.
 
-Verdict: S1-d is NOT usable without Owner Package inputs. DEGRADE: S1-c + RED/GREEN. (ChangeSet/scope comparison via `inspectChangeSet` plus RED/GREEN from observed test-command tool calls; scope never `WITHIN_SCOPE` without an observably obtained scope.) No Strict change needed.
+Verdict: S1-d is NOT usable without Owner Package inputs. DEGRADE: S1-c + test-command candidate observation. (ChangeSet/scope comparison via `inspectChangeSet`; hook observations identify test-command candidates, but their outcomes remain `UNKNOWN` because no verified execution proof is available. Scope never `WITHIN_SCOPE` without an observably obtained scope.) No Strict change needed.
 
 ## Item 3: tool.hook field map
 
@@ -72,7 +72,7 @@ Tool name strings:
 
 `input` shape:
 
-- Shell: `input` is `unknown` at the type level; the host passes a plain object with exactly the keys `command: string`, `workdir: string`, `timeout: number`, `background: boolean` (the exact key set enforced by `matchRuleInput`). Command text = `input.command`. Read via own-property data descriptors, accept only plain-prototype objects, never retain raw input beyond pattern matching.
+- Shell: `input` is `unknown` at the type level. The existing Strict-side `matchRuleInput` accepts only a plain-prototype object with exactly the own keys `command`, `workdir`, `timeout`, and `background`, whose values are respectively `string`, `string`, `number`, and `false`. This is the Strict-side acceptance condition, not a verified description of the shape the host always supplies. The actual host input shape remains UNVERIFIED. Command text = `input.command`. Read via own-property data descriptors, accept only plain-prototype objects, never retain raw input beyond pattern matching.
 - Write/edit target path: UNVERIFIED. Type is `unknown`; no schema in the SDK. Do not rely on it.
 
 Exit code: NO exit-code field. `Tool.Result` exposes only `output`, `content`, `metadata`; `status` is only `completed`/`error` (tool-execution status, not process exit code). `metadata` is `Record<string, unknown>` with host-specific content that is not typed or verified. `completed` for shell does not imply the test command passed.
@@ -89,5 +89,5 @@ Stop condition for item 3 (test-command text or write target path unavailable AN
 
 OUTPUT_ROUTE=showToSession(sessionID, text) via context.session.synthetic({sessionID, text, description, metadata, delivery:'queue', resume:false}) [real-host behaviour UNVERIFIED]
 S1D=DEGRADE
-HOOK=DEGRADED(no exit code in Tool.Result so RED/GREEN outcome is UNKNOWN; write/edit tool-name strings and target path unverified so write scope is NOT_OBSERVED from the hook and taken from Git ChangeSet; shell tool string is 'shell' with input {command, workdir, timeout, background})
+HOOK=DEGRADED(no verified execution proof is available from Tool.Result, so RED/GREEN outcome is UNKNOWN; write/edit tool-name strings and target path unverified so write scope is NOT_OBSERVED from the hook and taken from Git ChangeSet; shell tool string is 'shell'; the Strict-side matchRuleInput accepts a plain-prototype input with exactly {command: string, workdir: string, timeout: number, background: false}, but the actual host input shape remains UNVERIFIED)
 Stop?: NO

@@ -7,21 +7,21 @@ import {
 
 describe("classifyTestCommand", () => {
   it.each([
-    "bun run test",
     "bun test",
     "vitest",
     "pytest",
-    "npm test",
-    "npm run test",
     "cargo test",
     "go test",
-    "  bun run test tests/core/x.test.ts  ",
+    "  bun test tests/core/x.test.ts  ",
     "go test ./...",
   ])("accepts %s", (cmd) => {
     expect(classifyTestCommand(cmd)).toBe(true);
   });
 
   it.each([
+    "bun run test",
+    "npm test",
+    "npm run test",
     "echo bun run test",
     "bun run test && rm -rf x",
     "bun run test | tee out",
@@ -29,27 +29,35 @@ describe("classifyTestCommand", () => {
     "bun run test $(whoami)",
     "bun run testing",
     "cat vitest",
+    "bun run test --help",
+    "vitest --version",
+    "vitest list",
+    "go test -list",
+    "go test -list=Test",
+    "pytest --collect-only",
     "",
   ])("rejects %s", (cmd) => {
     expect(classifyTestCommand(cmd)).toBe(false);
   });
 
-  it.each([42, null, undefined, {}, ["bun test"]])("rejects non-string %s", (v) => {
+  it.each([42, null, undefined, {}])("rejects non-string %s", (v) => {
     expect(classifyTestCommand(v)).toBe(false);
   });
 });
 
 describe("deriveOutcome", () => {
   it("maps exit codes", () => {
-    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("GREEN");
-    expect(deriveOutcome(true, "ERROR", 1)).toBe("RED");
-    expect(deriveOutcome(true, "COMPLETED", 2)).toBe("RED");
+    expect(deriveOutcome(true, "COMPLETED", 0)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 2)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "ERROR", 1)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 0, true)).toBe("GREEN");
+    expect(deriveOutcome(true, "COMPLETED", 2, true)).toBe("RED");
   });
   it("is UNKNOWN for non-test commands or non-integer exit codes", () => {
-    expect(deriveOutcome(false, "COMPLETED", 0)).toBe("UNKNOWN");
-    expect(deriveOutcome(true, "COMPLETED", null)).toBe("UNKNOWN");
-    expect(deriveOutcome(true, "INVALID", Number.NaN)).toBe("UNKNOWN");
-    expect(deriveOutcome(true, "COMPLETED", 0.5)).toBe("UNKNOWN");
+    expect(deriveOutcome(false, "COMPLETED", 0, true)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", null, true)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "INVALID", Number.NaN, true)).toBe("UNKNOWN");
+    expect(deriveOutcome(true, "COMPLETED", 0.5, true)).toBe("UNKNOWN");
   });
 });
 
@@ -72,6 +80,12 @@ describe("extractPlanScope", () => {
     expect(extractPlanScope("- Create: `../x`")).toBeNull();
     expect(extractPlanScope("- Create: `/etc/x`\n- Modify: `a.ts`")).toBeNull();
   });
+  it("rejects empty scope declarations, including alongside valid declarations", () => {
+    for (const declaration of ["Create:", "Modify:", "Test:"]) {
+      expect(extractPlanScope(declaration)).toBeNull();
+      expect(extractPlanScope(`Modify: src/a.ts\n${declaration}`)).toBeNull();
+    }
+  });
   it("strips :line suffix inside or after backticks", () => {
     expect(extractPlanScope("- Modify: `src/b.ts`:10")).toEqual(["src/b.ts"]);
     expect(extractPlanScope("- Modify: `src/b.ts:10`")).toEqual(["src/b.ts"]);
@@ -80,9 +94,13 @@ describe("extractPlanScope", () => {
   it("returns null for prose or trailing text", () => {
     expect(extractPlanScope("- Create: `a.ts` (new file)")).toBeNull();
     expect(extractPlanScope("- Test: run the suite")).toBeNull();
+    expect(extractPlanScope("- Create: `unterminated")).toBeNull();
   });
   it("dedupes preserving first-seen order", () => {
-    expect(extractPlanScope("- Modify: a.ts\n- Create: b.ts\n- Test: a.ts")).toEqual(["a.ts", "b.ts"]);
+    expect(extractPlanScope("- Modify: a.ts\n- Create: b.ts\n- Test: a.ts")).toEqual([
+      "a.ts",
+      "b.ts",
+    ]);
   });
   it("rejects backslash and traversal, normalizes ./", () => {
     expect(extractPlanScope("- Create: `a\\b`")).toBeNull();
@@ -93,5 +111,11 @@ describe("extractPlanScope", () => {
     expect(extractPlanScope("nothing here")).toBeNull();
     expect(extractPlanScope("")).toBeNull();
     expect(extractPlanScope(5)).toBeNull();
+  });
+  it("rejects malformed declarations without excessive backtracking", () => {
+    const malformed = `Modify:${" ".repeat(8_000)}x\u2028tail`;
+    const startedAt = performance.now();
+    expect(extractPlanScope(malformed)).toBeNull();
+    expect(performance.now() - startedAt).toBeLessThan(50);
   });
 });

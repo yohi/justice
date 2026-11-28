@@ -77,7 +77,35 @@ describe("createAdvisorySessions", () => {
     expect(s.snapshot("a")?.otherOnSessions).toBe(true);
     expect(s.snapshot("b")?.otherOnSessions).toBe(true);
     s.turnOff("b");
+    expect(s.snapshot("a")?.otherOnSessions).toBe(true);
+  });
+
+  it("persists overlapping-session uncertainty after the other session turns OFF", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.turnOn("b", null);
+    expect(s.snapshot("a")?.otherOnSessions).toBe(true);
+    expect(s.snapshot("b")?.otherOnSessions).toBe(true);
+
+    s.turnOff("b");
+
+    expect(s.snapshot("a")?.otherOnSessions).toBe(true);
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
+  it("starts a new epoch without overlap uncertainty when no other session is ON", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.turnOn("b", null);
+    s.turnOff("b");
+    s.turnOff("a");
+    s.observe(hook("a", "off-period"), "BEFORE");
+
+    s.turnOn("a", null);
+
+    expect(s.snapshot("a")?.epoch).toBe(2);
     expect(s.snapshot("a")?.otherOnSessions).toBe(false);
+    expect(s.snapshot("a")?.events).toEqual([]);
   });
 
   it("never throws on malformed input and records nothing", () => {
@@ -91,10 +119,33 @@ describe("createAdvisorySessions", () => {
     expect(s.snapshot("a")?.foreignActivity).toBe(false);
   });
 
+  it("does not invalidate ON sessions for non-ON events without a valid call id", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+
+    s.observe({ sessionID: "other", tool: "shell" }, "BEFORE");
+    expect(s.snapshot("a")?.foreignActivity).toBe(false);
+    s.observe({ sessionID: "other", tool: "shell", id: 1 }, "AFTER");
+    expect(s.snapshot("a")?.foreignActivity).toBe(false);
+
+    s.observe(hook("other", "valid-call"), "BEFORE");
+    expect(s.snapshot("a")?.foreignActivity).toBe(true);
+  });
+
+  it("ignores empty call ids instead of colliding in the event index", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+
+    s.observe(hook("a", ""), "BEFORE");
+    s.observe(hook("a", "", { input: { command: "bun test" } }), "BEFORE");
+
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
   it("classifies test commands and keeps one event per callId across AFTER", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
-    const test = hook("a", "t1", { input: { command: "bun run test tests/x.test.ts" } });
+    const test = hook("a", "t1", { input: { command: "vitest run tests/x.test.ts" } });
     s.observe(test, "BEFORE");
     expect(s.snapshot("a")?.events).toEqual([
       { callId: "t1", tool: "shell", kind: "TEST", outcome: null },
@@ -102,7 +153,29 @@ describe("createAdvisorySessions", () => {
     s.observe({ ...test, status: "completed", result: { metadata: { exitCode: 0 } } }, "AFTER");
     const events = s.snapshot("a")?.events ?? [];
     expect(events).toHaveLength(1);
-    expect(events[0]?.outcome).toBe("GREEN");
+    expect(events[0]?.outcome).toBe("UNKNOWN");
+  });
+
+  it("preserves a BEFORE test candidate when AFTER omits its command", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: "vitest" } }), "BEFORE");
+
+    s.observe(
+      {
+        tool: "shell",
+        sessionID: "a",
+        messageID: "m1",
+        id: "t1",
+        status: "completed",
+        result: { metadata: { exitCode: 0 } },
+      },
+      "AFTER",
+    );
+
+    expect(s.snapshot("a")?.events).toEqual([
+      { callId: "t1", tool: "shell", kind: "TEST", outcome: "UNKNOWN" },
+    ]);
   });
 
   it("maps exit codes: nonzero RED, exit alias, non-integer UNKNOWN", () => {
@@ -110,11 +183,30 @@ describe("createAdvisorySessions", () => {
     s.turnOn("a", null);
     const base = { input: { command: "vitest" } };
     for (const id of ["r", "u1", "u2"]) s.observe(hook("a", id, base), "BEFORE");
-    s.observe(hook("a", "r", { ...base, status: "completed", result: { metadata: { exit: 1 } } }), "AFTER");
-    s.observe(hook("a", "u1", { ...base, status: "completed", result: { metadata: { exitCode: "0" } } }), "AFTER");
+    s.observe(
+      hook("a", "r", { ...base, status: "completed", result: { metadata: { exit: 1 } } }),
+      "AFTER",
+    );
+    s.observe(
+      hook("a", "u1", { ...base, status: "completed", result: { metadata: { exitCode: "0" } } }),
+      "AFTER",
+    );
     s.observe(hook("a", "u2", { ...base, status: "error", error: "boom" }), "AFTER");
     const o = Object.fromEntries((s.snapshot("a")?.events ?? []).map((e) => [e.callId, e.outcome]));
-    expect(o).toEqual({ r: "RED", u1: "UNKNOWN", u2: "UNKNOWN" });
+    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "UNKNOWN" });
+  });
+
+  it("maps unsupported completion statuses to UNKNOWN outcomes", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    const test = hook("a", "invalid-status", {
+      input: { command: "bun test" },
+      status: "unexpected",
+      result: { metadata: { exitCode: 0 } },
+    });
+    s.observe(test, "BEFORE");
+    s.observe(test, "AFTER");
+    expect(s.snapshot("a")?.events[0]?.outcome).toBe("UNKNOWN");
   });
 
   it("classifies non-shell tools as OTHER even with a test-like command", () => {
@@ -140,6 +232,20 @@ describe("createAdvisorySessions", () => {
     expect(s.snapshot("a")?.events).toHaveLength(2);
   });
 
+  it("does not expose the backing Map through the ReadonlyMap forEach callback", () => {
+    const s = createAdvisorySessions();
+    const source = new Map([["safe", "value"]]);
+    s.turnOn("a", source);
+    const baseline = s.snapshot("a")?.baseline as ReadonlyMap<string, string>;
+
+    baseline.forEach((_value, _key, passedMap) => {
+      expect(() => (passedMap as Map<string, string>).set("injected", "mutation")).toThrow();
+    });
+
+    expect(baseline.get("injected")).toBeUndefined();
+    expect(source.has("injected")).toBe(false);
+  });
+
   it("ignores an AFTER whose BEFORE belongs to a previous epoch", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
@@ -147,7 +253,11 @@ describe("createAdvisorySessions", () => {
     s.turnOff("a");
     s.turnOn("a", null);
     s.observe(
-      hook("a", "c1", { input: { command: "bun test" }, status: "completed", result: { metadata: { exitCode: 0 } } }),
+      hook("a", "c1", {
+        input: { command: "bun test" },
+        status: "completed",
+        result: { metadata: { exitCode: 0 } },
+      }),
       "AFTER",
     );
     expect(s.snapshot("a")?.epoch).toBe(2);
@@ -174,7 +284,7 @@ describe("createAdvisorySessions", () => {
     const snap = s.snapshot("a");
     expect(snap?.truncated).toBe(true);
     expect(snap?.events.length).toBe(ADVISORY_BUFFER_CAP);
-    expect(snap?.events[0]?.outcome).toBe("GREEN");
+    expect(snap?.events[0]?.outcome).toBe("UNKNOWN");
     expect(snap?.events.some((e) => e.callId === "dropped")).toBe(false);
   });
 
@@ -186,14 +296,17 @@ describe("createAdvisorySessions", () => {
         throw new Error("boom");
       },
     };
-    const proxy = new Proxy({}, {
-      get(): never {
-        throw new Error("boom");
+    const proxy = new Proxy(
+      {},
+      {
+        get(): never {
+          throw new Error("boom");
+        },
+        has(): never {
+          throw new Error("boom");
+        },
       },
-      has(): never {
-        throw new Error("boom");
-      },
-    });
+    );
     const cyclic: Record<string, unknown> = { tool: 1 };
     cyclic["self"] = cyclic;
     for (const bad of [getter, proxy, cyclic]) {
@@ -226,6 +339,11 @@ describe("createAdvisorySessions", () => {
     expect(first.files.has("g")).toBe(false);
     expect(first.files.size).toBe(1);
     expect([...first.files]).toEqual([["f", "1"]]);
+    expect([...first.files.keys()]).toEqual(["f"]);
+    expect([...first.files.values()]).toEqual(["1"]);
+    const entries: Array<[string, string]> = [];
+    first.files.forEach((value, key) => entries.push([key, value]));
+    expect(entries).toEqual([["f", "1"]]);
     expect(first.list).toEqual(["a"]);
     expect(() => {
       first.head = "y";

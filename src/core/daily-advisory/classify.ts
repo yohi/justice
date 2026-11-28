@@ -8,21 +8,21 @@ export type TestOutcome = "RED" | "GREEN" | "UNKNOWN";
  * substitution, redirection, or quoting).
  */
 const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
-  "bun run test",
   "bun test",
   "vitest",
   "pytest",
-  "npm test",
-  "npm run test",
   "cargo test",
   "go test",
 ];
 const SAFE_ARGS_REGEX = /^[\w./:@=, -]*$/u;
+const NON_EXECUTING_TEST_ARGS =
+  /(?:^|\s)(?:--help|-h|--version|-V|--list|--list-tests|-list(?:=[^\s]*)?|list|--collect-only|--dry-run)(?:\s|$)/iu;
 
 // Note: runner flags/arguments are not vetted beyond a safe character set.
 export function classifyTestCommand(commandText: unknown): boolean {
   if (typeof commandText !== "string") return false;
   const text = commandText.trim();
+  if (NON_EXECUTING_TEST_ARGS.test(text)) return false;
   return TEST_COMMAND_PREFIXES.some((prefix) => {
     if (!text.startsWith(prefix)) return false;
     const rest = text.slice(prefix.length);
@@ -32,21 +32,28 @@ export function classifyTestCommand(commandText: unknown): boolean {
 
 export function deriveOutcome(
   isTestCommand: boolean,
-  _status: "COMPLETED" | "ERROR" | "INVALID",
+  status: "COMPLETED" | "ERROR" | "INVALID",
   exitCode: number | null,
+  hasVerifiedExecutionProof = false,
 ): TestOutcome {
-  if (!isTestCommand || exitCode === null || !Number.isInteger(exitCode)) {
+  if (
+    !isTestCommand ||
+    !hasVerifiedExecutionProof ||
+    status !== "COMPLETED" ||
+    exitCode === null ||
+    !Number.isInteger(exitCode)
+  ) {
     return "UNKNOWN";
   }
   return exitCode === 0 ? "GREEN" : "RED";
 }
 
-const SCOPE_LINE_REGEX = /^(?:Create|Modify|Test):\s*(\S.*)$/u;
+const SCOPE_LINE_PREFIXES = ["Create:", "Modify:", "Test:"] as const;
 const SAFE_PATH_REGEX = /^[\w./@-]+$/u;
 
 function stripBullet(line: string): string {
   const t = line.trim();
-  return (t.startsWith("- ") || t.startsWith("* ")) ? t.slice(2).trim() : t;
+  return t.startsWith("- ") || t.startsWith("* ") ? t.slice(2).trim() : t;
 }
 
 function isLineSuffix(text: string): boolean {
@@ -74,9 +81,12 @@ export function extractPlanScope(planText: unknown): readonly string[] | null {
 
   const paths: string[] = [];
   for (const line of planText.split(/\r?\n/u)) {
-    const match = SCOPE_LINE_REGEX.exec(stripBullet(line));
-    if (match === null) continue;
-    const raw = candidatePath((match[1] ?? "").trim());
+    const scopeLine = stripBullet(line);
+    const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
+    if (prefix === undefined) continue;
+    const declaration = scopeLine.slice(prefix.length).trim();
+    if (declaration === "") return null;
+    const raw = candidatePath(declaration);
     if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;
     const safe = normalizeSafeRelativePath(raw);
     if (safe === null || !SAFE_PATH_REGEX.test(safe)) return null;

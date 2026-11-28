@@ -125,6 +125,15 @@ function toV2Result(result: JusticeReviewToolResult): ReviewToolResult {
     : { content: result.output, metadata: result.metadata };
 }
 
+function isErrorContent(content: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return isRecord(parsed) && parsed["status"] === "ERROR";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The V2 ToolContext exposes no approval (`ask`) channel, so review resolution is
  * denied fail-closed: an approval can never be assumed.
@@ -196,8 +205,8 @@ async function registerDailyAdvisory(
       await advisory.session.synthetic({
         sessionID: sessionId,
         text,
-        description: "justice-advisory",
-        metadata: { justice: "advisory-display" },
+        description: "Justice Daily Advisory",
+        metadata: { source: "justice-daily-advisory" },
         delivery: "queue",
         resume: false,
       });
@@ -212,7 +221,8 @@ async function registerDailyAdvisory(
         requestApproval: denyApproval,
         log: adapter.log.bind(adapter),
       });
-      return typeof result === "string" ? result : result.output;
+      const summary = typeof result === "string" ? result : result.output;
+      return isErrorContent(summary) ? "Review summary unavailable." : summary;
     },
   });
 }
@@ -259,9 +269,11 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
             if (registered.state === "REGISTERED") {
               daily = registered;
               strictState = "READY";
-            } else if (registered.reason === "SETUP_FAILED" || registered.reason === "CLEANUP_FAILED") {
+            } else {
               strictState = "UNAVAILABLE";
             }
+          } else if (runtime.reason !== "NOT_OPTED_IN") {
+            strictState = "UNAVAILABLE";
           }
         } catch {
           strictState = "UNAVAILABLE";

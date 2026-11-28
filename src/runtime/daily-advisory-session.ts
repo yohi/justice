@@ -3,7 +3,10 @@
 // RUNTIME layer: per-session in-memory state for Daily Advisory (epochs, isolation,
 // bounded event buffer). Structural typing only; no host plugin types. Never stores
 // command text, args, or outputs. `observe` never throws.
-import { classifyTestCommand, deriveOutcome, type TestOutcome } from "../core/daily-advisory/classify";
+import {
+  classifyTestCommand,
+  type TestOutcome,
+} from "../core/daily-advisory/classify";
 
 export const ADVISORY_BUFFER_CAP = 512;
 
@@ -27,6 +30,7 @@ export type EpochSnapshot = Readonly<{
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
   turnOn(sessionId: string, baseline: unknown): void;
+  invalidateBaseline(sessionId: string, epoch: number): void;
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
@@ -34,49 +38,38 @@ export interface AdvisorySessions {
 
 type SessionState = {
   readonly epoch: number;
-  readonly baseline: unknown;
+  baseline: unknown;
   readonly events: AdvisoryEvent[];
   readonly indexByCallId: Map<string, number>;
   truncated: boolean;
   foreignActivity: boolean;
+  otherOnSessions: boolean;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function mapStatus(status: unknown): "COMPLETED" | "ERROR" | "INVALID" {
-  if (status === "completed") return "COMPLETED";
-  if (status === "error") return "ERROR";
-  return "INVALID";
-}
-
-function extractExitCode(result: unknown): number | null {
-  if (!isRecord(result)) return null;
-  const metadata = result["metadata"];
-  if (!isRecord(metadata)) return null;
-  const candidates: ReadonlyArray<unknown> = [metadata["exitCode"], metadata["exit"]];
-  const found = candidates.find((v) => typeof v === "number" && Number.isInteger(v));
-  return typeof found === "number" ? found : null;
-}
-
 function readonlyMapView(source: Map<unknown, unknown>): ReadonlyMap<unknown, unknown> {
-  return Object.freeze({
+  const view = Object.freeze({
     get size(): number {
       return source.size;
     },
     get: (key: unknown): unknown => source.get(key),
     has: (key: unknown): boolean => source.has(key),
-    forEach: (cb: (value: unknown, key: unknown, map: ReadonlyMap<unknown, unknown>) => void): void => {
+    forEach: (
+      cb: (value: unknown, key: unknown, map: ReadonlyMap<unknown, unknown>) => void,
+    ): void => {
       source.forEach((v, k) => {
-        cb(v, k, source);
+        cb(v, k, view as ReadonlyMap<unknown, unknown>);
       });
     },
     keys: (): IterableIterator<unknown> => source.keys(),
     values: (): IterableIterator<unknown> => source.values(),
     entries: (): IterableIterator<[unknown, unknown]> => source.entries(),
     [Symbol.iterator]: (): IterableIterator<[unknown, unknown]> => source.entries(),
-  }) as unknown as ReadonlyMap<unknown, unknown>;
+  });
+  return view as unknown as ReadonlyMap<unknown, unknown>;
 }
 
 /** Deep-clones Maps (as read-only views), arrays and plain objects, then freezes them. */
@@ -135,6 +128,12 @@ export function createAdvisorySessions(): AdvisorySessions {
     turnOn(sessionId: string, baseline: unknown): void {
       const epoch = (epochCounters.get(sessionId) ?? 0) + 1;
       epochCounters.set(sessionId, epoch);
+      const overlapsAnotherSession = [...states.keys()].some((id) => id !== sessionId);
+      if (overlapsAnotherSession) {
+        for (const [id, state] of states) {
+          if (id !== sessionId) state.otherOnSessions = true;
+        }
+      }
       states.set(sessionId, {
         epoch,
         baseline: cloneFrozen(baseline),
@@ -142,7 +141,14 @@ export function createAdvisorySessions(): AdvisorySessions {
         indexByCallId: new Map(),
         truncated: false,
         foreignActivity: false,
+        otherOnSessions: overlapsAnotherSession,
       });
+    },
+
+    invalidateBaseline(sessionId: string, epoch: number): void {
+      const state = states.get(sessionId);
+      if (state === undefined || state.epoch !== epoch) return;
+      state.baseline = Object.freeze({ state: "UNAVAILABLE" });
     },
 
     turnOff(sessionId: string): void {
@@ -155,21 +161,32 @@ export function createAdvisorySessions(): AdvisorySessions {
         const sessionId = input["sessionID"];
         const tool = input["tool"];
         const callId = input["id"];
-        if (typeof sessionId !== "string" || typeof tool !== "string") return;
+        if (
+          typeof sessionId !== "string" ||
+          typeof tool !== "string" ||
+          typeof callId !== "string" ||
+          callId.length === 0
+        )
+          return;
 
         const state = states.get(sessionId);
         if (state === undefined) {
           for (const other of states.values()) other.foreignActivity = true;
           return;
         }
-        if (typeof callId !== "string") return;
-
         const rawInput = input["input"];
         const command = isRecord(rawInput) ? rawInput["command"] : undefined;
-        const isTest = tool === "shell" && classifyTestCommand(command);
-        const outcome: TestOutcome | null = phase === "AFTER"
-          ? deriveOutcome(isTest, mapStatus(input["status"]), extractExitCode(input["result"]))
-          : null;
+        const existingIndex = state.indexByCallId.get(callId);
+        const existingEvent =
+          existingIndex === undefined ? undefined : state.events[existingIndex];
+        const preserveTestCandidate =
+          phase === "AFTER" &&
+          tool === "shell" &&
+          command === undefined &&
+          existingEvent?.kind === "TEST";
+        const isTest =
+          tool === "shell" && (classifyTestCommand(command) || preserveTestCandidate);
+        const outcome: TestOutcome | null = phase === "AFTER" ? "UNKNOWN" : null;
         record(state, { callId, tool, kind: isTest ? "TEST" : "OTHER", outcome }, phase);
       } catch {
         // fail-open: malformed input is ignored
@@ -185,7 +202,7 @@ export function createAdvisorySessions(): AdvisorySessions {
         events: Object.freeze(state.events.map((e) => Object.freeze({ ...e }))),
         truncated: state.truncated,
         foreignActivity: state.foreignActivity,
-        otherOnSessions: states.size > 1,
+        otherOnSessions: state.otherOnSessions || [...states.keys()].some((id) => id !== sessionId),
         baseline: state.baseline,
       });
     },

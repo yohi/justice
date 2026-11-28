@@ -119,6 +119,28 @@ describe("OpenCodePlugin justice_review tool", () => {
 });
 
 describe("defineJusticeReviewTool", () => {
+  it("hides paths and exception details when the review log cannot be read", async () => {
+    const result = await executeJusticeReviewTool({
+      logReader: {
+        readAll: async () => {
+          throw new Error("/private/worktree/.justice/log.jsonl: permission denied");
+        },
+      } as unknown as ObservationLogStore,
+      args: {},
+      requestApproval: async (): Promise<void> => undefined,
+    });
+
+    expect(result).toBe(
+      JSON.stringify(
+        { status: "ERROR", reason: "Unable to read the current review state." },
+        null,
+        2,
+      ),
+    );
+    expect(String(result)).not.toContain("/private/worktree");
+    expect(String(result)).not.toContain("permission denied");
+  });
+
   it("returns a read-only summary without asking for approval", async () => {
     // Given
     const store = await createReviewStore();
@@ -472,7 +494,7 @@ describe("defineJusticeReviewTool via OpenCodeAdapter", () => {
     // Then
     expect(JSON.parse(outputOf(result))).toEqual({
       status: "ERROR",
-      reason: "Unable to read the current review state: disk read failed",
+      reason: "Unable to read the current review state.",
     });
   });
 
