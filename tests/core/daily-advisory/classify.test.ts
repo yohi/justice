@@ -7,10 +7,7 @@ import {
 
 describe("classifyTestCommand", () => {
   it.each([
-    "bun run test",
     "bun test",
-    "npm test",
-    "npm run test",
     "vitest",
     "pytest",
     "cargo test",
@@ -22,6 +19,9 @@ describe("classifyTestCommand", () => {
   });
 
   it.each([
+    "bun run test",
+    "npm test",
+    "npm run test",
     "echo bun run test",
     "bun run test && rm -rf x",
     "bun run test | tee out",

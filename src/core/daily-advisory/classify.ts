@@ -8,10 +8,7 @@ export type TestOutcome = "RED" | "GREEN" | "UNKNOWN";
  * substitution, redirection, or quoting).
  */
 const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
-  "bun run test",
   "bun test",
-  "npm test",
-  "npm run test",
   "vitest",
   "pytest",
   "cargo test",

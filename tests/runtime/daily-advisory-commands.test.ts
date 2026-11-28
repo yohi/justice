@@ -280,12 +280,12 @@ describe("registerAdvisoryCommands", () => {
     const f = setup();
     const registration = await f.registration;
     f.sessions.turnOn("s1", git({}));
-    f.before()?.({ sessionID: "s1", tool: "shell", id: "call-1", input: { command: "bun run test" } });
+    f.before()?.({ sessionID: "s1", tool: "shell", id: "call-1", input: { command: "vitest" } });
     f.after()?.({
       sessionID: "s1",
       tool: "shell",
       id: "call-1",
-      input: { command: "bun run test" },
+      input: { command: "vitest" },
       status: "completed",
       result: { metadata: { exitCode: 0 } },
     });
