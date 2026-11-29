@@ -418,21 +418,21 @@ const GAP_DISPLAY_ORDER: Readonly<Record<GapEntry["classification"], number>> = 
   NOT_EVALUATED: 4,
 };
 
-function gapDetail(entry: GapEntry): string {
-  const parts: string[] = [];
-  if (entry.classification !== "NOT_EVALUATED") parts.push(`expected: ${entry.expected}`);
-  parts.push(`observed: ${entry.observed}`);
+/** One detail item per line (two-space continuation), so the Dialog pager can split between items. */
+function gapDetailLines(entry: GapEntry): string[] {
+  const lines: string[] = [];
+  if (entry.classification !== "NOT_EVALUATED") lines.push(`  expected: ${entry.expected}`);
+  lines.push(`  observed: ${entry.observed}`);
   if (entry.paths !== undefined)
-    parts.push(`paths: ${entry.paths.join(", ")}${entry.pathsOmitted ? ` (+${entry.pathsOmitted} more)` : ""}`);
-  if (entry.reasonCode !== undefined) parts.push(`reason: ${entry.reasonCode}`);
-  if (entry.reference !== undefined) parts.push(`reference: ${entry.reference}`);
-  parts.push(`advisory: ${entry.advisory}`);
-  return parts.join("; ");
+    lines.push(`  paths: ${entry.paths.join(", ")}${entry.pathsOmitted ? ` (+${entry.pathsOmitted} more)` : ""}`);
+  if (entry.reasonCode !== undefined) lines.push(`  reason: ${entry.reasonCode}`);
+  if (entry.reference !== undefined) lines.push(`  reference: ${entry.reference}`);
+  lines.push(`  advisory: ${entry.advisory}`);
+  return lines;
 }
 
-// Compact on purpose: the Host Dialog neither scrolls nor grows, so every entry is one block.
 function formatGap(entry: GapEntry): string[] {
-  return [`[${entry.id}] ${entry.classification} - ${entry.category}`, `  ${gapDetail(entry)}`];
+  return [`[${entry.id}] ${entry.classification} - ${entry.category}`, ...gapDetailLines(entry)];
 }
 
 export function formatAdvisoryReport(report: AdvisoryReport): string {

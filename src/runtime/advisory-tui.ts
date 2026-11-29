@@ -72,7 +72,7 @@ export interface AdvisoryTuiContext {
     };
   };
   /** Optional terminal size, used only to size dialog pages. */
-  readonly renderer?: { readonly height?: unknown };
+  readonly renderer?: { readonly height?: unknown; readonly width?: unknown };
 }
 
 export interface AdvisoryTuiPlugin {
@@ -116,40 +116,99 @@ const COMMANDS: Readonly<
   },
 };
 
-const DIALOG_WIDTH_CHARS = 100; // xlarge dialog text width estimate
+// All sizes below are ESTIMATES of the Host Dialog (characters per row, rows per page); the real
+// rendering is not measured here. `dialog.set({size:"xlarge"})` gave about 115 columns on a 200-column
+// terminal on Host 2.3.2, so without a usable `renderer.width` a conservative width is assumed.
+const DEFAULT_DIALOG_WIDTH_CHARS = 60;
+const MAX_DIALOG_WIDTH_CHARS = 100;
+const MIN_DIALOG_WIDTH_CHARS = 20;
 const DEFAULT_PAGE_LINES = 8;
 
 function visualLines(line: string, width: number): number {
   return Math.max(1, Math.ceil(line.length / Math.max(1, width)));
 }
 
+/** Cuts at most `rows * width` characters, preferring a break after a space; always takes >= 1 char. */
+function takeRows(text: string, rows: number, width: number): [string, string] {
+  const limit = Math.max(1, rows * width);
+  if (text.length <= limit) return [text, ""];
+  const window = text.slice(0, limit);
+  const space = window.lastIndexOf(" ");
+  const cut = space + 1 > limit / 2 ? space + 1 : limit;
+  return [text.slice(0, cut), text.slice(cut)];
+}
+
 /**
- * Splits text into pages for a Dialog that can neither scroll nor grow. Display only: every line is
- * kept verbatim and in order (`pages.join("\n") === text`). A line starting with two spaces stays with
- * the line before it. A block larger than the budget is kept whole on its own page.
+ * Splits text into pages for a Dialog that can neither scroll nor grow. Display only: no character
+ * of the text is dropped or reordered; the only additions are "<GAP id> <class> (cont.)" headings on
+ * the continuation pages of a split GAP block. A block (heading line + lines indented by two spaces)
+ * is kept together when it fits one page; otherwise it is split between its lines, and a single line
+ * larger than a page is split by characters. Each page stays within `maxLines` ESTIMATED rows
+ * (characters / width), including the continuation heading when one is added.
  */
 export function paginateForDialog(text: string, width: number, maxLines: number): string[] {
-  const lines = text.split("\n");
-  const blocks: string[][] = [];
-  for (const line of lines) {
+  const w = Math.max(1, Math.floor(width));
+  const budget = Math.max(1, Math.floor(maxLines));
+  type Block = { lines: string[]; contHeading: string | null; placed: boolean };
+  const blocks: Block[] = [];
+  for (const line of text.split("\n")) {
     const last = blocks[blocks.length - 1];
-    if (line.startsWith("  ") && last !== undefined) last.push(line);
-    else blocks.push([line]);
+    if (line.startsWith("  ") && last !== undefined) last.lines.push(line);
+    else {
+      const match = /^\[GAP-\d+\] \S+/u.exec(line);
+      blocks.push({ lines: [line], contHeading: match === null ? null : `${match[0]} (cont.)`, placed: false });
+    }
   }
   const pages: string[][] = [];
   let current: string[] = [];
   let used = 0;
-  for (const block of blocks) {
-    const cost = block.reduce((sum, line) => sum + visualLines(line, width), 0);
-    if (current.length > 0 && used + cost > maxLines) {
-      pages.push(current);
-      current = [];
-      used = 0;
+  const newPage = (): void => {
+    pages.push(current);
+    current = [];
+    used = 0;
+  };
+  /** Heading for a page that continues `block`; omitted when it would leave no room for content. */
+  const headingFor = (block: Block): string | null =>
+    block.placed && block.contHeading !== null && visualLines(block.contHeading, w) < budget
+      ? block.contHeading
+      : null;
+  const startPage = (block: Block): void => {
+    const heading = headingFor(block);
+    if (heading !== null) {
+      current.push(heading);
+      used += visualLines(heading, w);
     }
-    current.push(...block);
-    used += cost;
+  };
+  for (const block of blocks) {
+    const blockCost = block.lines.reduce((sum, line) => sum + visualLines(line, w), 0);
+    if (current.length > 0 && used + blockCost > budget && blockCost <= budget) newPage();
+    for (const line of block.lines) {
+      let rest = line;
+      do {
+        if (current.length === 0) startPage(block);
+        const space = budget - used;
+        const cost = visualLines(rest, w);
+        if (space >= cost) {
+          current.push(rest);
+          used += cost;
+          block.placed = true;
+          rest = "";
+        } else if (current.length > 0 && cost <= budget - (headingFor(block) === null ? 0 : visualLines(headingFor(block) ?? "", w))) {
+          newPage(); // the whole line fits a fresh page: do not split it
+        } else if (space <= 0) {
+          newPage();
+        } else {
+          const [head, tail] = takeRows(rest, space, w);
+          current.push(head);
+          used += visualLines(head, w);
+          block.placed = true;
+          rest = tail;
+          newPage();
+        }
+      } while (rest !== "");
+    }
   }
-  pages.push(current);
+  if (current.length > 0 || pages.length === 0) pages.push(current);
   return pages.map((page) => page.join("\n"));
 }
 
@@ -188,6 +247,12 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           /* fail-open: display failure must not reach the Host */
         }
       };
+      const dialogWidth = (): number => {
+        const width: unknown = ctx.renderer?.width;
+        return typeof width === "number" && Number.isFinite(width)
+          ? Math.min(MAX_DIALOG_WIDTH_CHARS, Math.max(MIN_DIALOG_WIDTH_CHARS, Math.floor(width * 0.5)))
+          : DEFAULT_DIALOG_WIDTH_CHARS;
+      };
       const pageBudget = (): number => {
         const height: unknown = ctx.renderer?.height;
         return typeof height === "number" && Number.isFinite(height)
@@ -206,7 +271,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
             }
           };
           const title = COMMANDS[name].title;
-          const pages = paginateForDialog(message, DIALOG_WIDTH_CHARS, pageBudget());
+          const pages = paginateForDialog(message, dialogWidth(), pageBudget());
           const confirm = ctx.ui.dialog.confirm;
           if (pages.length <= 1 || typeof confirm !== "function") {
             const single = ctx.ui.dialog.alert({ title, message });
@@ -263,6 +328,8 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           return;
         }
         inFlight.add(HOME_ON_KEY);
+        // The created session's own exclusion key, held from before navigation until the ON RPC ends.
+        let ownedSession: string | null = null;
         try {
           // 1. Create an empty session (public API only; no prompt, no synthetic message).
           let created: unknown;
@@ -303,6 +370,14 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
             );
             return;
           }
+          // 2a'. Take the session's exclusion BEFORE navigating, so a Justice command typed in the new
+          //      session cannot overlap the ON RPC. Released (only if owned) in `finally`.
+          if (inFlight.has(newId)) {
+            toast(BUSY_TEXT, "warning");
+            return;
+          }
+          inFlight.add(newId);
+          ownedSession = newId;
           // 2b. Navigate BEFORE the ON RPC: whatever the user types from now on goes into the target
           //     session's prompt, not into the home prompt that navigation would discard.
           let navError = false;
@@ -352,6 +427,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           if (!disposed && isHome()) await dialog(name, ADVISORY_RPC_UNAVAILABLE_TEXT);
         } finally {
           inFlight.delete(HOME_ON_KEY);
+          if (ownedSession !== null) inFlight.delete(ownedSession);
         }
       };
 

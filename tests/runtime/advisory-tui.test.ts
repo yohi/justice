@@ -36,6 +36,8 @@ function harness(
     setError?: boolean;
     noSet?: boolean;
     rendererHeight?: number;
+    rendererWidth?: number;
+    onConfirm?: () => void;
   } = {},
 ) {
   let layer: Layer | undefined;
@@ -96,6 +98,7 @@ function harness(
           : {
               confirm: async (o: { title: string; message: string; label?: unknown }) => {
                 confirms.push(o);
+                opts.onConfirm?.();
                 return opts.confirmAnswers === undefined ? true : opts.confirmAnswers.shift();
               },
             }),
@@ -109,7 +112,14 @@ function harness(
             }),
       },
     },
-    ...(opts.rendererHeight === undefined ? {} : { renderer: { height: opts.rendererHeight } }),
+    ...(opts.rendererHeight === undefined && opts.rendererWidth === undefined
+      ? {}
+      : {
+          renderer: {
+            ...(opts.rendererHeight === undefined ? {} : { height: opts.rendererHeight }),
+            ...(opts.rendererWidth === undefined ? {} : { width: opts.rendererWidth }),
+          },
+        }),
   } as unknown as AdvisoryTuiContext;
   const plugin = createAdvisoryTuiPlugin();
   const setup = async (): Promise<(() => void | Promise<void>) | void> => plugin.setup(ctx);
@@ -329,6 +339,132 @@ describe("Justice TUI plugin", () => {
       release({ id: "ses_new1", location: { directory: DIR } });
       await first;
       expect(h.execute).toHaveBeenCalledTimes(1);
+    });
+
+    describe("session exclusion after the home /justice-on navigated (F-001)", () => {
+      const pendingRpc = (): { execute: () => Promise<unknown>; release: (v: unknown) => void; fail: () => void } => {
+        let release: (v: unknown) => void = () => undefined;
+        let fail: () => void = () => undefined;
+        const promise = new Promise<unknown>((res, rej) => {
+          release = res;
+          fail = (): void => rej(new Error("timeout"));
+        });
+        let calls = 0;
+        // Only the first RPC (the home ON) is held back; any further RPC answers at once.
+        const execute = (): Promise<unknown> => {
+          calls += 1;
+          return calls === 1 ? promise : Promise.resolve({ outcome: "OK", text: "later" });
+        };
+        return { execute, release, fail };
+      };
+      const startHomeOn = async (
+        o: Parameters<typeof harness>[0] = {},
+      ): Promise<{ h: ReturnType<typeof harness>; run: Promise<void>; cleanup: (() => void | Promise<void>) | void }> => {
+        const h = harness({ route: home, ...o });
+        const cleanup = await h.setup();
+        const run = h.command("justice-on").run();
+        // create resolved -> navigate -> RPC started (all microtasks; no timers involved)
+        for (let i = 0; i < 20 && h.execute.mock.calls.length === 0; i += 1) await Promise.resolve();
+        return { h, run, cleanup };
+      };
+
+      it("a repeated /justice-on in the created session does not start a second RPC while ON is pending", async () => {
+        const rpc = pendingRpc();
+        const { h, run } = await startHomeOn({ execute: rpc.execute });
+        expect(h.execute).toHaveBeenCalledTimes(1);
+        await h.command("justice-on").run();
+        expect(h.execute).toHaveBeenCalledTimes(1);
+        expect(h.toasts.some((t) => t.variant === "warning" && /already running/u.test(t.message))).toBe(true);
+        rpc.release({ outcome: "OK", text: "ON" });
+        await run;
+      });
+
+      it.each(["justice-off", "justice-status", "justice-review", "justice-report"] as const)(
+        "%s in the created session follows the existing exclusion while ON is pending",
+        async (name) => {
+          const rpc = pendingRpc();
+          const { h, run } = await startHomeOn({ execute: rpc.execute });
+          await h.command(name).run();
+          expect(h.execute).toHaveBeenCalledTimes(1);
+          expect(h.toasts.some((t) => t.variant === "warning" && /already running/u.test(t.message))).toBe(true);
+          rpc.release({ outcome: "OK", text: "ON" });
+          await run;
+        },
+      );
+
+      it("releases the session after the ON RPC completes so the session accepts commands again", async () => {
+        const rpc = pendingRpc();
+        const { h, run } = await startHomeOn({ execute: rpc.execute });
+        rpc.release({ outcome: "OK", text: "ON" });
+        await run;
+        await h.command("justice-status").run();
+        expect(h.execute).toHaveBeenCalledTimes(2);
+      });
+
+      it("releases the session after an RPC failure or timeout", async () => {
+        const rpc = pendingRpc();
+        const { h, run } = await startHomeOn({ execute: rpc.execute });
+        rpc.fail();
+        await run;
+        await h.command("justice-status").run();
+        expect(h.execute).toHaveBeenCalledTimes(2);
+      });
+
+      it("does not leave the session locked when navigation fails (ON is not attempted)", async () => {
+        const h = harness({ route: home, navigateError: true });
+        await h.setup();
+        await h.command("justice-on").run();
+        expect(h.execute).not.toHaveBeenCalled();
+        h.setRoute({ type: "session", sessionID: "ses_new1" });
+        await h.command("justice-status").run();
+        expect(h.execute).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not leave the session locked when the guard aborts before navigation", async () => {
+        let release: (v: unknown) => void = () => undefined;
+        const h = harness({ route: home, create: () => new Promise((r) => (release = r)) });
+        await h.setup();
+        const run = h.command("justice-on").run();
+        h.setRoute({ type: "session", sessionID: "ses_other456" });
+        release({ id: "ses_new1", location: { directory: DIR } });
+        await run;
+        h.setRoute({ type: "session", sessionID: "ses_new1" });
+        await h.command("justice-status").run();
+        expect(h.execute).toHaveBeenCalledTimes(1);
+      });
+
+      it("shows nothing and sends no further RPC after dispose while ON is pending", async () => {
+        const rpc = pendingRpc();
+        const { h, run, cleanup } = await startHomeOn({ execute: rpc.execute });
+        if (typeof cleanup === "function") await cleanup();
+        rpc.release({ outcome: "OK", text: "ON" });
+        await run;
+        expect(h.execute).toHaveBeenCalledTimes(1);
+        expect(h.toasts).toHaveLength(0);
+        expect(h.dialogs).toHaveLength(0);
+      });
+
+      it("does not block commands in another session while ON is pending", async () => {
+        const rpc = pendingRpc();
+        const { h, run } = await startHomeOn({ execute: rpc.execute });
+        h.setRoute({ type: "session", sessionID: "ses_other456" });
+        await h.command("justice-status").run();
+        expect(h.execute).toHaveBeenCalledTimes(2);
+        rpc.release({ outcome: "OK", text: "ON" });
+        await run;
+      });
+
+      it("keeps the home-screen double-run guard while the session is still being created", async () => {
+        let release: (v: unknown) => void = () => undefined;
+        const h = harness({ route: home, create: () => new Promise((r) => (release = r)) });
+        await h.setup();
+        const first = h.command("justice-on").run();
+        await h.command("justice-on").run();
+        expect(h.create).toHaveBeenCalledTimes(1);
+        release({ id: "ses_new1", location: { directory: DIR } });
+        await first;
+        expect(h.execute).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe("guards between session creation and navigation", () => {
@@ -588,24 +724,84 @@ describe("paginateForDialog", () => {
     "reasons=NONE",
   ].join("\n");
 
-  it("preserves every line, in order, across pages (nothing dropped or rewritten)", () => {
+  const compact = (value: string): string => value.replace(/\s+/gu, "");
+  /** Drops the continuation headings the paginator may add, then compares ignoring whitespace/line breaks. */
+  const content = (pages: readonly string[]): string =>
+    compact(
+      pages
+        .join("\n")
+        .split("\n")
+        .filter((line) => !/ \(cont\.\)$/u.test(line))
+        .join("\n"),
+    );
+  /** Internal estimate (chars / width), not the real rendering. */
+  const rows = (page: string, width: number): number =>
+    page.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / width)), 0);
+  const gapBlock = (id: string, cls: string, pathLen: number, paths: number): string =>
+    [
+      `[${id}] ${cls} - Scope deviation`,
+      "  expected: Changes within the candidate plan scope",
+      "  observed: Changes outside the candidate plan scope",
+      `  paths: ${Array.from({ length: paths }, (_, i) => `${String(i)}/${"p".repeat(pathLen)}.ts`).join(", ")} (+3 more)`,
+      "  reason: SCOPE_REASON_CODE",
+      "  reference: docs/superpowers/plans/example-plan.md",
+      "  advisory: Review the change and the candidate plan; not a proven authorization violation.",
+    ].join("\n");
+
+  it("preserves all content, in order, across pages and keeps each page within the budget", () => {
     const pages = paginateForDialog(text, 50, 8);
     expect(pages.length).toBeGreaterThan(1);
-    expect(pages.join("\n")).toBe(text);
+    expect(content(pages)).toBe(compact(text));
+    for (const page of pages) expect(rows(page, 50)).toBeLessThanOrEqual(8);
   });
-  it("never separates an indented continuation line from the preceding line", () => {
+  it("does not start a page with an indented continuation line when its block fits a page", () => {
     for (const page of paginateForDialog(text, 50, 8)) {
       expect(page.split("\n")[0]?.startsWith("  ")).toBe(false);
     }
   });
-  it("terminates with tiny budgets and keeps an oversized block whole", () => {
-    const pages = paginateForDialog(text, 10, 1);
-    expect(pages.join("\n")).toBe(text);
-    expect(pages.length).toBeLessThanOrEqual(text.split("\n").length);
+  it.each([1, 2])("terminates with a tiny budget of %i and still keeps all content", (budget) => {
+    const pages = paginateForDialog(text, 10, budget);
+    expect(content(pages)).toBe(compact(text));
+    for (const page of pages) expect(rows(page, 10)).toBeLessThanOrEqual(budget);
   });
   it("returns one page for short text and one empty page for empty text", () => {
     expect(paginateForDialog("short", 50, 8)).toEqual(["short"]);
     expect(paginateForDialog("", 50, 8)).toEqual([""]);
+  });
+  it.each([
+    ["24-row terminal budget", 10],
+    ["40-row terminal budget", 26],
+  ])("splits a whole GAP block larger than the %s (5 paths of about 240 characters)", (_name, budget) => {
+    const block = gapBlock("GAP-01", "OBSERVED_GAP", 240, 5);
+    const full = ["Justice Daily Advisory report", block, gapBlock("GAP-02", "EVIDENCE_MISSING", 20, 1), "reasons=NONE"].join("\n");
+    const pages = paginateForDialog(full, 100, budget);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) expect(rows(page, 100)).toBeLessThanOrEqual(budget);
+    expect(content(pages)).toBe(compact(full));
+    const last = pages[pages.length - 1] ?? "";
+    expect(last).toContain("reasons=NONE");
+    for (const needle of ["GAP-01", "GAP-02", "SCOPE_REASON_CODE", "docs/superpowers/plans/example-plan.md", "not a proven authorization violation"])
+      expect(pages.join("\n")).toContain(needle);
+    for (let i = 0; i < 5; i += 1) expect(compact(pages.join("\n"))).toContain(`${String(i)}/${"p".repeat(240)}.ts`);
+  });
+  it("splits a single logical line larger than the page budget without dropping a character", () => {
+    const line = "  paths: " + "q".repeat(1000);
+    const pages = paginateForDialog(line, 50, 8);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) expect(rows(page, 50)).toBeLessThanOrEqual(8);
+    expect(content(pages)).toBe(compact(line));
+  });
+  it("labels the continuation of a split GAP block with its id and classification", () => {
+    const pages = paginateForDialog(gapBlock("GAP-01", "OBSERVED_GAP", 240, 5), 100, 10);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages[0]).toContain("[GAP-01] OBSERVED_GAP - Scope deviation");
+    for (const page of pages.slice(1)) expect(page.split("\n")[0]).toBe("[GAP-01] OBSERVED_GAP (cont.)");
+  });
+  it("splits for a narrow width", () => {
+    const block = gapBlock("GAP-01", "OBSERVED_GAP", 30, 2);
+    const pages = paginateForDialog(block, 20, 10);
+    for (const page of pages) expect(rows(page, 20)).toBeLessThanOrEqual(10);
+    expect(content(pages)).toBe(compact(block));
   });
 });
 
@@ -660,6 +856,36 @@ describe("multi-page dialog display", () => {
     await tall.setup();
     await tall.command("justice-report").run();
     expect(tall.confirms.length).toBeLessThan(small.confirms.length);
+  });
+  it("uses renderer.width for the width estimate when it is a number (wider terminal, fewer pages)", async () => {
+    const narrow = harness({ execute: async () => reply, rendererHeight: 40, rendererWidth: 60 });
+    await narrow.setup();
+    await narrow.command("justice-report").run();
+    const wide = harness({ execute: async () => reply, rendererHeight: 40, rendererWidth: 400 });
+    await wide.setup();
+    await wide.command("justice-report").run();
+    expect(wide.confirms.length).toBeLessThan(narrow.confirms.length);
+  });
+  it("shows a short status in a single alert without paging", async () => {
+    const h = harness({ execute: async () => ({ outcome: "OK", text: "short status" }) });
+    await h.setup();
+    await h.command("justice-status").run();
+    expect(h.confirms).toHaveLength(0);
+    expect(h.dialogs[0]?.message).toBe("short status");
+  });
+  it("stops paging when the plugin is disposed between pages", async () => {
+    const disposer: { run?: () => void | Promise<void> } = {};
+    const h = harness({
+      execute: async () => reply,
+      onConfirm: (): void => {
+        void disposer.run?.();
+      },
+    });
+    const cleanup = await h.setup();
+    if (typeof cleanup === "function") disposer.run = cleanup;
+    await h.command("justice-report").run();
+    expect(h.confirms).toHaveLength(1);
+    expect(h.dialogs).toHaveLength(0);
   });
   it("stops paging after cleanup", async () => {
     let release: (v: unknown) => void = () => undefined;

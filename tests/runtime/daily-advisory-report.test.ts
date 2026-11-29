@@ -1275,6 +1275,21 @@ describe("advisory report v3 GAP section", () => {
     expect(text).toContain("no observed gap does not mean conformance");
     expect(text).toContain("reason: DETERMINISTIC_EVIDENCE_INSUFFICIENT");
   });
+  it("renders each GAP detail item on its own line, keeping every item and the fixed order", () => {
+    const r = buildAdvisoryReport(
+      snap({ baseline: git("h1", {}) }),
+      git("h1", { "src/other.ts": "x" }),
+      ["src/new.ts", "src/old.ts"],
+      { planPath: "docs/superpowers/plans/p.md", planStructure: extractPlanStructure(plan) },
+    );
+    const lines = formatAdvisoryReport(r).split("\n");
+    const start = lines.findIndex((l) => l.startsWith("[GAP-01] OBSERVED_GAP"));
+    const block = lines.slice(start + 1, lines.findIndex((l, i) => i > start && l.startsWith("[GAP-")));
+    expect(block.every((l) => l.startsWith("  "))).toBe(true);
+    const keys = block.map((l) => l.trim().split(":")[0]);
+    expect(keys).toEqual(["expected", "observed", "paths", "reference", "advisory"]);
+    expect(block.find((l) => l.trim().startsWith("paths:"))).toContain("src/other.ts");
+  });
   it("without a plan every entry is NOT_EVALUATED and the report keeps its limits", () => {
     const r = buildAdvisoryReport(snap({ baseline: git("h1", {}) }), git("h1", { "a.ts": "x" }), null);
     expect(r.gap.every((e) => e.classification === "NOT_EVALUATED")).toBe(true);
