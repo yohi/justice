@@ -47,16 +47,23 @@ function snap(over: Partial<EpochSnapshot> & { baseline?: unknown } = {}): Epoch
     truncated: false,
     foreignActivity: false,
     otherOnSessions: false,
+    planReads: [],
+    planObservationIncomplete: false,
     baseline: git("h1", {}),
     ...over,
   };
 }
 
-const testEv = (outcome: AdvisoryEvent["outcome"], callId = "t"): AdvisoryEvent => ({
+const testEv = (
+  outcome: AdvisoryEvent["outcome"],
+  callId = "t",
+  reason?: AdvisoryEvent["reason"],
+): AdvisoryEvent => ({
   callId,
   tool: "shell",
   kind: "TEST",
   outcome,
+  ...(reason === undefined ? {} : { reason }),
 });
 
 describe("buildAdvisoryReport", () => {
@@ -70,7 +77,7 @@ describe("buildAdvisoryReport", () => {
   it("carries fixed boundary fields", () => {
     const r = buildAdvisoryReport(snap(), git("h1", {}), null);
     expect(r).toMatchObject({
-      schemaVersion: "justice-daily-advisory-report-v1",
+      schemaVersion: "justice-daily-advisory-report-v2",
       advisoryOnly: true,
       trustLevel: "OBSERVED",
       formalVerdict: "UNKNOWN",
@@ -290,14 +297,24 @@ describe("buildAdvisoryReport", () => {
     expect(buildAdvisoryReport(snap(), git("h1", {}), null).redGreen).toEqual({
       red: 0,
       green: 0,
+      executionErrors: 0,
+      unknown: 0,
       state: "NOT_OBSERVED",
+      sequence: [],
     });
     const ok = buildAdvisoryReport(
       snap({ events: [testEv("RED", "1"), testEv("GREEN", "2")] }),
       git("h1", {}),
       null,
     );
-    expect(ok.redGreen).toEqual({ red: 1, green: 1, state: "OBSERVED" });
+    expect(ok.redGreen).toEqual({
+      red: 1,
+      green: 1,
+      executionErrors: 0,
+      unknown: 0,
+      state: "OBSERVED",
+      sequence: ["RED", "GREEN"],
+    });
     for (const o of ["UNKNOWN", null] as const) {
       const u = buildAdvisoryReport(snap({ events: [testEv(o)] }), git("h1", {}), null);
       expect(u.redGreen.state).toBe("UNKNOWN");
@@ -312,6 +329,145 @@ describe("buildAdvisoryReport", () => {
     const r2 = buildAdvisoryReport(s, now, ["a.ts"]);
     expect(r2).toEqual(r1);
     expect(JSON.stringify([s, [...(now as { files: Map<string, string> }).files]])).toBe(before);
+  });
+});
+
+describe("test observation (RC4)", () => {
+  it("distinguishes not observed from observed-with-unknown", () => {
+    const none = buildAdvisoryReport(snap(), git("h1", {}), null);
+    expect(none.testObservation).toBe("NOT_OBSERVED");
+    const only = buildAdvisoryReport(snap({ events: [testEv("UNKNOWN", "1")] }), git("h1", {}), null);
+    expect(only.testObservation).toBe("OBSERVED");
+    expect(only.redGreen.state).toBe("UNKNOWN");
+    expect(only.redGreen.unknown).toBe(1);
+  });
+
+  it("counts execution errors separately and keeps order", () => {
+    const r = buildAdvisoryReport(
+      snap({
+        events: [
+          testEv("RED", "1"),
+          testEv("EXECUTION_ERROR", "2", "TEST_EXECUTION_ERROR"),
+          testEv("GREEN", "3"),
+          testEv("GREEN", "4"),
+        ],
+      }),
+      git("h1", {}),
+      null,
+    );
+    expect(r.redGreen).toEqual({
+      red: 1,
+      green: 2,
+      executionErrors: 1,
+      unknown: 0,
+      state: "OBSERVED",
+      sequence: ["RED", "EXECUTION_ERROR", "GREEN", "GREEN"],
+    });
+    expect(r.reasons).toContain("TEST_EXECUTION_ERROR");
+  });
+
+  it("execution errors alone do not establish RED/GREEN", () => {
+    const r = buildAdvisoryReport(
+      snap({ events: [testEv("EXECUTION_ERROR", "1", "TEST_EXECUTION_ERROR")] }),
+      git("h1", {}),
+      null,
+    );
+    expect(r.testObservation).toBe("OBSERVED");
+    expect(r.redGreen.state).toBe("UNKNOWN");
+  });
+
+  it("surfaces fixed outcome reason codes and TEST_OUTCOME_UNKNOWN for unresolved runs", () => {
+    const r = buildAdvisoryReport(
+      snap({
+        events: [
+          testEv("UNKNOWN", "1", "TEST_COLLECTION_ERROR"),
+          testEv("UNKNOWN", "2", "TEST_NOT_FINISHED"),
+          testEv(null, "3"),
+        ],
+      }),
+      git("h1", {}),
+      null,
+    );
+    expect(r.reasons).toEqual(
+      expect.arrayContaining([
+        "TEST_COLLECTION_ERROR",
+        "TEST_NOT_FINISHED",
+        "TEST_OUTCOME_UNKNOWN",
+      ]),
+    );
+    expect(r.redGreen.unknown).toBe(3);
+  });
+
+  it("bounds the sequence to the most recent entries", () => {
+    const events = Array.from({ length: 40 }, (_, i) => testEv(i % 2 === 0 ? "RED" : "GREEN", `${i}`));
+    const r = buildAdvisoryReport(snap({ events }), git("h1", {}), null);
+    expect(r.redGreen.sequence).toHaveLength(16);
+    expect(r.redGreen.red + r.redGreen.green).toBe(40);
+  });
+
+  it("ignores non-test events and unknown reason strings", () => {
+    const r = buildAdvisoryReport(
+      snap({
+        events: [
+          { callId: "o", tool: "shell", kind: "OTHER", outcome: "UNKNOWN" },
+          testEv("UNKNOWN", "1", "UNTRUSTED" as never),
+        ],
+      }),
+      git("h1", {}),
+      null,
+    );
+    expect(r.redGreen.sequence).toEqual(["UNKNOWN"]);
+    expect(r.reasons).not.toContain("UNTRUSTED" as never);
+  });
+
+  it("renders counts only when observed (not-observed is not zero)", () => {
+    const none = formatAdvisoryReport(buildAdvisoryReport(snap(), git("h1", {}), null));
+    expect(none).toContain("testObservation=NOT_OBSERVED");
+    expect(none).toContain("redGreen=NOT_OBSERVED");
+    expect(none).not.toMatch(/^red=/mu);
+    const seen = formatAdvisoryReport(
+      buildAdvisoryReport(
+        snap({ events: [testEv("RED", "1"), testEv("GREEN", "2"), testEv("GREEN", "3")] }),
+        git("h1", {}),
+        null,
+      ),
+    );
+    expect(seen).toContain("testObservation=OBSERVED");
+    expect(seen).toContain("redGreen=OBSERVED");
+    expect(seen).toContain("red=1");
+    expect(seen).toContain("green=2");
+    expect(seen).toContain("executionErrors=0");
+    expect(seen).toContain("unknown=0");
+    expect(seen).toContain("testSequence=RED>GREEN>GREEN");
+  });
+});
+
+describe("plan observation options (F-003)", () => {
+  const changed = git("h1", { "src/a.ts": "x" });
+  it("incomplete observation keeps scope UNKNOWN with its own reason, without touching other data", () => {
+    const r = buildAdvisoryReport(
+      snap({ events: [testEv("GREEN", "1")] }),
+      changed,
+      ["src/a.ts"],
+      { planIncomplete: true },
+    );
+    expect(r.scope).toBe("UNKNOWN");
+    expect(r.reasons).toContain("PLAN_OBSERVATION_INCOMPLETE");
+    expect(r.changeSet.attribution).toBe("ATTRIBUTED");
+    expect(r.redGreen.green).toBe(1);
+  });
+  it("unresolved plan reads map to PLAN_SCOPE_UNAVAILABLE", () => {
+    const r = buildAdvisoryReport(snap(), changed, ["src/a.ts"], { planUnresolved: true });
+    expect(r.scope).toBe("UNKNOWN");
+    expect(r.reasons).toContain("PLAN_SCOPE_UNAVAILABLE");
+  });
+  it("the plan file itself is the only path excluded from the comparison", () => {
+    const now = git("h1", { "docs/superpowers/plans/p.md": "h", "src/a.ts": "x", "src/other.ts": "y" });
+    const r = buildAdvisoryReport(snap(), now, ["src/a.ts"], {
+      planPath: "docs/superpowers/plans/p.md",
+    });
+    expect(r.scope).toBe("OUTSIDE_SCOPE");
+    expect(r.changeSet.touchedCount).toBe(3);
   });
 });
 
@@ -705,6 +861,26 @@ describe("createAdvisoryGitPort", () => {
       reader: reader({ "staged.ts": "worktree" }),
     });
     expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "STAGED_CHANGES_PRESENT" });
+  });
+
+  describe("worktreeRoot", () => {
+    it("reports the toplevel that readPlanFile resolves against, or null on failure", async () => {
+      const reader: AdvisoryFileReader = {
+        stat: () => Promise.resolve({ kind: "FILE", size: 1, mtimeMs: 1, mode: 0o644 }),
+        readlink: () => Promise.resolve("t"),
+        read: () => Promise.resolve(Buffer.from("")),
+      };
+      const ok = createAdvisoryGitPort("/repo/sub", { runner: runnerFor(""), reader });
+      expect(await ok.worktreeRoot?.(signal)).toBe("/repo");
+      const failing = createAdvisoryGitPort("/repo/sub", {
+        runner: () => Promise.reject(new Error("git failed")),
+        reader,
+      });
+      expect(await failing.worktreeRoot?.(signal)).toBeNull();
+      const aborted = new AbortController();
+      aborted.abort();
+      expect(await ok.worktreeRoot?.(aborted.signal)).toBeNull();
+    });
   });
 
   describe("readPlanFile", () => {

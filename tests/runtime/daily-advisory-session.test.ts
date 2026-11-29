@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ADVISORY_BUFFER_CAP,
   createAdvisorySessions,
@@ -191,11 +191,17 @@ describe("createAdvisorySessions", () => {
     );
 
     expect(s.snapshot("a")?.events).toEqual([
-      { callId: "t1", tool: "shell", kind: "TEST", outcome: "UNKNOWN" },
+      {
+        callId: "t1",
+        tool: "shell",
+        kind: "TEST",
+        outcome: "UNKNOWN",
+        reason: "TEST_RESULT_UNRECOGNIZED",
+      },
     ]);
   });
 
-  it("maps exit codes: nonzero RED, exit alias, non-integer UNKNOWN", () => {
+  it("exit code alone never decides: no runner summary stays UNKNOWN; tool error is EXECUTION_ERROR", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
     const base = { input: { command: "vitest" } };
@@ -210,7 +216,7 @@ describe("createAdvisorySessions", () => {
     );
     s.observe(hook("a", "u2", { ...base, status: "error", error: "boom" }), "AFTER");
     const o = Object.fromEntries((s.snapshot("a")?.events ?? []).map((e) => [e.callId, e.outcome]));
-    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "UNKNOWN" });
+    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "EXECUTION_ERROR" });
   });
 
   it("maps unsupported completion statuses to UNKNOWN outcomes", () => {
@@ -374,5 +380,546 @@ describe("createAdvisorySessions", () => {
     const second = s.snapshot("a")?.baseline as B;
     expect(second.head).toBe("x");
     expect(second.files.size).toBe(1);
+  });
+});
+
+describe("Native shell evidence -> outcome (real Host 2.3.2 payload shape)", () => {
+  const UNITTEST_OK = "test_a (t.T.test_a) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n";
+  const UNITTEST_FAIL = "FAIL: test_a (t.T.test_a)\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n";
+  const UNITTEST_IMPORT =
+    "ERROR: test_m (unittest.loader._FailedTest.test_m)\nImportError: cannot import name 'multiply'\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n";
+
+  function completed(
+    command: string,
+    exitCode: number | null,
+    text: string,
+    metadata: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      input: { command },
+      status: "completed",
+      result: {
+        output: { exitCode, output: text, wallTimeSeconds: 0.04 },
+        content: [{ type: "text", text }],
+        metadata: { status: "completed", truncated: false, ...(exitCode === null ? {} : { exit: exitCode }), ...metadata },
+      },
+    };
+  }
+
+  function run(command: string, after: Record<string, unknown>, id = "c1") {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", id, { input: { command } }), "BEFORE");
+    s.observe(hook("a", id, after), "AFTER");
+    return { s, event: s.snapshot("a")?.events[0] };
+  }
+
+  const cmd = "python3 -m unittest -v test_example";
+
+  it("exit 1 + failed summary -> RED", () => {
+    expect(run(cmd, completed(cmd, 1, UNITTEST_FAIL)).event?.outcome).toBe("RED");
+  });
+
+  it("exit 0 + passed summary -> GREEN", () => {
+    expect(run(cmd, completed(cmd, 0, UNITTEST_OK)).event?.outcome).toBe("GREEN");
+  });
+
+  it("import failure (exit 1) is never RED", () => {
+    const e = run(cmd, completed(cmd, 1, UNITTEST_IMPORT)).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_COLLECTION_ERROR");
+  });
+
+  it("shell exec failure (127) of a recognized runner -> EXECUTION_ERROR", () => {
+    const e = run("pytest -q", completed("pytest -q", 127, "bash: pytest: command not found")).event;
+    expect(e?.outcome).toBe("EXECUTION_ERROR");
+  });
+
+  it("missing python runner module (exit 1) -> EXECUTION_ERROR, not RED", () => {
+    const c = "python3 -m pytest";
+    const e = run(c, completed(c, 1, "/usr/bin/python3: No module named pytest")).event;
+    expect(e?.outcome).toBe("EXECUTION_ERROR");
+  });
+
+  it("zero tests ran (exit 5) stays UNKNOWN", () => {
+    const e = run(cmd, completed(cmd, 5, "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n")).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_NO_TESTS_RAN");
+  });
+
+  it("foreground timeout moved to background -> UNKNOWN (not finished)", () => {
+    const e = run(
+      cmd,
+      completed(cmd, null, "Command moved to the background", { status: "running", shellID: "sh_1" }),
+    ).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_NOT_FINISHED");
+  });
+
+  it("tool error: cancel -> UNKNOWN, other error -> EXECUTION_ERROR", () => {
+    const cancelled = run(cmd, {
+      input: { command: cmd },
+      status: "error",
+      error: { _tag: "Tool.Error", message: "x", metadata: { interrupted: true } },
+    }).event;
+    expect(cancelled?.outcome).toBe("UNKNOWN");
+    expect(cancelled?.reason).toBe("TEST_CANCELLED");
+    const failed = run(cmd, {
+      input: { command: cmd },
+      status: "error",
+      error: { _tag: "Tool.Error", message: "spawn failed" },
+    }).event;
+    expect(failed?.outcome).toBe("EXECUTION_ERROR");
+  });
+
+  it("conflicting exit codes between output and metadata -> UNKNOWN", () => {
+    const e = run(cmd, completed(cmd, 1, UNITTEST_FAIL, { exit: 0 })).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+  });
+
+  it("uses the BEFORE runner when AFTER omits the command", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    const after = completed(cmd, 0, UNITTEST_OK);
+    delete after["input"];
+    s.observe({ tool: "shell", sessionID: "a", messageID: "m1", id: "t1", ...after }, "AFTER");
+    expect(s.snapshot("a")?.events[0]?.outcome).toBe("GREEN");
+  });
+
+  it("first AFTER wins; duplicate AFTER and late BEFORE cannot change or double count", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.observe(hook("a", "t1", completed(cmd, 1, UNITTEST_FAIL)), "AFTER");
+    s.observe(hook("a", "t1", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    const events = s.snapshot("a")?.events ?? [];
+    expect(events).toHaveLength(1);
+    expect(events[0]?.outcome).toBe("RED");
+  });
+
+  it("AFTER without BEFORE and AFTER from a previous epoch are ignored", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    s.observe(hook("a", "t2", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
+  it("never retains command text or output text in state", () => {
+    const { s } = run(cmd, completed(cmd, 1, UNITTEST_FAIL + "SECRET_TOKEN_123"));
+    const dump = JSON.stringify(s.snapshot("a"));
+    expect(dump).not.toContain("SECRET_TOKEN_123");
+    expect(dump).not.toContain("unittest");
+    expect(dump).not.toContain("test_example");
+  });
+
+  it("non-test shell calls keep outcome UNKNOWN and are OTHER", () => {
+    const e = run("nonexistent-cmd-xyz", completed("nonexistent-cmd-xyz", 127, "not found")).event;
+    expect(e?.kind).toBe("OTHER");
+  });
+
+  it("is OFF-safe: events for a session that is OFF are never recorded", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.turnOff("a");
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.observe(hook("a", "t1", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    expect(s.snapshot("a")).toBeNull();
+  });
+});
+
+describe("plan reference observation", () => {
+  const read = (id: string, path: unknown, status = "completed") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    status,
+    result: { output: undefined, content: [], metadata: {} },
+  });
+  const PLAN = "docs/superpowers/plans/2026-11-29-x.md";
+
+  it("records a completed read of a plan path in the current epoch", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe({ ...read("r1", PLAN), status: undefined, result: undefined }, "BEFORE");
+    s.observe(read("r1", PLAN), "AFTER");
+    expect(s.snapshot("a")?.planReads).toEqual([PLAN]);
+  });
+
+  it("ignores reads without BEFORE, failed reads, non-plan paths and other tools", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(read("r0", PLAN), "AFTER");
+    s.observe({ ...read("r1", PLAN), status: undefined }, "BEFORE");
+    s.observe(read("r1", PLAN, "error"), "AFTER");
+    s.observe({ ...read("r2", "src/a.ts"), status: undefined }, "BEFORE");
+    s.observe(read("r2", "src/a.ts"), "AFTER");
+    s.observe({ ...read("r3", 42), status: undefined }, "BEFORE");
+    s.observe(read("r3", 42), "AFTER");
+    s.observe({ ...read("r4", PLAN), tool: "edit", status: undefined }, "BEFORE");
+    s.observe({ ...read("r4", PLAN), tool: "edit" }, "AFTER");
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+  });
+
+  it("deduplicates, bounds the list, and resets on a new epoch", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < 20; i += 1) {
+      const path = `docs/superpowers/plans/p${i}.md`;
+      s.observe({ ...read(`r${i}`, path), status: undefined }, "BEFORE");
+      s.observe(read(`r${i}`, path), "AFTER");
+    }
+    s.observe({ ...read("dup", "docs/superpowers/plans/p0.md"), status: undefined }, "BEFORE");
+    s.observe(read("dup", "docs/superpowers/plans/p0.md"), "AFTER");
+    const reads = s.snapshot("a")?.planReads ?? [];
+    expect(reads.length).toBeLessThanOrEqual(8);
+    expect(new Set(reads).size).toBe(reads.length);
+    s.turnOn("a", null);
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+  });
+
+  it("does not record reads of another session or while OFF", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("b", null);
+    s.observe({ ...read("r1", PLAN), status: undefined }, "BEFORE");
+    s.observe(read("r1", PLAN), "AFTER");
+    expect(s.snapshot("b")?.planReads).toEqual([]);
+  });
+});
+
+describe("bounded runner state and plan observation completeness (F-003/F-004)", () => {
+  const PLAN = "docs/superpowers/plans/2026-11-29-x.md";
+  const readCall = (id: string, path: unknown, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const testCmd = { input: { command: "python3 -m unittest -v test_example" } };
+
+  it("runner bookkeeping never grows past the event buffer (no extra per-call Map)", () => {
+    const sets = vi.spyOn(Map.prototype, "set");
+    try {
+      const s = createAdvisorySessions();
+      s.turnOn("a", null);
+      sets.mockClear();
+      for (let i = 0; i < ADVISORY_BUFFER_CAP + 300; i += 1) {
+        s.observe(hook("a", `c${i}`, testCmd), "BEFORE");
+      }
+      expect(sets.mock.calls.length).toBeLessThanOrEqual(ADVISORY_BUFFER_CAP);
+      expect(s.snapshot("a")?.events.length).toBe(ADVISORY_BUFFER_CAP);
+      expect(s.snapshot("a")?.truncated).toBe(true);
+    } finally {
+      sets.mockRestore();
+    }
+  });
+
+  it("a call dropped by the buffer limit is never revived by its AFTER", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`, testCmd), "BEFORE");
+    s.observe(hook("a", "dropped", testCmd), "BEFORE");
+    s.observe(
+      {
+        tool: "shell",
+        sessionID: "a",
+        messageID: "m1",
+        id: "dropped",
+        status: "completed",
+        result: { output: { exitCode: 0, output: "Ran 1 test in 0.1s\n\nOK\n" }, metadata: { exit: 0 } },
+      },
+      "AFTER",
+    );
+    expect(s.snapshot("a")?.events.some((e) => e.callId === "dropped")).toBe(false);
+    expect(s.snapshot("a")?.events.length).toBe(ADVISORY_BUFFER_CAP);
+  });
+
+  it("exactly 512 calls are all kept; a stored call still resolves normally", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`, testCmd), "BEFORE");
+    expect(s.snapshot("a")?.truncated).toBe(false);
+    s.observe(
+      hook("a", "c7", {
+        ...testCmd,
+        status: "completed",
+        result: {
+          output: { exitCode: 0, output: "Ran 2 tests in 0.1s\n\nOK\n" },
+          metadata: { exit: 0 },
+        },
+      }),
+      "AFTER",
+    );
+    expect(s.snapshot("a")?.events[7]?.outcome).toBe("GREEN");
+  });
+
+  it("OFF/ON releases and reinitializes per-call state", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", testCmd), "BEFORE");
+    s.turnOff("a");
+    s.turnOn("a", null);
+    s.observe(
+      hook("a", "t1", {
+        ...testCmd,
+        status: "completed",
+        result: { output: { exitCode: 0, output: "Ran 1 test in 0.1s\n\nOK\n" }, metadata: { exit: 0 } },
+      }),
+      "AFTER",
+    );
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
+  it("plan observation is complete by default and stays complete for duplicate reads", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+    for (const id of ["r1", "r2"]) {
+      s.observe(readCall(id, PLAN, "BEFORE"), "BEFORE");
+      s.observe(readCall(id, PLAN, "AFTER"), "AFTER");
+    }
+    expect(s.snapshot("a")?.planReads).toEqual([PLAN]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("exactly 8 distinct plan reads are complete; the 9th marks the observation incomplete", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < 8; i += 1) {
+      const p = `docs/superpowers/plans/p${i}.md`;
+      s.observe(readCall(`r${i}`, p, "BEFORE"), "BEFORE");
+      s.observe(readCall(`r${i}`, p, "AFTER"), "AFTER");
+    }
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+    s.observe(readCall("r9", "docs/superpowers/plans/p9.md", "BEFORE"), "BEFORE");
+    s.observe(readCall("r9", "docs/superpowers/plans/p9.md", "AFTER"), "AFTER");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+    expect(s.snapshot("a")?.planReads.length).toBe(8);
+  });
+
+  it("a plan read that cannot be recorded because the event buffer is full marks it incomplete", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(readCall("rx", "src/a.ts", "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+    s.observe(readCall("rp", PLAN, "BEFORE"), "BEFORE");
+    s.observe(readCall("rp", PLAN, "AFTER"), "AFTER");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+  });
+
+  it("incompleteness is per epoch and per session", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.turnOn("b", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(readCall("rp", PLAN, "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+    expect(s.snapshot("b")?.planObservationIncomplete).toBe(false);
+    s.turnOn("a", null);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+});
+
+describe("review follow-ups: relative plan reads and output completeness", () => {
+  const readCall = (id: string, path: string, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const record = (s: ReturnType<typeof createAdvisorySessions>, id: string, path: string): void => {
+    s.observe(readCall(id, path, "BEFORE"), "BEFORE");
+    s.observe(readCall(id, path, "AFTER"), "AFTER");
+  };
+  const cmd = "python3 -m unittest -v test_example";
+  const after = (text: string, metadata: Record<string, unknown> = {}) => ({
+    input: { command: cmd },
+    status: "completed",
+    result: {
+      output: { exitCode: 0, output: text },
+      metadata: { status: "completed", truncated: false, exit: 0, ...metadata },
+    },
+  });
+  const run = (text: string, metadata: Record<string, unknown> = {}) => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.observe(hook("a", "t1", after(text, metadata)), "AFTER");
+    return s.snapshot("a")?.events[0];
+  };
+  const OK = "Ran 2 tests in 0.001s\n\nOK\n";
+
+  it("resolves a Location-relative plan read before filtering (plans/b.md under docs/superpowers)", () => {
+    const s = createAdvisorySessions({ directory: "/repo/docs/superpowers" });
+    s.turnOn("a", null);
+    record(s, "r1", "plans/b.md");
+    record(s, "r2", "../superpowers/plans/b.md");
+    record(s, "r3", "/repo/docs/superpowers/plans/b.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/b.md"]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("without a directory, only already plan-shaped paths are recorded (previous behavior)", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    record(s, "r1", "plans/b.md");
+    record(s, "r2", "docs/superpowers/plans/b.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["docs/superpowers/plans/b.md"]);
+  });
+
+  it("non-plan relative reads stay unrecorded and do not mark incomplete", () => {
+    const s = createAdvisorySessions({ directory: "/repo" });
+    s.turnOn("a", null);
+    record(s, "r1", "src/a.md");
+    record(s, "r2", "../outside/notes.md");
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("a relative plan read that cannot be recorded (buffer full) marks incomplete", () => {
+    const s = createAdvisorySessions({ directory: "/repo/docs/superpowers" });
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(readCall("rp", "plans/b.md", "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+
+  it("a large output with one genuine summary is still classified", () => {
+    expect(run(`${"x".repeat(200_000)}\n${OK}`)?.outcome).toBe("GREEN");
+  });
+
+  it("an earlier summary-like line outside the old 16 KB window is still detected", () => {
+    const spoof = "Ran 1 test in 0.001s\n\nFAILED (failures=1)\n";
+    const e = run(`${spoof}${"x".repeat(200_000)}\n${OK}`);
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_RESULT_UNRECOGNIZED");
+  });
+
+  it("Host-truncated output is never trusted", () => {
+    const e = run(OK, { truncated: true });
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_RESULT_UNRECOGNIZED");
+  });
+
+  it("output beyond the scan limit is UNKNOWN", () => {
+    expect(run(`${"x".repeat(1_100_000)}\n${OK}`)?.outcome).toBe("UNKNOWN");
+  });
+});
+
+describe("overlong plan read paths are never silently dropped", () => {
+  const DIR = "/repo/docs/superpowers";
+  const call = (id: string, path: string, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const read = (s: ReturnType<typeof createAdvisorySessions>, id: string, path: string): void => {
+    s.observe(call(id, path, "BEFORE"), "BEFORE");
+    s.observe(call(id, path, "AFTER"), "AFTER");
+  };
+  const make = () => {
+    const s = createAdvisorySessions({ directory: DIR });
+    s.turnOn("a", null);
+    return s;
+  };
+
+  it("a 530-char relative path that resolves to a plan is recorded as that plan", () => {
+    const s = make();
+    read(s, "r1", `${"./".repeat(260)}plans/b.md`);
+    expect(s.snapshot("a")?.planReads).toEqual([`${DIR}/plans/b.md`]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("a plan path that stays over the stored-path limit after resolution marks incomplete", () => {
+    const s = make();
+    read(s, "r1", `plans/${"d".repeat(600)}.md`);
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+
+  it("an absurdly long .md read path marks incomplete without being resolved", () => {
+    const s = make();
+    read(s, "r1", `${"x/".repeat(40_000)}plans/b.md`);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+
+  it("long non-plan reads, non-md reads, and failed long reads do not mark incomplete", () => {
+    const s = make();
+    read(s, "r1", `${"./".repeat(260)}src/a.md`);
+    read(s, "r2", `${"x/".repeat(40_000)}notes.txt`);
+    s.observe(call("r3", `plans/${"d".repeat(600)}.md`, "BEFORE"), "BEFORE");
+    s.observe({ ...call("r3", `plans/${"d".repeat(600)}.md`, "AFTER"), status: "error" }, "AFTER");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("a long plan read lost to the full event buffer marks incomplete", () => {
+    const s = make();
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(call("rl", `plans/${"d".repeat(600)}.md`, "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+});
+
+describe("absolute plan read paths are normalized like relative ones", () => {
+  const call = (id: string, path: string, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const make = (directory?: string) => {
+    const s = createAdvisorySessions(directory === undefined ? {} : { directory });
+    s.turnOn("a", null);
+    return s;
+  };
+  const read = (s: ReturnType<typeof createAdvisorySessions>, id: string, path: string): void => {
+    s.observe(call(id, path, "BEFORE"), "BEFORE");
+    s.observe(call(id, path, "AFTER"), "AFTER");
+  };
+
+  it("an absolute path that leaves docs/superpowers/plans via .. is not a plan read", () => {
+    const s = make("/repo");
+    read(s, "r1", "/repo/docs/superpowers/plans/../specs/design.md");
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("an absolute path that re-enters plans via .. is recorded as that plan", () => {
+    const s = make("/repo");
+    read(s, "r1", "/repo/docs/superpowers/specs/../plans/plan.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
+  });
+
+  it("equivalent absolute and relative spellings deduplicate to one entry", () => {
+    const s = make("/repo");
+    read(s, "r1", "/repo/docs/superpowers/plans/./plan.md");
+    read(s, "r2", "docs/superpowers/plans/plan.md");
+    read(s, "r3", "/repo/docs/superpowers/plans/plan.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("absolute paths are normalized even when no directory is configured", () => {
+    const s = make();
+    read(s, "r1", "/repo/docs/superpowers/specs/../plans/plan.md");
+    read(s, "r2", "/repo/docs/superpowers/plans/../specs/design.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
   });
 });

@@ -1,33 +1,46 @@
 import { normalizeSafeRelativePath } from "../trigger-detector";
 
-export type TestOutcome = "RED" | "GREEN" | "UNKNOWN";
+export type TestOutcome = "RED" | "GREEN" | "EXECUTION_ERROR" | "UNKNOWN";
+
+export type TestRunner = "UNITTEST" | "PYTEST" | "BUN" | "VITEST" | "CARGO" | "GO";
 
 /**
  * Conservative allowlist: the command must START with a known test runner and
  * contain only plain argument characters (no shell chaining, piping,
- * substitution, redirection, or quoting).
+ * substitution, redirection, or quoting). Package scripts (`npm test`,
+ * `bun run test`, ...) are intentionally not recognized: the script name does not
+ * guarantee that a test runner is executed.
  */
-const TEST_COMMAND_PREFIXES: ReadonlyArray<string> = [
-  "bun test",
-  "vitest",
-  "pytest",
-  "cargo test",
-  "go test",
+const TEST_COMMAND_PREFIXES: ReadonlyArray<readonly [string, TestRunner]> = [
+  ["python -m unittest", "UNITTEST"],
+  ["python3 -m unittest", "UNITTEST"],
+  ["python -m pytest", "PYTEST"],
+  ["python3 -m pytest", "PYTEST"],
+  ["bun test", "BUN"],
+  ["vitest", "VITEST"],
+  ["pytest", "PYTEST"],
+  ["cargo test", "CARGO"],
+  ["go test", "GO"],
 ];
 const SAFE_ARGS_REGEX = /^[\w./:@=, -]*$/u;
 const NON_EXECUTING_TEST_ARGS =
-  /(?:^|\s)(?:--help|-h|--version|-V|--list|--list-tests|-list(?:=[^\s]*)?|list|--collect-only|--dry-run)(?:\s|$)/iu;
+  /(?:^|\s)(?:--help|-h|--version|-V|--list|--list-tests|-list(?:=[^\s]*)?|list|--collect-only|--co|--fixtures|--markers|--setup-plan|--dry-run)(?:\s|$)/u;
 
 // Note: runner flags/arguments are not vetted beyond a safe character set.
-export function classifyTestCommand(commandText: unknown): boolean {
-  if (typeof commandText !== "string") return false;
+export function identifyTestRunner(commandText: unknown): TestRunner | null {
+  if (typeof commandText !== "string") return null;
   const text = commandText.trim();
-  if (NON_EXECUTING_TEST_ARGS.test(text)) return false;
-  return TEST_COMMAND_PREFIXES.some((prefix) => {
-    if (!text.startsWith(prefix)) return false;
+  if (NON_EXECUTING_TEST_ARGS.test(text)) return null;
+  for (const [prefix, runner] of TEST_COMMAND_PREFIXES) {
+    if (!text.startsWith(prefix)) continue;
     const rest = text.slice(prefix.length);
-    return rest === "" || (/^\s/u.test(rest) && SAFE_ARGS_REGEX.test(rest));
-  });
+    if (rest === "" || (/^\s/u.test(rest) && SAFE_ARGS_REGEX.test(rest))) return runner;
+  }
+  return null;
+}
+
+export function classifyTestCommand(commandText: unknown): boolean {
+  return identifyTestRunner(commandText) !== null;
 }
 
 export function deriveOutcome(
@@ -46,6 +59,169 @@ export function deriveOutcome(
     return "UNKNOWN";
   }
   return exitCode === 0 ? "GREEN" : "RED";
+}
+
+/** What the runner's own final summary says (derived in memory; the text is never retained). */
+export type RunnerSummary =
+  | "PASSED"
+  | "FAILED"
+  | "COLLECTION_ERROR"
+  | "NO_TESTS"
+  | "RUNNER_MISSING"
+  | "UNRECOGNIZED";
+
+const NO_MODULE_REGEX = /^.*: No module named '?(?:unittest|pytest)'?\s*$/mu;
+
+const UNITTEST_RAN_REGEX = /^Ran (\d+) tests? in [\d.]+s$/u;
+const UNITTEST_RESULT_REGEX = /^(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$/u;
+const UNITTEST_ATTRIBUTE_REGEX =
+  /^(failures|errors|skipped|expected failures|unexpected successes)=(\d+)$/u;
+
+/** Parses `(failures=1, skipped=2)`; duplicates, unknown or malformed attributes are rejected. */
+function parseUnittestAttributes(raw: string | undefined): ReadonlyMap<string, number> | null {
+  const attrs = new Map<string, number>();
+  if (raw === undefined) return attrs;
+  for (const part of raw.split(", ")) {
+    const m = UNITTEST_ATTRIBUTE_REGEX.exec(part);
+    if (m === null || attrs.has(m[1] as string)) return null;
+    attrs.set(m[1] as string, Number(m[2]));
+  }
+  return attrs;
+}
+
+/**
+ * GREEN is only reachable when the single result line proves at least one test actually passed:
+ * `Ran N` minus skipped and expected failures must be >= 1. Several Ran/result lines, unknown or
+ * duplicated attributes, or inconsistent counts are UNRECOGNIZED (never a convenient pick).
+ */
+function summarizeUnittest(text: string): RunnerSummary {
+  if (NO_MODULE_REGEX.test(text)) return "RUNNER_MISSING";
+  const lines = text.split(/\r?\n/u);
+  const ran = lines.flatMap((line) => {
+    const m = UNITTEST_RAN_REGEX.exec(line);
+    return m === null ? [] : [Number(m[1])];
+  });
+  if (ran.length !== 1) return "UNRECOGNIZED";
+  const total = ran[0] as number;
+  if (text.includes("unittest.loader._FailedTest")) return "COLLECTION_ERROR";
+  const results = lines.filter((line) => /^(?:OK|FAILED|NO TESTS RAN)\b/u.test(line));
+  if (results.length !== 1) return "UNRECOGNIZED";
+  const result = UNITTEST_RESULT_REGEX.exec(results[0] as string);
+  if (result === null) return "UNRECOGNIZED";
+  const attrs = parseUnittestAttributes(result[2]);
+  if (attrs === null || (result[2] !== undefined && attrs.size === 0)) return "UNRECOGNIZED";
+  const count = (key: string): number => attrs.get(key) ?? 0;
+  const verdict = result[1];
+  if (verdict === "FAILED") {
+    if (count("failures") + count("errors") === 0) return "UNRECOGNIZED";
+    // No executed test (e.g. a setUpClass error): a failure line alone is not a test failure.
+    return total === 0 ? "NO_TESTS" : "FAILED";
+  }
+  if (attrs.has("failures") || attrs.has("errors") || attrs.has("unexpected successes")) {
+    return "UNRECOGNIZED";
+  }
+  if (verdict === "NO TESTS RAN") return total === 0 && attrs.size === 0 ? "NO_TESTS" : "UNRECOGNIZED";
+  const notPassed = count("skipped") + count("expected failures");
+  if (notPassed > total) return "UNRECOGNIZED";
+  return total - notPassed >= 1 ? "PASSED" : "NO_TESTS";
+}
+
+const PYTEST_COUNT_WORDS = /^(\d+) (passed|failed|error|errors|skipped|warnings?|deselected|xfailed|xpassed)$/u;
+/** A pytest result line, decorated (`=== ... ===`) or quiet (`-q`); the body must be count parts. */
+const PYTEST_RESULT_LINE =
+  /^(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*|no tests ran) in [\d.]+s(?: \([^)]*\))?(?: =+)?\s*$/u;
+
+/**
+ * Exactly one result line must exist in the whole output (any form); several lines, whatever they
+ * say, are UNRECOGNIZED so a line printed by a test can never be preferred over the real one.
+ */
+function summarizePytest(text: string): RunnerSummary {
+  if (NO_MODULE_REGEX.test(text)) return "RUNNER_MISSING";
+  const bodies = text.split(/\r?\n/u).flatMap((line) => {
+    const m = PYTEST_RESULT_LINE.exec(line);
+    return m === null ? [] : [m[1] as string];
+  });
+  if (bodies.length !== 1) return "UNRECOGNIZED";
+  const body = bodies[0] as string;
+  if (body === "no tests ran") return "NO_TESTS";
+  const counts = new Map<string, number>();
+  for (const part of body.split(", ")) {
+    const m = PYTEST_COUNT_WORDS.exec(part);
+    if (m === null) return "UNRECOGNIZED";
+    counts.set(m[2] === "errors" ? "error" : (m[2] as string), Number(m[1]));
+  }
+  const failed = counts.get("failed") ?? 0;
+  const errored = counts.get("error") ?? 0;
+  const passed = counts.get("passed") ?? 0;
+  if (failed > 0 && errored === 0) return "FAILED";
+  if (errored > 0 && failed === 0 && passed === 0) return "COLLECTION_ERROR";
+  if (failed === 0 && errored === 0 && passed > 0) return "PASSED";
+  return "UNRECOGNIZED";
+}
+
+export function summarizeRunnerOutput(runner: TestRunner, outputText: unknown): RunnerSummary {
+  if (typeof outputText !== "string") return "UNRECOGNIZED";
+  if (runner === "UNITTEST") return summarizeUnittest(outputText);
+  if (runner === "PYTEST") return summarizePytest(outputText);
+  return "UNRECOGNIZED";
+}
+
+export type OutcomeReason =
+  | "TEST_EXECUTION_ERROR"
+  | "TEST_COLLECTION_ERROR"
+  | "TEST_NO_TESTS_RAN"
+  | "TEST_RESULT_UNRECOGNIZED"
+  | "TEST_NOT_FINISHED"
+  | "TEST_CANCELLED";
+
+export type ShellEvidence = Readonly<{
+  status: "completed" | "error";
+  exitCode: number | null;
+  /** The call was interrupted by the user (Host `metadata.interrupted`). */
+  interrupted?: boolean;
+  /** The command is still running / moved to the background (no final result). */
+  running?: boolean;
+  timedOut?: boolean;
+  /** A signal ended the process. */
+  signal?: boolean;
+}>;
+
+export type ExecutionOutcome = Readonly<{ outcome: TestOutcome; reason?: OutcomeReason }>;
+
+const SHELL_EXEC_FAILURE_EXITS: ReadonlySet<number> = new Set([126, 127]);
+
+const unknown = (reason: OutcomeReason): ExecutionOutcome => ({ outcome: "UNKNOWN", reason });
+
+/**
+ * Pure outcome derivation from structured Native shell evidence plus the runner's own summary.
+ * RED/GREEN require BOTH an exit code and a matching runner summary; anything else stays
+ * UNKNOWN (or EXECUTION_ERROR when the command could not be executed). `completed` alone and
+ * a non-zero exit alone never decide the outcome.
+ */
+export function deriveExecutionOutcome(
+  _runner: TestRunner,
+  evidence: ShellEvidence,
+  summary: RunnerSummary,
+): ExecutionOutcome {
+  if (evidence.status === "error") {
+    return evidence.interrupted === true
+      ? unknown("TEST_CANCELLED")
+      : { outcome: "EXECUTION_ERROR", reason: "TEST_EXECUTION_ERROR" };
+  }
+  if (evidence.running === true || evidence.timedOut === true) return unknown("TEST_NOT_FINISHED");
+  const exit = evidence.exitCode;
+  if (exit === null || !Number.isInteger(exit)) {
+    return unknown(evidence.signal === true ? "TEST_NOT_FINISHED" : "TEST_RESULT_UNRECOGNIZED");
+  }
+  if (evidence.signal === true) return unknown("TEST_NOT_FINISHED");
+  if (SHELL_EXEC_FAILURE_EXITS.has(exit) || summary === "RUNNER_MISSING") {
+    return { outcome: "EXECUTION_ERROR", reason: "TEST_EXECUTION_ERROR" };
+  }
+  if (summary === "COLLECTION_ERROR") return unknown("TEST_COLLECTION_ERROR");
+  if (summary === "NO_TESTS") return unknown("TEST_NO_TESTS_RAN");
+  if (exit === 0 && summary === "PASSED") return { outcome: "GREEN" };
+  if (exit !== 0 && summary === "FAILED") return { outcome: "RED" };
+  return unknown("TEST_RESULT_UNRECOGNIZED");
 }
 
 const SCOPE_LINE_PREFIXES = ["Create:", "Modify:", "Test:"] as const;

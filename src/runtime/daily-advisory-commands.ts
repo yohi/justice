@@ -7,7 +7,9 @@
 // returned to the caller as display text: nothing is written to the session (no prompt, no
 // synthetic message, no inbox). Every handler is fail-open: any error becomes a fixed UNAVAILABLE
 // text and nothing is thrown to the Host.
+import { isAbsolute, relative, resolve } from "node:path";
 import { extractPlanScope } from "../core/daily-advisory/classify";
+import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import {
   buildAdvisoryReport,
   computeTouchedPaths,
@@ -17,7 +19,7 @@ import {
   type AdvisoryGitPort,
   type GitSnapshot,
 } from "./daily-advisory-report";
-import type { AdvisorySessions } from "./daily-advisory-session";
+import type { AdvisorySessions, EpochSnapshot } from "./daily-advisory-session";
 import {
   ADVISORY_REJECTED_TEXT,
   ADVISORY_RPC_DEFINITION,
@@ -110,23 +112,102 @@ function sameGitSnapshot(left: GitSnapshot, right: GitSnapshot): boolean {
   return true;
 }
 
-async function computePlanScope(
-  deps: AdvisoryCommandDeps,
-  baseline: unknown,
+type PlanCandidates =
+  | Readonly<{ state: "NONE" | "AMBIGUOUS" | "INCOMPLETE" | "UNRESOLVED" }>
+  | Readonly<{ state: "SINGLE"; path: string }>;
+
+type PlanSelection =
+  | Readonly<{ state: "NONE" | "AMBIGUOUS" | "INCOMPLETE" | "UNRESOLVED" }>
+  | Readonly<{ state: "SELECTED"; path: string; scope: ReadonlyArray<string> | null }>;
+
+/**
+ * Maps a path given to the Native `read` tool to the plan path relative to the Git worktree root
+ * (the base `readPlanFile` uses). A relative read path is relative to the Location directory. The
+ * mapping is lexical; anything outside the root or not exactly `docs/superpowers/plans/<file>.md`
+ * is unresolvable, so a same-named plan elsewhere is never substituted.
+ */
+function readPathToPlan(raw: string, directory: string, root: string): string | null {
+  const absolute = isAbsolute(raw) ? resolve(raw) : resolve(directory, raw);
+  const relativePath = relative(root, absolute);
+  if (relativePath === "" || relativePath.startsWith("..") || isAbsolute(relativePath)) return null;
+  const safe = normalizeSafeRelativePath(relativePath);
+  return safe !== null && PLAN_PATH_REGEX.test(safe) ? safe : null;
+}
+
+/**
+ * Pure candidate evaluation. A plan is a candidate only with observed evidence: changed in this
+ * epoch, or a completed Native `read` in this epoch. Uniqueness must be provable: a possibly lost
+ * observation (INCOMPLETE), an unmappable read (UNRESOLVED) or two or more distinct candidates
+ * (AMBIGUOUS) all refuse to pick one.
+ */
+function evaluateCandidates(
+  directory: string,
+  snapshot: EpochSnapshot,
   now: GitSnapshot,
+  root: string | null,
+): PlanCandidates {
+  if (snapshot.planObservationIncomplete) return { state: "INCOMPLETE" };
+  const candidates = new Set<string>();
+  if (isGitSnapshot(snapshot.baseline)) {
+    const touched = computeTouchedPaths(snapshot.baseline, now);
+    if (touched !== null) for (const p of touched) if (PLAN_PATH_REGEX.test(p)) candidates.add(p);
+  }
+  for (const raw of snapshot.planReads) {
+    const plan = root === null ? null : readPathToPlan(raw, directory, root);
+    if (plan === null) return { state: "UNRESOLVED" };
+    candidates.add(plan);
+  }
+  if (candidates.size === 0) return { state: "NONE" };
+  if (candidates.size > 1) return { state: "AMBIGUOUS" };
+  return { state: "SINGLE", path: [...candidates][0] as string };
+}
+
+async function readScope(
+  deps: AdvisoryCommandDeps,
+  path: string,
   signal: AbortSignal,
 ): Promise<ReadonlyArray<string> | null> {
-  if (!isGitSnapshot(baseline)) return null;
-  const touched = computeTouchedPaths(baseline, now);
-  if (touched === null) return null;
-  const plans = touched.filter((p) => PLAN_PATH_REGEX.test(p));
-  if (plans.length !== 1) return null;
   try {
-    const text = await deps.git.readPlanFile(plans[0] as string, signal);
+    const text = await deps.git.readPlanFile(path, signal);
     return text === null ? null : extractPlanScope(text);
   } catch {
     return null;
   }
+}
+
+async function selectPlan(
+  deps: AdvisoryCommandDeps,
+  initial: EpochSnapshot,
+  now: GitSnapshot,
+  signal: AbortSignal,
+): Promise<PlanSelection> {
+  let root: string | null = null;
+  let rootResolved = false;
+  const resolveRoot = async (): Promise<void> => {
+    if (rootResolved) return;
+    rootResolved = true;
+    try {
+      root = (await deps.git.worktreeRoot?.(signal)) ?? null;
+    } catch {
+      root = null;
+    }
+  };
+  if (initial.planReads.length > 0) await resolveRoot();
+  const first = evaluateCandidates(deps.directory, initial, now, root);
+  if (first.state !== "SINGLE") return { state: first.state };
+  const scope = await readScope(deps, first.path, signal);
+  // Plan observations may have changed while the plan was being read: re-prove uniqueness.
+  const latest = deps.sessions.snapshot(initial.sessionId);
+  if (latest === null || latest.epoch !== initial.epoch) return { state: "INCOMPLETE" };
+  // A plan read may have completed meanwhile: map it with the (bounded, single) root lookup.
+  if (latest.planReads.length > 0) await resolveRoot();
+  const second = evaluateCandidates(deps.directory, latest, now, root);
+  if (second.state === "SINGLE") {
+    return second.path === first.path
+      ? { state: "SELECTED", path: first.path, scope }
+      : { state: "AMBIGUOUS" };
+  }
+  return { state: second.state === "NONE" ? "INCOMPLETE" : second.state };
 }
 
 /** Fixed reason code for an unconfirmed baseline; unclassifiable causes stay GIT_UNAVAILABLE. */
@@ -240,14 +321,26 @@ export async function registerAdvisoryService(
       const now = await git.snapshot(signal);
       let currentSnapshot = sessions.snapshot(sessionId);
       if (currentSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
-      const planScope =
+      const plan: PlanSelection =
         currentSnapshot === null
-          ? null
-          : await computePlanScope(deps, currentSnapshot.baseline, now, signal);
+          ? { state: "NONE" }
+          : await selectPlan(deps, currentSnapshot, now, signal);
       const latestSnapshot = sessions.snapshot(sessionId);
       if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
       currentSnapshot = latestSnapshot;
-      return formatAdvisoryReport(buildAdvisoryReport(currentSnapshot, now, planScope));
+      return formatAdvisoryReport(
+        buildAdvisoryReport(
+          currentSnapshot,
+          now,
+          plan.state === "SELECTED" ? plan.scope : null,
+          {
+            ...(plan.state === "SELECTED" ? { planPath: plan.path } : {}),
+            ...(plan.state === "AMBIGUOUS" ? { planAmbiguous: true } : {}),
+            ...(plan.state === "INCOMPLETE" ? { planIncomplete: true } : {}),
+            ...(plan.state === "UNRESOLVED" ? { planUnresolved: true } : {}),
+          },
+        ),
+      );
     },
     "justice-review": async (sessionId) => deps.reviewSummary(sessionId),
   };
