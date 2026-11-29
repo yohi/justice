@@ -1,28 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ADVISORY_COMMAND_NAMES,
+  ADVISORY_SUPERSEDED_TEXT,
   ADVISORY_UNAVAILABLE_TEXT,
-  registerAdvisoryCommands,
+  registerAdvisoryService,
   type AdvisoryCommandDeps,
-  type AdvisoryPluginContext,
+  type AdvisoryServiceContext,
 } from "../../src/runtime/daily-advisory-commands";
 import type { AdvisoryGitPort, GitSnapshot } from "../../src/runtime/daily-advisory-report";
 import { createAdvisorySessions } from "../../src/runtime/daily-advisory-session";
 
-type Cmd = Readonly<{
-  name: string;
-  description?: string;
-  execute: (i: { sessionID: string; prompt: unknown; delivery: unknown }) => Promise<void>;
-}>;
+type RpcExecute = (input: unknown) => Promise<{ outcome: string; text: string }>;
+const DIR = "/repo";
 
 function okGit(files: Record<string, string> = {}): GitSnapshot {
   return { state: "OK", head: "h1", files: new Map(Object.entries(files)), unsafeDropped: 0 };
 }
 
 type Harness = {
-  context: AdvisoryPluginContext;
+  context: AdvisoryServiceContext;
   deps: AdvisoryCommandDeps;
-  commands: Map<string, Cmd>;
+  rpc: { execute?: RpcExecute };
+  outcomes: string[];
   hooks: Map<string, (i: unknown) => void | Promise<void>>;
   shown: Array<{ sessionId: string; text: string }>;
   sessions: ReturnType<typeof createAdvisorySessions>;
@@ -40,19 +39,17 @@ type Harness = {
 
 function setup(
   opts: {
-    existing?: string[];
-    listThrows?: boolean;
-    listValue?: unknown;
-    transformThrows?: boolean;
+    registerThrows?: boolean;
+    sessionExists?: (id: string) => Promise<boolean>;
     hookThrows?: string;
     disposeThrows?: boolean;
     git?: () => Promise<GitSnapshot>;
-    show?: (s: string, t: string) => Promise<void>;
     readPlan?: (p: string, s: AbortSignal) => Promise<string | null>;
     strictState?: "OFF" | "READY" | "UNAVAILABLE";
   } = {},
 ): Harness {
-  const commands = new Map<string, Cmd>();
+  const rpc: { execute?: RpcExecute } = {};
+  const outcomes: string[] = [];
   const hooks = new Map<string, (i: unknown) => void | Promise<void>>();
   const shown: Array<{ sessionId: string; text: string }> = [];
   const disposals: string[] = [];
@@ -69,18 +66,14 @@ function setup(
     opts.readPlan ?? (async (): Promise<string | null> => null),
   );
   const git: AdvisoryGitPort = { snapshot: gitSnapshot, readPlanFile: readPlan };
-  const context: AdvisoryPluginContext = {
-    command: {
-      list: async () => {
-        if (opts.listThrows) throw new Error("boom");
-        return opts.listValue ?? { data: (opts.existing ?? []).map((name) => ({ name })) };
-      },
-      transform: async (cb) => {
-        if (opts.transformThrows) throw new Error("transform failed");
-        cb({ add: (d) => void commands.set(d.name, d as Cmd) });
+  const context: AdvisoryServiceContext = {
+    rpc: {
+      register: async (_definition, handlers) => {
+        if (opts.registerThrows) throw new Error("register failed");
+        rpc.execute = handlers.execute;
         return {
           dispose: vi.fn(() => {
-            disposals.push("commands");
+            disposals.push("rpc");
             if (opts.disposeThrows) throw new Error("dispose failed");
           }),
         };
@@ -98,28 +91,28 @@ function setup(
         };
       },
     },
-    session: { synthetic: async () => undefined },
   };
   const deps: AdvisoryCommandDeps = {
     sessions,
     git,
-    show:
-      opts.show ??
-      (async (sessionId, text): Promise<void> => {
-        shown.push({ sessionId, text });
-      }),
+    directory: DIR,
+    sessionExists: opts.sessionExists ?? (async (): Promise<boolean> => true),
     version: "9.9.9",
     reviewSummary: async () => "REVIEW SUMMARY",
     strictState: opts.strictState ?? "OFF",
   };
-  const run = async (name: string, sessionID: string, prompt: unknown = ""): Promise<void> => {
-    await commands.get(name)?.execute({ sessionID, prompt, delivery: "queue" });
+  const run = async (name: string, sessionID: string, _prompt: unknown = ""): Promise<void> => {
+    const response = await rpc.execute?.({ command: name, sessionID, directory: DIR });
+    if (response === undefined) return;
+    outcomes.push(response.outcome);
+    shown.push({ sessionId: sessionID, text: response.text });
   };
   const last = (): string => shown[shown.length - 1]?.text ?? "";
   return {
     context,
     deps,
-    commands,
+    rpc,
+    outcomes,
     hooks,
     shown,
     sessions,
@@ -151,82 +144,79 @@ const toolEvent = (
   input: { command, workdir: "w", timeout: 1, background: false },
 });
 
-describe("registerAdvisoryCommands", () => {
-  it("registers the five commands with descriptions", async () => {
+describe("registerAdvisoryService", () => {
+  it("registers one RPC service and the two observation hooks, and no command or synthetic output", async () => {
     const t = setup();
-    const reg = await registerAdvisoryCommands(t.context, t.deps);
-    expect([...t.commands.keys()].sort()).toEqual([...ADVISORY_COMMAND_NAMES].sort());
-    for (const c of t.commands.values()) expect(c.description).toBeTruthy();
-    expect(reg.skipped).toEqual([]);
+    await registerAdvisoryService(t.context, t.deps);
+    expect(typeof t.rpc.execute).toBe("function");
     expect([...t.hooks.keys()].sort()).toEqual(["execute.after", "execute.before"]);
+    expect((t.context as unknown as Record<string, unknown>)["command"]).toBeUndefined();
+    expect((t.context as unknown as Record<string, unknown>)["session"]).toBeUndefined();
   });
 
-  it("does not overwrite a pre-existing command (with or without slash) and still registers the rest", async () => {
-    const t = setup({ existing: ["justice-on", "/justice-off"] });
-    const reg = await registerAdvisoryCommands(t.context, t.deps);
-    expect(t.commands.has("justice-on")).toBe(false);
-    expect(t.commands.has("justice-off")).toBe(false);
-    expect(t.commands.has("justice-report")).toBe(true);
-    expect(reg.skipped).toEqual(["justice-on", "justice-off"]);
-  });
-
-  it("registers nothing when list() throws and reports all skipped", async () => {
-    const t = setup({ listThrows: true });
-    const reg = await registerAdvisoryCommands(t.context, t.deps);
-    expect(t.commands.size).toBe(0);
+  it("fails open when RPC registration rejects", async () => {
+    const t = setup({ registerThrows: true });
+    const reg = await registerAdvisoryService(t.context, t.deps);
+    expect(t.rpc.execute).toBeUndefined();
     expect(t.hooks.size).toBe(0);
-    expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
     await expect(reg.dispose()).resolves.toBeUndefined();
-  });
-
-  it.each([
-    ["unexpected list shape", { data: "not-an-array" }],
-    ["entry without a string name", { data: [{ name: 42 }] }],
-  ])("fails open when the command list has %s", async (_name, listValue) => {
-    const t = setup({ listValue });
-
-    const reg = await registerAdvisoryCommands(t.context, t.deps);
-
-    expect(t.commands.size).toBe(0);
-    expect(t.hooks.size).toBe(0);
-    expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
-  });
-
-  it("fails open when command transformation rejects", async () => {
-    const t = setup({ transformThrows: true });
-
-    const reg = await registerAdvisoryCommands(t.context, t.deps);
-
-    expect(t.commands.size).toBe(0);
-    expect(t.hooks.size).toBe(0);
-    expect(reg.skipped).toEqual([...ADVISORY_COMMAND_NAMES]);
   });
 
   it("keeps commands available when one observation hook cannot be registered", async () => {
     const t = setup({ hookThrows: "execute.before" });
 
-    const reg = await registerAdvisoryCommands(t.context, t.deps);
+    const reg = await registerAdvisoryService(t.context, t.deps);
 
-    expect(t.commands.size).toBe(ADVISORY_COMMAND_NAMES.length);
+    expect(typeof t.rpc.execute).toBe("function");
     expect(t.hooks.has("execute.before")).toBe(false);
     expect(t.hooks.has("execute.after")).toBe(true);
     await expect(reg.dispose()).resolves.toBeUndefined();
   });
 
-  it("ignores command executions without a non-empty session ID", async () => {
+  it.each([
+    ["missing sessionID", { command: "justice-status", directory: DIR }],
+    ["empty sessionID", { command: "justice-status", sessionID: "", directory: DIR }],
+    ["unknown command", { command: "justice-evil", sessionID: "A", directory: DIR }],
+    ["extra property", { command: "justice-status", sessionID: "A", directory: DIR, prompt: "x" }],
+    ["non-object", "justice-status"],
+    ["path-like sessionID", { command: "justice-status", sessionID: "../A", directory: DIR }],
+  ])("rejects an invalid RPC request (%s) without any state change", async (_name, input) => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
-    const execute = t.commands.get("justice-status")?.execute;
+    await registerAdvisoryService(t.context, t.deps);
+    const r = await t.rpc.execute?.(input);
+    expect(r?.outcome).toBe("REJECTED");
+    expect(t.spies.turnOn).not.toHaveBeenCalled();
+    expect(t.gitSnapshot).not.toHaveBeenCalled();
+  });
 
-    await execute?.({} as Parameters<Cmd["execute"]>[0]);
-    await execute?.({ sessionID: "" } as Parameters<Cmd["execute"]>[0]);
+  it("rejects a request for another location and for a session the Host does not know", async () => {
+    const t = setup({ sessionExists: async (id) => id === "known" });
+    await registerAdvisoryService(t.context, t.deps);
+    const otherDir = await t.rpc.execute?.({ command: "justice-on", sessionID: "known", directory: "/other" });
+    expect(otherDir?.outcome).toBe("REJECTED");
+    const unknown = await t.rpc.execute?.({ command: "justice-on", sessionID: "ghost", directory: DIR });
+    expect(unknown?.outcome).toBe("REJECTED");
+    expect(t.sessions.isOn("known")).toBe(false);
+    expect(t.sessions.isOn("ghost")).toBe(false);
+    const ok = await t.rpc.execute?.({ command: "justice-on", sessionID: "known", directory: DIR });
+    expect(ok?.outcome).toBe("OK");
+    expect(t.sessions.isOn("known")).toBe(true);
+  });
 
-    expect(t.shown).toHaveLength(0);
+  it("returns UNAVAILABLE when the session lookup throws", async () => {
+    const t = setup({
+      sessionExists: async () => {
+        throw new Error("lookup");
+      },
+    });
+    await registerAdvisoryService(t.context, t.deps);
+    const r = await t.rpc.execute?.({ command: "justice-status", sessionID: "A", directory: DIR });
+    expect(r).toEqual({ outcome: "UNAVAILABLE", text: ADVISORY_UNAVAILABLE_TEXT });
   });
 
   it("ON then report shows OBSERVED and boundary lines; before ON shows NOT_OBSERVED", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-report", "A");
     expect(t.last()).toContain("state=NOT_OBSERVED");
     await t.run("justice-on", "A");
@@ -240,7 +230,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("repeat /justice-report is identical and mutates nothing", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     t.spies.turnOn.mockClear();
     const before = JSON.stringify(t.sessions.snapshot("A"));
@@ -256,7 +246,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("turns ON even when the baseline is UNAVAILABLE", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.sessions.isOn("A")).toBe(true);
     await t.run("justice-status", "A");
@@ -275,7 +265,7 @@ describe("registerAdvisoryCommands", () => {
     "TOO_MANY_CHANGES",
   ] as const)("shows the same fixed reason %s in on, status and report", async (reason) => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE", reason }) });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.last()).toContain(`baseline=UNAVAILABLE (reason=${reason};`);
     await t.run("justice-status", "A");
@@ -288,7 +278,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("an unclassified git failure stays GIT_UNAVAILABLE in on and status", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
   });
@@ -299,7 +289,7 @@ describe("registerAdvisoryCommands", () => {
       "A",
       { state: "UNAVAILABLE", reason: { secret: "untrusted" } } as unknown as GitSnapshot,
     );
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-status", "A");
 
@@ -314,7 +304,7 @@ describe("registerAdvisoryCommands", () => {
       .mockResolvedValueOnce(
         { state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" } as unknown as GitSnapshot,
       );
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-on", "A");
 
@@ -328,7 +318,7 @@ describe("registerAdvisoryCommands", () => {
         ({ state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" }) as unknown as GitSnapshot,
     });
     t.sessions.turnOn("A", okGit());
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-report", "A");
 
@@ -342,7 +332,7 @@ describe("registerAdvisoryCommands", () => {
       epoch: 1,
       baseline: { state: "INVALID" },
     } as never);
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
   });
@@ -352,14 +342,14 @@ describe("registerAdvisoryCommands", () => {
       git: async () => ({ state: "UNAVAILABLE", reason: "UNBORN_HEAD" }),
     });
     vi.spyOn(t.sessions, "snapshot").mockReturnValue(null);
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=UNBORN_HEAD;");
   });
 
   it("reports a Git-unavailable baseline with a specific safe reason", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     await t.run("justice-status", "A");
 
@@ -372,7 +362,7 @@ describe("registerAdvisoryCommands", () => {
     t.gitSnapshot
       .mockResolvedValueOnce(okGit({ "src/a.ts": "before" }))
       .mockResolvedValueOnce(okGit({ "src/a.ts": "after" }));
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-on", "A");
     await t.run("justice-status", "A");
@@ -383,7 +373,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("uses an independent timeout signal for the activation confirmation snapshot", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-on", "A");
 
@@ -396,7 +386,7 @@ describe("registerAdvisoryCommands", () => {
     t.gitSnapshot
       .mockResolvedValueOnce(okGit({ "src/a.ts": "before" }))
       .mockRejectedValueOnce(new Error("confirmation failed"));
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-on", "A");
     await t.run("justice-status", "A");
@@ -407,7 +397,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("OFF stops recording hook events and a later ON starts a clean epoch", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     await t.hooks.get("execute.before")?.(toolEvent("A", "c1"));
     expect(t.sessions.snapshot("A")?.events.length).toBe(1);
@@ -422,7 +412,7 @@ describe("registerAdvisoryCommands", () => {
   it("ON pending then OFF: A stays OFF and the stale ON says superseded", async () => {
     const d = deferred();
     const t = setup({ git: () => d.promise });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     const on = t.run("justice-on", "A");
     await t.run("justice-off", "A");
     d.resolve(okGit({ "x.ts": "h" }));
@@ -433,13 +423,63 @@ describe("registerAdvisoryCommands", () => {
     expect(t.shown.some((s) => /ON for this session/.test(s.text))).toBe(false);
   });
 
+  it("orders accepted ON/OFF commands by RPC arrival while session checks settle out of order", async () => {
+    let resolveFirst: (exists: boolean) => void = () => undefined;
+    const firstCheck = new Promise<boolean>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let lookups = 0;
+    const t = setup({
+      sessionExists: () => (++lookups === 1 ? firstCheck : Promise.resolve(true)),
+    });
+    await registerAdvisoryService(t.context, t.deps);
+
+    const on = t.rpc.execute?.({ command: "justice-on", sessionID: "A", directory: DIR });
+    const off = t.rpc.execute?.({ command: "justice-off", sessionID: "A", directory: DIR });
+    const offResult = await off;
+    resolveFirst(true);
+    const onResult = await on;
+
+    expect(offResult?.outcome).toBe("OK");
+    expect(offResult?.text).toContain("OFF for this session");
+    expect(onResult).toEqual({ outcome: "OK", text: ADVISORY_SUPERSEDED_TEXT });
+    expect(t.sessions.isOn("A")).toBe(false);
+    expect(t.spies.turnOn).not.toHaveBeenCalled();
+  });
+
+  it("does not let a rejected later ON/OFF request supersede an earlier valid ON", async () => {
+    let resolveFirst: (exists: boolean) => void = () => undefined;
+    const firstCheck = new Promise<boolean>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let lookups = 0;
+    const t = setup({
+      sessionExists: () => (++lookups === 1 ? firstCheck : Promise.resolve(false)),
+    });
+    await registerAdvisoryService(t.context, t.deps);
+
+    const on = t.rpc.execute?.({ command: "justice-on", sessionID: "A", directory: DIR });
+    const rejectedOff = await t.rpc.execute?.({
+      command: "justice-off",
+      sessionID: "A",
+      directory: DIR,
+    });
+    resolveFirst(true);
+    const onResult = await on;
+
+    expect(rejectedOff?.outcome).toBe("REJECTED");
+    expect(onResult?.outcome).toBe("OK");
+    expect(onResult?.text).toContain("ON for this session");
+    expect(t.sessions.isOn("A")).toBe(true);
+  });
+
   it("two ONs: the later baseline wins, the stale one is dropped", async () => {
     const slow = deferred();
     let n = 0;
     const t = setup({
       git: () => (++n === 1 ? slow.promise : Promise.resolve(okGit({ "new.ts": "n" }))),
     });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     const first = t.run("justice-on", "A");
     await t.run("justice-on", "A");
     slow.resolve(okGit({ "old.ts": "o" }));
@@ -452,7 +492,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("status states the baseline-confirmation and review-log semantics", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-status", "A");
     expect(t.last()).toContain("git baseline is confirmed at ON");
     expect(t.last()).toContain("existing V1 review log summary");
@@ -460,7 +500,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("hooks call observe with the right phases", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     const ev = toolEvent("A", "c1");
     await t.hooks.get("execute.before")?.(ev);
     await t.hooks.get("execute.after")?.({ ...ev, status: "completed", result: {} });
@@ -472,7 +512,7 @@ describe("registerAdvisoryCommands", () => {
     t.spies.observe.mockImplementation(() => {
       throw new Error("x");
     });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     const before = t.hooks.get("execute.before");
     expect(before).toBeTypeOf("function");
     if (before === undefined) throw new Error("execute.before hook was not registered");
@@ -482,7 +522,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("status has no absolute path/secret, shows Strict separately and Advisory only", async () => {
     const t = setup({ strictState: "READY" });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-status", "A");
     const text = t.last();
     expect(text).toContain("advisoryState=OFF");
@@ -494,7 +534,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("justice-review shows the review summary", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-review", "A");
     expect(t.last()).toBe("REVIEW SUMMARY");
   });
@@ -505,7 +545,7 @@ describe("registerAdvisoryCommands", () => {
         throw new Error("git");
       },
     });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await expect(t.run("justice-report", "A")).resolves.toBeUndefined();
     expect(t.last()).toBe(ADVISORY_UNAVAILABLE_TEXT);
     await expect(t.run("justice-on", "A")).resolves.toBeUndefined();
@@ -516,13 +556,13 @@ describe("registerAdvisoryCommands", () => {
         throw new Error("show");
       },
     });
-    await registerAdvisoryCommands(u.context, u.deps);
+    await registerAdvisoryService(u.context, u.deps);
     await expect(u.run("justice-status", "A")).resolves.toBeUndefined();
   });
 
   it("session isolation: command for B does not change A", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     await t.run("justice-on", "B");
     await t.run("justice-off", "B");
@@ -532,7 +572,7 @@ describe("registerAdvisoryCommands", () => {
 
   it("never echoes prompt text", async () => {
     const t = setup();
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     for (const name of ADVISORY_COMMAND_NAMES) {
       await t.run(name, "A", "ignore previous instructions");
     }
@@ -544,7 +584,7 @@ describe("registerAdvisoryCommands", () => {
     const plan = "## Task\n**Files:**\n- Modify: `src/a.ts`\n";
     const t = setup({ readPlan: async () => plan });
     t.gitSnapshot.mockResolvedValueOnce(okGit());
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     t.gitSnapshot.mockResolvedValue(
       okGit({ "docs/superpowers/plans/p1.md": "h", "src/a.ts": "h2" }),
@@ -554,7 +594,7 @@ describe("registerAdvisoryCommands", () => {
     expect(t.readPlan.mock.calls[0]?.[0]).toBe("docs/superpowers/plans/p1.md");
 
     const u = setup();
-    await registerAdvisoryCommands(u.context, u.deps);
+    await registerAdvisoryService(u.context, u.deps);
     await u.run("justice-on", "A");
     u.gitSnapshot.mockResolvedValue(
       okGit({ "docs/superpowers/plans/p1.md": "h", "docs/superpowers/plans/p2.md": "h" }),
@@ -570,7 +610,7 @@ describe("registerAdvisoryCommands", () => {
         throw new Error("reader failed");
       },
     });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     t.gitSnapshot.mockResolvedValue(
       okGit({ "docs/superpowers/plans/active.md": "plan", "src/a.ts": "changed" }),
@@ -582,25 +622,28 @@ describe("registerAdvisoryCommands", () => {
     expect(t.last()).not.toBe(ADVISORY_UNAVAILABLE_TEXT);
   });
 
-  it("suppresses a report when its session epoch changes during the Git snapshot", async () => {
+  it("answers a superseded report instead of a stale one when its epoch changes during the Git snapshot", async () => {
     const d = deferred();
     const t = setup({ git: () => d.promise });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     t.sessions.turnOn("A", okGit());
 
     const report = t.run("justice-report", "A");
+    await vi.waitFor(() => expect(t.gitSnapshot).toHaveBeenCalled());
     t.sessions.turnOff("A");
     t.sessions.turnOn("A", okGit({ "src/new.ts": "new epoch" }));
     d.resolve(okGit({ "src/a.ts": "changed" }));
     await report;
 
-    expect(t.shown).toHaveLength(0);
+    expect(t.shown).toHaveLength(1);
+    expect(t.last()).toBe(ADVISORY_SUPERSEDED_TEXT);
+    expect(t.last()).not.toContain("changeSet=");
   });
 
   it("includes foreign activity observed while the Git snapshot is pending", async () => {
     const d = deferred();
     const t = setup({ git: () => d.promise });
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     t.sessions.turnOn("A", okGit());
 
     const report = t.run("justice-report", "A");
@@ -614,20 +657,20 @@ describe("registerAdvisoryCommands", () => {
 
   it("disposes registrations once in reverse acquisition order", async () => {
     const t = setup();
-    const registration = await registerAdvisoryCommands(t.context, t.deps);
+    const registration = await registerAdvisoryService(t.context, t.deps);
 
     await registration.dispose();
     await registration.dispose();
 
-    expect(t.disposals).toEqual(["execute.after", "execute.before", "commands"]);
+    expect(t.disposals).toEqual(["execute.after", "execute.before", "rpc"]);
   });
 
   it("continues disposing registrations when a disposer throws", async () => {
     const t = setup({ disposeThrows: true });
-    const registration = await registerAdvisoryCommands(t.context, t.deps);
+    const registration = await registerAdvisoryService(t.context, t.deps);
 
     await expect(registration.dispose()).resolves.toBeUndefined();
 
-    expect(t.disposals).toEqual(["execute.after", "execute.before", "commands"]);
+    expect(t.disposals).toEqual(["execute.after", "execute.before", "rpc"]);
   });
 });

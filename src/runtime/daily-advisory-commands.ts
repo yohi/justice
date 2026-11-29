@@ -1,10 +1,12 @@
 // src/runtime/daily-advisory-commands.ts
 //
-// RUNTIME layer: registers the five Daily Advisory slash commands and the two read-only
-// observation hooks on a V2 plugin context. Structural typing only (no `@opencode/*` imports).
-// Advisory only; not Strict Assurance. A command `execute` is NOT Owner/human authority; the
-// prompt/arguments are ignored entirely and never echoed. Every handler is fail-open: any error
-// becomes a fixed UNAVAILABLE text and nothing is thrown to the Host.
+// RUNTIME layer: serves the five Daily Advisory commands over Native RPC (the TUI Plugin owns the
+// slash commands and the display) and registers the two read-only observation hooks on a V2
+// plugin context. Structural typing only (no `@opencode/*` imports).
+// Advisory only; not Strict Assurance. An RPC request is NOT Owner/human authority. Results are
+// returned to the caller as display text: nothing is written to the session (no prompt, no
+// synthetic message, no inbox). Every handler is fail-open: any error becomes a fixed UNAVAILABLE
+// text and nothing is thrown to the Host.
 import { extractPlanScope } from "../core/daily-advisory/classify";
 import {
   buildAdvisoryReport,
@@ -16,13 +18,26 @@ import {
   type GitSnapshot,
 } from "./daily-advisory-report";
 import type { AdvisorySessions } from "./daily-advisory-session";
+import {
+  ADVISORY_REJECTED_TEXT,
+  ADVISORY_RPC_DEFINITION,
+  ADVISORY_RPC_METHOD,
+  parseAdvisoryRpcRequest,
+  type AdvisoryCommandName,
+  type AdvisoryRpcResponse,
+} from "./advisory-rpc";
+
+export { ADVISORY_COMMAND_NAMES } from "./advisory-rpc";
 
 export type AdvisoryStrictState = "OFF" | "READY" | "UNAVAILABLE";
 
 export type AdvisoryCommandDeps = Readonly<{
   sessions: AdvisorySessions;
   git: AdvisoryGitPort;
-  show: (sessionId: string, text: string) => Promise<void>;
+  /** The Server plugin's own location directory; RPC requests for any other directory are rejected. */
+  directory: string;
+  /** True only if the Host knows this session (within this plugin's location). */
+  sessionExists: (sessionId: string) => Promise<boolean>;
   version: string;
   reviewSummary: (sessionId: string) => Promise<string>;
   strictState: AdvisoryStrictState;
@@ -31,19 +46,15 @@ export type AdvisoryCommandDeps = Readonly<{
 
 type Registration = Readonly<{ dispose: () => Promise<void> | void }>;
 
-export type AdvisoryCommandDefinition = Readonly<{
-  name: string;
-  description?: string;
-  execute: (
-    input: Readonly<{ sessionID: string; prompt?: unknown; delivery?: unknown }>,
-  ) => Promise<void>;
-}>;
+type RpcHandler = (input: unknown) => Promise<AdvisoryRpcResponse>;
 
-/** Narrow command and observation surface consumed by Daily Advisory. */
-export interface AdvisoryCommandContext {
-  readonly command: {
-    transform(callback: (editor: { add(definition: AdvisoryCommandDefinition): void }) => void): Promise<Registration>;
-    list(): Promise<unknown>;
+/** Narrow RPC and observation surface consumed by Daily Advisory. */
+export interface AdvisoryServiceContext {
+  readonly rpc: {
+    register(
+      definition: typeof ADVISORY_RPC_DEFINITION,
+      handlers: Readonly<Record<typeof ADVISORY_RPC_METHOD, RpcHandler>>,
+    ): Promise<Registration>;
   };
   readonly tool: {
     hook(
@@ -53,47 +64,16 @@ export interface AdvisoryCommandContext {
   };
 }
 
-/** V2 plugin context with the safe synthetic-session display boundary. */
-export interface AdvisoryPluginContext extends AdvisoryCommandContext {
-  readonly session: {
-    synthetic(input: {
-      sessionID: string;
-      text: string;
-      description?: string;
-      metadata?: Record<string, string>;
-      delivery?: "steer" | "queue";
-      resume?: boolean;
-    }): Promise<unknown>;
-  };
-}
-
 export type AdvisoryRegistration = Readonly<{
   dispose: () => Promise<void>;
-  skipped: ReadonlyArray<string>;
 }>;
 
-/** Names carry no leading slash, like the V1 `registerJusticeCommands` entries. */
-export const ADVISORY_COMMAND_NAMES = [
-  "justice-on",
-  "justice-off",
-  "justice-status",
-  "justice-report",
-  "justice-review",
-] as const;
-type CommandName = (typeof ADVISORY_COMMAND_NAMES)[number];
-
-const DESCRIPTIONS: ReadonlyMap<CommandName, string> = new Map<CommandName, string>([
-  ["justice-status", "Show Justice Daily Advisory status for this session (advisory only)"],
-  ["justice-on", "Turn Justice Daily Advisory observation ON for this session (advisory only)"],
-  ["justice-off", "Turn Justice Daily Advisory observation OFF for this session"],
-  ["justice-review", "Show the Justice review summary (read-only)"],
-  ["justice-report", "Show the Justice Daily Advisory report for this session (read-only, advisory only)"],
-]);
+type CommandName = AdvisoryCommandName;
 
 export const ADVISORY_UNAVAILABLE_TEXT =
   "Justice Daily Advisory: UNAVAILABLE (internal error; advisory only, not Strict Assurance)";
 export const ADVISORY_SUPERSEDED_TEXT =
-  "Justice Daily Advisory: this ON request was superseded by a later ON/OFF; no change applied (advisory only).";
+  "Justice Daily Advisory: this request was superseded by a later ON/OFF; no result produced (advisory only).";
 const GIT_TIMEOUT_MS = 15_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -130,21 +110,6 @@ function sameGitSnapshot(left: GitSnapshot, right: GitSnapshot): boolean {
   return true;
 }
 
-function commandNames(value: unknown): Set<string> | null {
-  const entries = Array.isArray(value)
-    ? value
-    : isRecord(value) && Array.isArray(value["data"])
-      ? value["data"]
-      : null;
-  if (entries === null) return null;
-  const names = new Set<string>();
-  for (const entry of entries) {
-    if (!isRecord(entry) || typeof entry["name"] !== "string") return null;
-    names.add(entry["name"].replace(/^\//, ""));
-  }
-  return names;
-}
-
 async function computePlanScope(
   deps: AdvisoryCommandDeps,
   baseline: unknown,
@@ -171,8 +136,8 @@ function baselineFailureReason(baseline: unknown): string {
   return "GIT_UNAVAILABLE";
 }
 
-export async function registerAdvisoryCommands(
-  context: AdvisoryCommandContext,
+export async function registerAdvisoryService(
+  context: AdvisoryServiceContext,
   deps: AdvisoryCommandDeps,
 ): Promise<AdvisoryRegistration> {
   const log = (level: "info" | "warn", message: string): void => {
@@ -182,58 +147,23 @@ export async function registerAdvisoryCommands(
       /* fail-open */
     }
   };
-  const all: ReadonlyArray<string> = ADVISORY_COMMAND_NAMES;
-  const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined, skipped: all };
-
-  let existing: Set<string> | null = null;
-  try {
-    existing = commandNames(await context.command.list());
-    if (existing === null) throw new Error("unexpected command list shape");
-  } catch {
-    log("warn", "[Justice] command list unavailable; Daily Advisory commands not registered.");
-    return none;
-  }
-
-  const skipped = ADVISORY_COMMAND_NAMES.filter((name) => existing.has(name));
-  for (const name of skipped) {
-    log("warn", `[Justice] Command "${name}" is already defined; skipping Daily Advisory registration.`);
-  }
-  const toRegister = ADVISORY_COMMAND_NAMES.filter((name) => !existing.has(name));
-  if (toRegister.length === 0) return { dispose: async (): Promise<void> => undefined, skipped };
+  const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined };
 
   const { sessions, git } = deps;
-  // Per-session ON/OFF generation: each /justice-on and /justice-off bumps it before awaiting.
+  // Request order is recorded at RPC arrival; only session-validated ON/OFF requests become active.
+  const requestOrders = new Map<string, number>();
   const generations = new Map<string, number>();
   const isCurrent = (sessionId: string, current: number): boolean => generations.get(sessionId) === current;
-  const bump = (sessionId: string): number => {
-    const next = (generations.get(sessionId) ?? 0) + 1;
-    generations.set(sessionId, next);
+  const recordRequestOrder = (sessionId: string): number => {
+    const next = (requestOrders.get(sessionId) ?? 0) + 1;
+    requestOrders.set(sessionId, next);
     return next;
   };
 
-  async function respond(
-    sessionId: string,
-    build: () => Promise<string | undefined>,
-  ): Promise<void> {
-    let text: string | undefined;
-    try {
-      text = await build();
-    } catch {
-      text = ADVISORY_UNAVAILABLE_TEXT;
-    }
-    if (text === undefined) return;
-    try {
-      await deps.show(sessionId, text);
-    } catch {
-      /* fail-open: display failure must not reach the Host */
-    }
-  }
-
   const handlerTable: Readonly<
-    Record<CommandName, (sessionId: string) => Promise<string | undefined>>
+    Record<CommandName, (sessionId: string, generation: number) => Promise<string | undefined>>
   > = {
-    "justice-on": async (sessionId) => {
-      const token = bump(sessionId);
+    "justice-on": async (sessionId, token) => {
       const signal = AbortSignal.timeout(GIT_TIMEOUT_MS);
       const initialSnapshot: GitSnapshot = await git.snapshot(signal).catch(
         (): GitSnapshot => ({ state: "UNAVAILABLE" }),
@@ -273,7 +203,6 @@ export async function registerAdvisoryCommands(
       ].join("\n");
     },
     "justice-off": async (sessionId) => {
-      bump(sessionId);
       sessions.turnOff(sessionId);
       return "Justice Daily Advisory: OFF for this session. Advisory only; not Strict Assurance.";
     },
@@ -323,37 +252,49 @@ export async function registerAdvisoryCommands(
     "justice-review": async (sessionId) => deps.reviewSummary(sessionId),
   };
 
-  const handlers: ReadonlyMap<CommandName, (sessionId: string) => Promise<string | undefined>> = new Map(
+  const handlers: ReadonlyMap<
+    CommandName,
+    (sessionId: string, generation: number) => Promise<string | undefined>
+  > = new Map(
     Object.entries(handlerTable) as Array<
-      [CommandName, (sessionId: string) => Promise<string | undefined>]
+      [CommandName, (sessionId: string, generation: number) => Promise<string | undefined>]
     >,
   );
 
-  const editorAdd = (add: (definition: AdvisoryCommandDefinition) => void): void => {
-    for (const name of toRegister) {
-      add({
-        name,
-        description: DESCRIPTIONS.get(name),
-        execute: async (input): Promise<void> => {
-          const sessionId: unknown = isRecord(input) ? input["sessionID"] : undefined;
-          if (typeof sessionId !== "string" || sessionId.length === 0) return;
-          const handler = handlers.get(name);
-          if (handler === undefined) return;
-          await respond(sessionId, () => handler(sessionId));
-        },
-      });
+  const execute: RpcHandler = async (raw): Promise<AdvisoryRpcResponse> => {
+    try {
+      const request = parseAdvisoryRpcRequest(raw);
+      if (request === null) return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      // Never trust the client: the location must be this plugin's, and the Host must know the session.
+      if (request.directory !== deps.directory)
+        return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      const requestOrder =
+        request.command === "justice-on" || request.command === "justice-off"
+          ? recordRequestOrder(request.sessionID)
+          : undefined;
+      if (!(await deps.sessionExists(request.sessionID)))
+        return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      const handler = handlers.get(request.command);
+      if (handler === undefined) return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      if (requestOrder !== undefined) {
+        const activeOrder = generations.get(request.sessionID) ?? 0;
+        if (requestOrder < activeOrder) return { outcome: "OK", text: ADVISORY_SUPERSEDED_TEXT };
+        generations.set(request.sessionID, requestOrder);
+      }
+      const text = await handler(request.sessionID, requestOrder ?? 0);
+      return { outcome: "OK", text: text ?? ADVISORY_SUPERSEDED_TEXT };
+    } catch {
+      return { outcome: "UNAVAILABLE", text: ADVISORY_UNAVAILABLE_TEXT };
     }
   };
 
   const registrations: Registration[] = [];
   try {
     registrations.push(
-      await context.command.transform((editor) => {
-        editorAdd((definition) => editor.add(definition));
-      }),
+      await context.rpc.register(ADVISORY_RPC_DEFINITION, { [ADVISORY_RPC_METHOD]: execute }),
     );
   } catch {
-    log("warn", "[Justice] Daily Advisory command registration failed.");
+    log("warn", "[Justice] Daily Advisory RPC registration failed.");
     return none;
   }
 
@@ -378,7 +319,6 @@ export async function registerAdvisoryCommands(
 
   let disposed = false;
   return {
-    skipped,
     dispose: async (): Promise<void> => {
       if (disposed) return;
       disposed = true;

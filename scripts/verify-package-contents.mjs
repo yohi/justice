@@ -7,9 +7,11 @@ export const REQUIRED_PACKAGE_FILES = Object.freeze([
   "dist/opencode-plugin.js",
   "dist/opencode-v2-plugin.js",
   "dist/opencode-v2-server.d.ts",
+  "dist/opencode-v2-tui.js",
+  "dist/opencode-v2-tui.d.ts",
 ]);
 
-export const REQUIRED_EXPORTS = Object.freeze([".", "./opencode", "./server", "./core", "./runtime"]);
+export const REQUIRED_EXPORTS = Object.freeze([".", "./opencode", "./server", "./tui", "./core", "./runtime"]);
 
 function exportTargets(entry) {
   if (typeof entry === "string") return [entry];
