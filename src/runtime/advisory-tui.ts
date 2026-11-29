@@ -292,9 +292,19 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
               );
             return;
           }
-          // 2. Navigate BEFORE the ON RPC: whatever the user types from now on goes into the target
-          //    session's prompt, not into the home prompt that navigation would discard.
           if (disposed) return;
+          // 2a. The user may have moved while the session was being created. Navigating (or turning ON)
+          //     now would hijack the screen or apply ON to a session the user is no longer looking at.
+          //     The created session is left untouched (never deleted) and its id is reported.
+          if (!isHome() || ctx.location?.directory !== directory) {
+            toast(
+              `Justice: session ${newId} was created but the screen or location changed meanwhile; it was not opened and not turned ON (left untouched). Open it and run /justice-on there if needed.`,
+              "warning",
+            );
+            return;
+          }
+          // 2b. Navigate BEFORE the ON RPC: whatever the user types from now on goes into the target
+          //     session's prompt, not into the home prompt that navigation would discard.
           let navError = false;
           try {
             if (typeof ctx.ui.router.navigate !== "function") throw new Error(NAVIGATE_UNAVAILABLE);

@@ -40,6 +40,7 @@ function harness(
 ) {
   let layer: Layer | undefined;
   let route = opts.route ?? { type: "session", sessionID: SID };
+  let location: { directory?: unknown } | undefined = "location" in opts ? opts.location : { directory: DIR };
   const toasts: Array<{ title?: string; message: string; variant?: string }> = [];
   const dialogs: Array<{ title: string; message: string }> = [];
   const accessed: string[] = [];
@@ -74,7 +75,9 @@ function harness(
     },
   );
   const ctx = {
-    location: "location" in opts ? opts.location : { directory: DIR },
+    get location(): { directory?: unknown } | undefined {
+      return location;
+    },
     client,
     keymap: { layer: (factory: () => Layer): void => void (layer = factory()) },
     ui: {
@@ -131,6 +134,9 @@ function harness(
     accessed,
     setRoute: (next: { type: string; sessionID?: string }): void => {
       route = next;
+    },
+    setLocation: (next: { directory?: unknown } | undefined): void => {
+      location = next;
     },
   };
 }
@@ -323,6 +329,74 @@ describe("Justice TUI plugin", () => {
       release({ id: "ses_new1", location: { directory: DIR } });
       await first;
       expect(h.execute).toHaveBeenCalledTimes(1);
+    });
+
+    describe("guards between session creation and navigation", () => {
+      const created = { id: "ses_new1", location: { directory: DIR } };
+      const waitForCreate = (): { promise: Promise<unknown>; release: () => void } => {
+        let release: () => void = () => undefined;
+        const promise = new Promise<unknown>((r) => {
+          release = (): void => r(created);
+        });
+        return { promise, release };
+      };
+
+      it.each([
+        ["another session", { type: "session", sessionID: "ses_other456" }],
+        ["a plugin page", { type: "plugin" }],
+      ])("does not navigate or turn ON when the user moved to %s during creation", async (_n, next) => {
+        const gate = waitForCreate();
+        const h = harness({ route: home, create: () => gate.promise });
+        await h.setup();
+        const run = h.command("justice-on").run();
+        h.setRoute(next);
+        gate.release();
+        await run;
+        expect(h.navigate).not.toHaveBeenCalled();
+        expect(h.execute).not.toHaveBeenCalled();
+        const notice = h.toasts.find((t) => t.message.includes("ses_new1"));
+        expect(notice?.variant).toBe("warning");
+        expect(notice?.message).toMatch(/left untouched|not turned ON/u);
+      });
+
+      it("does not navigate or turn ON when the location changed during creation", async () => {
+        const gate = waitForCreate();
+        const h = harness({ route: home, create: () => gate.promise });
+        await h.setup();
+        const run = h.command("justice-on").run();
+        h.setLocation({ directory: "/elsewhere" });
+        gate.release();
+        await run;
+        expect(h.navigate).not.toHaveBeenCalled();
+        expect(h.execute).not.toHaveBeenCalled();
+        expect(h.toasts.some((t) => t.message.includes("ses_new1") && t.variant === "warning")).toBe(true);
+      });
+
+      it("does not navigate or turn ON when the location became unavailable during creation", async () => {
+        const gate = waitForCreate();
+        const h = harness({ route: home, create: () => gate.promise });
+        await h.setup();
+        const run = h.command("justice-on").run();
+        h.setLocation(undefined);
+        gate.release();
+        await run;
+        expect(h.navigate).not.toHaveBeenCalled();
+        expect(h.execute).not.toHaveBeenCalled();
+      });
+
+      it("shows nothing after dispose and never deletes the created session", async () => {
+        const gate = waitForCreate();
+        const h = harness({ route: home, create: () => gate.promise });
+        const cleanup = await h.setup();
+        const run = h.command("justice-on").run();
+        h.setRoute({ type: "session", sessionID: "ses_other456" });
+        if (typeof cleanup === "function") await cleanup();
+        gate.release();
+        await run;
+        expect(h.navigate).not.toHaveBeenCalled();
+        expect(h.execute).not.toHaveBeenCalled();
+        expect(h.toasts).toHaveLength(0);
+      });
     });
 
     it("still shows the ON result (with the session id) when the user moved to another session while waiting", async () => {
