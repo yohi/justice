@@ -26,7 +26,7 @@ Daily Advisory の 5 コマンド（`/justice-on|off|status|review|report`）の
 
 ## RPC 検証（Server 側、省略不可）
 
-1. 入力 Schema（command は固定 5 種、sessionID/directory は長さ制限付き文字列、追加プロパティ禁止）
+1. 入力 Schema（command は固定 5 種、追加プロパティ禁止）。`sessionID` は1〜128文字で `/^[A-Za-z0-9_-]+$/u` に一致すること。`directory` は1〜4096文字で NUL (`\0`) を含まないこと。境界を含む文字数は JavaScript string の `length` で判定する。
 2. `directory` が Server の `location.directory` と一致すること（不一致は REJECTED）
 3. `session.get(sessionID)` が成功すること（存在しない Session は REJECTED）
 4. 失敗・例外は固定文言の UNAVAILABLE。生のエラー・パス・証拠は返さない
@@ -37,10 +37,14 @@ UI 操作や RPC 呼び出しは Human Owner 権限の証明として扱わな�
 
 | コマンド | 表示 |
 | --- | --- |
-| on / off の `OK` 応答 | Toast（`info`）。セッション未選択・実行中などのローカル警告は `warning` Toast |
+| on / off の RPC `OK` 応答 | Toast（`info`、10秒）。baseline が UNAVAILABLE の結果と supersede 通知も Server から RPC `OK` の text として返るため Toast に表示される。Toast は全文表示を保証しない |
 | status / review / report | Dialog（全文） |
 
-場所情報の欠落、非 `OK` 応答（`REJECTED` / `UNAVAILABLE` を含む）、RPC 失敗・切断・タイムアウト時は Dialog に表示する。RPC 失敗・タイムアウト時は固定文言を使い、生のエラーは表示しない。`on` / `off` でも失敗理由を欠落させない。Synthetic/prompt への fallback はしない。
+セッション未選択・実行中などのローカル警告は `warning` Toast。場所情報の欠落、非 `OK` 応答（`REJECTED` / `UNAVAILABLE` を含む）、RPC 失敗・切断・タイムアウト時は Dialog に表示する。RPC 失敗・タイムアウト時は固定文言を使い、生のエラーは表示しない。
+
+`/justice-on` が Git baseline を確定できない場合、Server は `outcome: "OK"` と `baseline=UNAVAILABLE (reason=...)` を返すため、通常の OK Toast に表示される。Toast 領域が足りないと理由表示が切れる可能性がある。理由コードは `/justice-status` の Dialog で確認できる。世代が新しい ON/OFF 要求に supersede された場合も、`ADVISORY_SUPERSEDED_TEXT` が RPC `OK` の text として返り、ON/OFF の Toast に表示される。これは RPC transport/Server failure とは異なる。
+
+TUI は RPC 呼び出しを `45_000` ms で timeout し、timeout 時は固定文言の Dialog を表示する。Server の `/justice-on` は Git snapshot を最大2回実行し、各 snapshot の timeout は `15_000` ms（最大 `2 × 15_000` ms）。TUI の予算には RPC/Host 処理の余裕を含める。Synthetic/prompt への fallback はしない。
 
 ## Git 理由コード
 
