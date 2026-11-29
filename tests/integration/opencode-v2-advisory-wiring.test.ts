@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { createJusticeV2Plugin, JUSTICE_PLUGIN_VERSION, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
+import { ADVISORY_UNAVAILABLE_TEXT } from "../../src/runtime/daily-advisory-commands";
 
 const mocks = vi.hoisted(() => ({ register: vi.fn() }));
 vi.mock("../../src/runtime/daily-superpowers", async (importOriginal) => {
@@ -12,7 +13,7 @@ type Cmd = { name: string; execute: (i: { sessionID: string }) => Promise<void> 
 type RpcHandler = (input: unknown) => Promise<{ outcome: string; text: string }>;
 const DIR = "/nonexistent/justice-wiring";
 
-function harness(opts: { sessionGetThrows?: boolean } = {}): {
+function harness(opts: { sessionGetThrows?: boolean; sessionGetError?: unknown } = {}): {
   context: never;
   order: string[];
   shown: string[];
@@ -29,6 +30,7 @@ function harness(opts: { sessionGetThrows?: boolean } = {}): {
     },
     session: {
       get: async (i: { sessionID: string }): Promise<unknown> => {
+        if (opts.sessionGetError !== undefined) throw opts.sessionGetError;
         if (opts.sessionGetThrows) throw new Error("session lookup failure");
         return { id: i.sessionID };
       },
@@ -80,7 +82,7 @@ describe("V2 Daily Advisory wiring", () => {
     expect(h.order).toContain("advisory-hook");
   });
 
-  it("rejects an RPC request when the Host session lookup throws", async () => {
+  it("returns fixed UNAVAILABLE when the Host session lookup fails unexpectedly", async () => {
     mocks.register.mockReset().mockResolvedValue(undefined);
     const h = harness({ sessionGetThrows: true });
     await createJusticeV2Plugin({
@@ -90,8 +92,30 @@ describe("V2 Daily Advisory wiring", () => {
 
     await h.commands.get("justice-status")?.execute({ sessionID: "S" });
 
-    expect(h.shown.join("\n")).toContain("request rejected");
+    expect(h.shown.join("\n")).toBe(ADVISORY_UNAVAILABLE_TEXT);
     expect(h.shown.join("\n")).not.toContain("session lookup failure");
+  });
+
+  it("rejects an RPC request when the Host reports a missing Session", async () => {
+    mocks.register.mockReset().mockResolvedValue(undefined);
+    const h = harness({
+      sessionGetError: {
+        _tag: "ClientError",
+        cause: {
+          _tag: "HttpClientError",
+          reason: { _tag: "StatusCodeError", response: { status: 404 } },
+        },
+      },
+    });
+    await createJusticeV2Plugin({
+      createAdapter: adapter,
+      createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+    }).setup(h.context);
+
+    await h.commands.get("justice-status")?.execute({ sessionID: "S" });
+
+    expect(h.shown.join("\n")).toContain("request rejected");
+    expect(h.shown.join("\n")).not.toContain("UNAVAILABLE");
   });
 
   it.each([

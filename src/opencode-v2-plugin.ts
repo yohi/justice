@@ -55,7 +55,10 @@ import { createAdvisorySessions } from "./runtime/daily-advisory-session";
  */
 
 /** The adapter surface used by the V2 entry, taken from the real adapter type. */
-export type JusticeV2AdapterPort = Pick<OpenCodeAdapter, "ensureInitialized" | "getJustice" | "log">;
+export type JusticeV2AdapterPort = Pick<
+  OpenCodeAdapter,
+  "ensureInitialized" | "getJustice" | "log"
+>;
 
 export interface JusticeV2PluginDeps {
   readonly createAdapter?: (init: OpenCodePluginInit) => JusticeV2AdapterPort;
@@ -192,6 +195,48 @@ function advisoryContextOf(context: Plugin.Context): AdvisoryHostContext | undef
   return context as unknown as AdvisoryHostContext;
 }
 
+function isSessionNotFoundError(error: unknown): boolean {
+  const isNotFoundStatus = (value: {
+    readonly _tag?: unknown;
+    readonly name?: unknown;
+    readonly response?: unknown;
+  }): boolean => {
+    const response = value.response;
+    return (
+      (value._tag === "StatusCodeError" || value.name === "StatusCodeError") &&
+      typeof response === "object" &&
+      response !== null &&
+      (response as { readonly status?: unknown }).status === 404
+    );
+  };
+  let current = error;
+  for (let depth = 0; depth < 4; depth++) {
+    if (typeof current !== "object" || current === null) return false;
+    const record = current as {
+      readonly _tag?: unknown;
+      readonly name?: unknown;
+      readonly reason?: unknown;
+      readonly response?: unknown;
+      readonly cause?: unknown;
+    };
+    if (record._tag === "StatusCodeError") return isNotFoundStatus(record);
+    if (record._tag === "HttpClientError") {
+      const reason = record.reason;
+      if (typeof reason !== "object" || reason === null) return false;
+      return isNotFoundStatus(
+        reason as {
+          readonly _tag?: unknown;
+          readonly name?: unknown;
+          readonly response?: unknown;
+        },
+      );
+    }
+    if (record._tag !== "ClientError" && record.name !== "ClientError") return false;
+    current = record.cause;
+  }
+  return false;
+}
+
 async function registerDailyAdvisory(
   context: Plugin.Context,
   adapter: JusticeV2AdapterPort,
@@ -211,8 +256,9 @@ async function registerDailyAdvisory(
       try {
         const found = await advisory.session.get({ sessionID: sessionId });
         return found !== undefined && found !== null;
-      } catch {
-        return false;
+      } catch (error) {
+        if (isSessionNotFoundError(error)) return false;
+        throw error;
       }
     },
     reviewSummary: async (): Promise<string> => {

@@ -423,6 +423,56 @@ describe("registerAdvisoryService", () => {
     expect(t.shown.some((s) => /ON for this session/.test(s.text))).toBe(false);
   });
 
+  it("orders accepted ON/OFF commands by RPC arrival while session checks settle out of order", async () => {
+    let resolveFirst: (exists: boolean) => void = () => undefined;
+    const firstCheck = new Promise<boolean>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let lookups = 0;
+    const t = setup({
+      sessionExists: () => (++lookups === 1 ? firstCheck : Promise.resolve(true)),
+    });
+    await registerAdvisoryService(t.context, t.deps);
+
+    const on = t.rpc.execute?.({ command: "justice-on", sessionID: "A", directory: DIR });
+    const off = t.rpc.execute?.({ command: "justice-off", sessionID: "A", directory: DIR });
+    const offResult = await off;
+    resolveFirst(true);
+    const onResult = await on;
+
+    expect(offResult?.outcome).toBe("OK");
+    expect(offResult?.text).toContain("OFF for this session");
+    expect(onResult).toEqual({ outcome: "OK", text: ADVISORY_SUPERSEDED_TEXT });
+    expect(t.sessions.isOn("A")).toBe(false);
+    expect(t.spies.turnOn).not.toHaveBeenCalled();
+  });
+
+  it("does not let a rejected later ON/OFF request supersede an earlier valid ON", async () => {
+    let resolveFirst: (exists: boolean) => void = () => undefined;
+    const firstCheck = new Promise<boolean>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let lookups = 0;
+    const t = setup({
+      sessionExists: () => (++lookups === 1 ? firstCheck : Promise.resolve(false)),
+    });
+    await registerAdvisoryService(t.context, t.deps);
+
+    const on = t.rpc.execute?.({ command: "justice-on", sessionID: "A", directory: DIR });
+    const rejectedOff = await t.rpc.execute?.({
+      command: "justice-off",
+      sessionID: "A",
+      directory: DIR,
+    });
+    resolveFirst(true);
+    const onResult = await on;
+
+    expect(rejectedOff?.outcome).toBe("REJECTED");
+    expect(onResult?.outcome).toBe("OK");
+    expect(onResult?.text).toContain("ON for this session");
+    expect(t.sessions.isOn("A")).toBe(true);
+  });
+
   it("two ONs: the later baseline wins, the stale one is dropped", async () => {
     const slow = deferred();
     let n = 0;

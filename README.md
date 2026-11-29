@@ -197,7 +197,7 @@ OpenCode V2 SDK (`@opencode/plugin@2.3.2`) 向けのエントリは `@yohi/justi
   - V2 エントリが公開する **ツール** は `justice_review` のみです (Daily Advisory の 5 つのスラッシュコマンドは Server Plugin ではなく TUI Plugin `@yohi/justice/tui` が提供します。後述)。本 README 中の V1 の機能説明 (`/justice-start`、`/justice-implement`、各種フック、Gate 評価の自動発火など) は V2 には当てはまりません。
   - V2 の Context には承認チャネルがないため、`justice_review` の `resolve` による解決要求は常に拒否されます (fail-closed)。利用できるのはレビュー要約の閲覧のみです。
   - V1 の `/justice-start` / `/justice-implement` と、`task()` 実行前の制御 (implementation arm など) は利用できません。実行前強制は提供していません。
-  - 実際の OpenCode ホスト (v2.3.2) でのプラグインロードは未検証です。ロード可否や実行時の互換性は保証されません。
+  - 実際の OpenCode ホスト (v2.3.2) で確認済みなのは、隔離環境で `npm pack` の tarball を展開したディレクトリからのロードのみです。GitHub Packages レジストリ経由の導入は未検証です。それ以外の環境でのロード可否や実行時互換性は保証されません。
   - `./server` の型は default export のみを公開します (`createJusticeV2Plugin` は型付けされていません)。
 
 ```bash

@@ -161,6 +161,16 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           } finally {
             inFlight.delete(sessionID);
           }
+          const currentRoute = (():
+            | ReturnType<AdvisoryTuiContext["ui"]["router"]["current"]>
+            | undefined => {
+            try {
+              return ctx.ui.router.current();
+            } catch {
+              return undefined;
+            }
+          })();
+          if (currentRoute?.type !== "session" || currentRoute.sessionID !== sessionID) return;
           if (response === null) {
             await dialog(name, ADVISORY_RPC_UNAVAILABLE_TEXT);
             return;

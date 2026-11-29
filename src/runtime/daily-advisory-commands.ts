@@ -150,20 +150,20 @@ export async function registerAdvisoryService(
   const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined };
 
   const { sessions, git } = deps;
-  // Per-session ON/OFF generation: each /justice-on and /justice-off bumps it before awaiting.
+  // Request order is recorded at RPC arrival; only session-validated ON/OFF requests become active.
+  const requestOrders = new Map<string, number>();
   const generations = new Map<string, number>();
   const isCurrent = (sessionId: string, current: number): boolean => generations.get(sessionId) === current;
-  const bump = (sessionId: string): number => {
-    const next = (generations.get(sessionId) ?? 0) + 1;
-    generations.set(sessionId, next);
+  const recordRequestOrder = (sessionId: string): number => {
+    const next = (requestOrders.get(sessionId) ?? 0) + 1;
+    requestOrders.set(sessionId, next);
     return next;
   };
 
   const handlerTable: Readonly<
-    Record<CommandName, (sessionId: string) => Promise<string | undefined>>
+    Record<CommandName, (sessionId: string, generation: number) => Promise<string | undefined>>
   > = {
-    "justice-on": async (sessionId) => {
-      const token = bump(sessionId);
+    "justice-on": async (sessionId, token) => {
       const signal = AbortSignal.timeout(GIT_TIMEOUT_MS);
       const initialSnapshot: GitSnapshot = await git.snapshot(signal).catch(
         (): GitSnapshot => ({ state: "UNAVAILABLE" }),
@@ -203,7 +203,6 @@ export async function registerAdvisoryService(
       ].join("\n");
     },
     "justice-off": async (sessionId) => {
-      bump(sessionId);
       sessions.turnOff(sessionId);
       return "Justice Daily Advisory: OFF for this session. Advisory only; not Strict Assurance.";
     },
@@ -253,9 +252,12 @@ export async function registerAdvisoryService(
     "justice-review": async (sessionId) => deps.reviewSummary(sessionId),
   };
 
-  const handlers: ReadonlyMap<CommandName, (sessionId: string) => Promise<string | undefined>> = new Map(
+  const handlers: ReadonlyMap<
+    CommandName,
+    (sessionId: string, generation: number) => Promise<string | undefined>
+  > = new Map(
     Object.entries(handlerTable) as Array<
-      [CommandName, (sessionId: string) => Promise<string | undefined>]
+      [CommandName, (sessionId: string, generation: number) => Promise<string | undefined>]
     >,
   );
 
@@ -266,11 +268,20 @@ export async function registerAdvisoryService(
       // Never trust the client: the location must be this plugin's, and the Host must know the session.
       if (request.directory !== deps.directory)
         return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      const requestOrder =
+        request.command === "justice-on" || request.command === "justice-off"
+          ? recordRequestOrder(request.sessionID)
+          : undefined;
       if (!(await deps.sessionExists(request.sessionID)))
         return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
       const handler = handlers.get(request.command);
       if (handler === undefined) return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
-      const text = await handler(request.sessionID);
+      if (requestOrder !== undefined) {
+        const activeOrder = generations.get(request.sessionID) ?? 0;
+        if (requestOrder < activeOrder) return { outcome: "OK", text: ADVISORY_SUPERSEDED_TEXT };
+        generations.set(request.sessionID, requestOrder);
+      }
+      const text = await handler(request.sessionID, requestOrder ?? 0);
       return { outcome: "OK", text: text ?? ADVISORY_SUPERSEDED_TEXT };
     } catch {
       return { outcome: "UNAVAILABLE", text: ADVISORY_UNAVAILABLE_TEXT };

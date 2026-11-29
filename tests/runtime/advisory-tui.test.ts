@@ -28,6 +28,7 @@ function harness(
   } = {},
 ) {
   let layer: Layer | undefined;
+  let route = opts.route ?? { type: "session", sessionID: SID };
   const toasts: Array<{ title?: string; message: string; variant?: string }> = [];
   const dialogs: Array<{ title: string; message: string }> = [];
   const accessed: string[] = [];
@@ -53,7 +54,7 @@ function harness(
       router: {
         current: () => {
           if (opts.routerError !== undefined) throw opts.routerError;
-          return opts.route ?? { type: "session", sessionID: SID };
+          return route;
         },
       },
       toast: { show: (o: { title?: string; message: string; variant?: string }) => void toasts.push(o) },
@@ -69,7 +70,19 @@ function harness(
     if (c === undefined) throw new Error(`command ${name} not registered`);
     return c;
   };
-  return { setup, command, layer: () => layer, toasts, dialogs, execute, rpcFactory, accessed };
+  return {
+    setup,
+    command,
+    layer: () => layer,
+    toasts,
+    dialogs,
+    execute,
+    rpcFactory,
+    accessed,
+    setRoute: (next: { type: string; sessionID?: string }): void => {
+      route = next;
+    },
+  };
 }
 
 describe("Justice TUI plugin", () => {
@@ -119,6 +132,20 @@ describe("Justice TUI plugin", () => {
     await h.setup();
     await h.command("justice-report").run();
     expect(h.dialogs[0]?.message).toBe(long);
+  });
+
+  it("does not display an RPC response after navigating to another session", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const h = harness({
+      execute: () => new Promise((resolve) => (release = resolve)),
+    });
+    await h.setup();
+    const pending = h.command("justice-status").run();
+    h.setRoute({ type: "session", sessionID: "ses_other456" });
+    release({ outcome: "OK", text: "response for original session" });
+    await pending;
+    expect(h.dialogs).toHaveLength(0);
+    expect(h.toasts).toHaveLength(0);
   });
 
   it("only ever uses client.rpc (never prompt, synthetic or any other client API)", async () => {
