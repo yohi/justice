@@ -247,7 +247,7 @@ async function registerDailyAdvisory(
   const directory: unknown = context.location?.directory;
   const root = typeof directory === "string" && directory.length > 0 ? directory : process.cwd();
   return registerAdvisoryService(advisory, {
-    sessions: createAdvisorySessions(),
+    sessions: createAdvisorySessions({ directory: root }),
     git: createAdvisoryGitPort(root),
     version: JUSTICE_PLUGIN_VERSION,
     strictState,

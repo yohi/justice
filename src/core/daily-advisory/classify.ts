@@ -113,7 +113,9 @@ function summarizeUnittest(text: string): RunnerSummary {
   const count = (key: string): number => attrs.get(key) ?? 0;
   const verdict = result[1];
   if (verdict === "FAILED") {
-    return count("failures") + count("errors") > 0 ? "FAILED" : "UNRECOGNIZED";
+    if (count("failures") + count("errors") === 0) return "UNRECOGNIZED";
+    // No executed test (e.g. a setUpClass error): a failure line alone is not a test failure.
+    return total === 0 ? "NO_TESTS" : "FAILED";
   }
   if (attrs.has("failures") || attrs.has("errors") || attrs.has("unexpected successes")) {
     return "UNRECOGNIZED";
@@ -124,15 +126,28 @@ function summarizeUnittest(text: string): RunnerSummary {
   return total - notPassed >= 1 ? "PASSED" : "NO_TESTS";
 }
 
+const PYTEST_COUNT_WORDS = /^(\d+) (passed|failed|error|errors|skipped|warnings?|deselected|xfailed|xpassed)$/u;
+/** A pytest result line, decorated (`=== ... ===`) or quiet (`-q`); the body must be count parts. */
+const PYTEST_RESULT_LINE =
+  /^(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*|no tests ran) in [\d.]+s(?: \([^)]*\))?(?: =+)?\s*$/u;
+
+/**
+ * Exactly one result line must exist in the whole output (any form); several lines, whatever they
+ * say, are UNRECOGNIZED so a line printed by a test can never be preferred over the real one.
+ */
 function summarizePytest(text: string): RunnerSummary {
   if (NO_MODULE_REGEX.test(text)) return "RUNNER_MISSING";
-  const line = /^=+ (.+) in [\d.]+s(?: \([^)]*\))? =+\s*$/mu.exec(text);
-  if (line === null) return "UNRECOGNIZED";
-  const parts = (line[1] ?? "").split(", ");
+  const bodies = text.split(/\r?\n/u).flatMap((line) => {
+    const m = PYTEST_RESULT_LINE.exec(line);
+    return m === null ? [] : [m[1] as string];
+  });
+  if (bodies.length !== 1) return "UNRECOGNIZED";
+  const body = bodies[0] as string;
+  if (body === "no tests ran") return "NO_TESTS";
   const counts = new Map<string, number>();
-  for (const part of parts) {
-    const m = /^(\d+) (passed|failed|error|errors|skipped|warnings?|deselected|xfailed|xpassed)$/u.exec(part);
-    if (m === null) return /^no tests ran$/u.test(line[1] ?? "") ? "NO_TESTS" : "UNRECOGNIZED";
+  for (const part of body.split(", ")) {
+    const m = PYTEST_COUNT_WORDS.exec(part);
+    if (m === null) return "UNRECOGNIZED";
     counts.set(m[2] === "errors" ? "error" : (m[2] as string), Number(m[1]));
   }
   const failed = counts.get("failed") ?? 0;

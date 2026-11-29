@@ -377,3 +377,39 @@ describe("unittest summary: only genuinely passed tests make GREEN (F-001)", () 
     ).toEqual({ outcome: "RED" });
   });
 });
+
+describe("review follow-ups: pytest forms, uniqueness and zero-run failures", () => {
+  const pytest = (text: string) => summarizeRunnerOutput("PYTEST", text);
+
+  it("recognizes both the decorated and the quiet pytest result line", () => {
+    expect(pytest("==== 1 failed, 2 passed in 0.03s ====")).toBe("FAILED");
+    expect(pytest("1 failed, 2 passed in 0.03s")).toBe("FAILED");
+    expect(pytest("3 passed in 0.02s")).toBe("PASSED");
+    expect(pytest("..F\nFAILED t.py::t - AssertionError\n1 failed, 2 passed in 0.03s (0:00:00)\n")).toBe("FAILED");
+    expect(pytest("1 error in 0.02s")).toBe("COLLECTION_ERROR");
+    expect(pytest("no tests ran in 0.01s")).toBe("NO_TESTS");
+    expect(pytest("1 failed, 1 error in 0.02s")).toBe("UNRECOGNIZED");
+  });
+
+  it("any second result line makes pytest output UNRECOGNIZED, in any form", () => {
+    expect(pytest("=== 3 passed in 0.1s ===\n=== 1 failed in 0.1s ===")).toBe("UNRECOGNIZED");
+    expect(pytest("=== 3 passed in 0.1s ===\n3 passed in 0.1s")).toBe("UNRECOGNIZED");
+    expect(pytest("3 passed in 0.1s\n3 passed in 0.1s")).toBe("UNRECOGNIZED");
+    expect(pytest("1 failed in 0.1s\n==== 3 passed in 0.1s ====")).toBe("UNRECOGNIZED");
+  });
+
+  it("lines that merely look similar do not count as result lines", () => {
+    expect(pytest("took 5 s in 0.1s\n3 passed in 0.02s")).toBe("PASSED");
+    expect(pytest("hello in 1.0s")).toBe("UNRECOGNIZED");
+  });
+
+  it("unittest FAILED without any executed test is not FAILED", () => {
+    const text = "ERROR: setUpClass (t.T)\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nFAILED (errors=1)\n";
+    expect(summarizeRunnerOutput("UNITTEST", text)).toBe("NO_TESTS");
+    expect(
+      deriveExecutionOutcome("UNITTEST", { status: "completed", exitCode: 1 }, summarizeRunnerOutput("UNITTEST", text)),
+    ).toEqual({ outcome: "UNKNOWN", reason: "TEST_NO_TESTS_RAN" });
+    const normal = "FAIL: test_a\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n";
+    expect(summarizeRunnerOutput("UNITTEST", normal)).toBe("FAILED");
+  });
+});

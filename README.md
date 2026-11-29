@@ -297,6 +297,8 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 
 GREEN の限界: 終了コード 0 と成功の結果行を確認しますが、そのテストが意味のある検証かどうかは判断しません。unittest は「実行件数 − Skip − expected failures」が 1 件以上のときだけ成功とし、全件 Skip・expected failure のみ・件数や属性が矛盾・結果行が複数のときは `UNKNOWN` (`TEST_NO_TESTS_RAN` / `TEST_RESULT_UNRECOGNIZED`) です。
 
+結果行の扱い: pytest は `=` 付きと quiet (`-q`) の両形式を認識し、出力全体で結果行がちょうど 1 つのときだけ解析します (複数あれば `UNKNOWN`)。実行件数 0 の失敗 (`setUpClass` の失敗など) は RED にしません。Host が出力を切り詰めた場合 (`metadata.truncated`) と約 1 MiB を超える出力は、結果行の完全性を示せないため `UNKNOWN` です。
+
 証明の限界: 終了コードは Native の構造化証拠ですが、ランナーの結果行は Host が保証するテスト結果ではなく、テストの出力に紛れた文字列で偽装され得る派生情報です。両者が整合したときだけ RED/GREEN とし、矛盾・曖昧・解釈不能は `UNKNOWN` に縮退しますが、これは正式なテスト結果の証明ではありません。Location は Hook payload に含まれず、`NOT_PROVEN` のままです。Hook の登録に失敗した場合は警告ログのみで、レポートは `testObservation=NOT_OBSERVED` になります (「問題なし」を意味しません)。`WITHIN_SCOPE` は候補範囲との一致であり、Human Owner による認可の証明ではありません。
 
 ##### Plan Scope
@@ -306,7 +308,7 @@ GREEN の限界: 終了コード 0 と成功の結果行を確認しますが、
 - 現在の Epoch で変更された `docs/superpowers/plans/<file>.md`
 - 現在の Epoch で、Native `read` ツールによる読み取りが完了した `docs/superpowers/plans/<file>.md` (ON 前にコミット済み・未コミットのどちらでも可。パスは Location 内の相対パスまたは絶対パス)
 
-Native `read` のパスは Git worktree root を基準に対応付けます (相対パスは Location 基準)。root を確認できない、root 外、規定外のパスは対応付けできず `scope=UNKNOWN` です。計画の観測が欠落し得る場合 (読み取り記録の上限 8 件超過、イベントバッファ満杯後の計画 read、レポート生成中の候補変化) も一意性を示せないため `PLAN_OBSERVATION_INCOMPLETE` で `UNKNOWN` です。存在するだけの計画、更新日時・ファイル名・最新 Commit による自動選択、自然言語からの推測は行いません。候補が 2 件以上のときは選ばず `scope=UNKNOWN` + `PLAN_SCOPE_AMBIGUOUS`、候補が無い・解釈できないときは `PLAN_SCOPE_UNAVAILABLE` です。ON 前から存在する計画を読んでも、その計画自体は ON 以降の変更として計上しません。Epoch 中に作成された計画ファイル自体は、スコープ判定の対象から除きます (変更数には含まれます)。
+Native `read` のパスは Git worktree root を基準に対応付けます (相対パスは Location 基準で、計画かどうかの判定前に解決します)。root を確認できない、root 外、規定外のパスは対応付けできず `scope=UNKNOWN` です。計画の観測が欠落し得る場合 (読み取り記録の上限 8 件超過、イベントバッファ満杯後の計画 read、レポート生成中の候補変化) も一意性を示せないため `PLAN_OBSERVATION_INCOMPLETE` で `UNKNOWN` です。存在するだけの計画、更新日時・ファイル名・最新 Commit による自動選択、自然言語からの推測は行いません。候補が 2 件以上のときは選ばず `scope=UNKNOWN` + `PLAN_SCOPE_AMBIGUOUS`、候補が無い・解釈できないときは `PLAN_SCOPE_UNAVAILABLE` です。ON 前から存在する計画を読んでも、その計画自体は ON 以降の変更として計上しません。Epoch 中に作成された計画ファイル自体は、スコープ判定の対象から除きます (変更数には含まれます)。
 
 計画ファイルは Superpowers writing-plans の形式 (`- Create: \`path\`` / `- Modify: \`path:行範囲\`` / `- Test: \`path\``) だけを解釈します。宣言行の後ろに注釈や複数パスが付いている、パスが不正・曖昧な行が 1 つでもある計画は、全体を `UNKNOWN` にします。計画のスコープは「観測された候補範囲」であり、Human Owner の正式な承認範囲ではありません。計画が無い小規模な開発では `UNKNOWN` のままです。
 

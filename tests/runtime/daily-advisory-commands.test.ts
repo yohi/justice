@@ -56,7 +56,7 @@ function setup(
   const hooks = new Map<string, (i: unknown) => void | Promise<void>>();
   const shown: Array<{ sessionId: string; text: string }> = [];
   const disposals: string[] = [];
-  const sessions = createAdvisorySessions();
+  const sessions = createAdvisorySessions({ directory: opts.directory ?? DIR });
   const spies = {
     turnOn: vi.spyOn(sessions, "turnOn"),
     turnOff: vi.spyOn(sessions, "turnOff"),
@@ -787,6 +787,19 @@ describe("registerAdvisoryService", () => {
           expect(text).toContain("scope=UNKNOWN");
         }
       });
+    });
+
+    it("a Location-relative read from a docs subdirectory is a candidate and blocks a lone touched plan", async () => {
+      const LOC = "/repo/docs/superpowers";
+      const t = setup({ readPlan: async () => PLAN_TEXT, directory: LOC, root: DIR });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, "plans/b.md", "r1");
+      t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.last()).toContain("scope=UNKNOWN");
+      expect(t.last()).toContain("PLAN_SCOPE_AMBIGUOUS");
+      expect(t.readPlan).not.toHaveBeenCalled();
     });
 
     describe("candidate completeness and async changes (F-003)", () => {

@@ -3,6 +3,7 @@
 // RUNTIME layer: per-session in-memory state for Daily Advisory (epochs, isolation,
 // bounded event buffer). Structural typing only; no host plugin types. Never stores
 // command text, args, or outputs. `observe` never throws.
+import { isAbsolute, resolve } from "node:path";
 import {
   deriveExecutionOutcome,
   identifyTestRunner,
@@ -17,6 +18,8 @@ import { isGitUnavailableReason, type GitUnavailableReason } from "./daily-advis
 export const ADVISORY_BUFFER_CAP = 512;
 export const ADVISORY_PLAN_READ_CAP = 8;
 const PLAN_READ_PATH_MAX = 512;
+/** Output beyond this is not scanned for a result line (completeness cannot be shown). */
+const OUTPUT_SCAN_MAX_CHARS = 1_048_576;
 
 export type AdvisoryEvent = Readonly<{
   callId: string;
@@ -130,19 +133,22 @@ function cloneFrozen(value: unknown, seen: WeakMap<object, unknown> = new WeakMa
   return Object.freeze(copy);
 }
 
-const OUTPUT_TAIL_CHARS = 16_384;
-
-function planPathOf(rawInput: unknown): string | undefined {
-  const path = isRecord(rawInput) ? rawInput["path"] : undefined;
+/**
+ * A relative Native `read` path is relative to the Location directory, so it is resolved (lexically)
+ * BEFORE the plan-shape check; otherwise `plans/b.md` under `docs/superpowers` would be missed.
+ * The resolved path is what is kept, so relative and absolute reads of one plan deduplicate.
+ */
+function planPathOf(rawInput: unknown, directory: string | undefined): string | undefined {
+  const raw = isRecord(rawInput) ? rawInput["path"] : undefined;
   if (
-    typeof path !== "string" ||
-    path.length === 0 ||
-    path.length > PLAN_READ_PATH_MAX ||
-    path.includes("\0") ||
-    !path.endsWith(".md") ||
-    !path.includes("docs/superpowers/plans/")
+    typeof raw !== "string" ||
+    raw.length === 0 ||
+    raw.length > PLAN_READ_PATH_MAX ||
+    raw.includes("\0")
   )
     return undefined;
+  const path = directory !== undefined && !isAbsolute(raw) ? resolve(directory, raw) : raw;
+  if (!path.endsWith(".md") || !path.includes("docs/superpowers/plans/")) return undefined;
   return path;
 }
 
@@ -152,9 +158,10 @@ function noteUnrecordablePlanRead(
   callId: string,
   tool: string,
   rawInput: unknown,
+  directory: string | undefined,
 ): void {
   if (tool !== "read" || state.indexByCallId.has(callId)) return;
-  if (state.events.length >= ADVISORY_BUFFER_CAP && planPathOf(rawInput) !== undefined) {
+  if (state.events.length >= ADVISORY_BUFFER_CAP && planPathOf(rawInput, directory) !== undefined) {
     state.planObservationIncomplete = true;
   }
 }
@@ -166,11 +173,12 @@ function noteCompletedPlanRead(
   tool: string,
   rawInput: unknown,
   status: unknown,
+  directory: string | undefined,
 ): void {
   if (tool !== "read" || status !== "completed") return;
   const index = state.indexByCallId.get(callId);
   if (index === undefined || state.events[index]?.outcome !== null) return;
-  const path = planPathOf(rawInput);
+  const path = planPathOf(rawInput, directory);
   if (path === undefined || state.planReads.includes(path)) return;
   if (state.planReads.length >= ADVISORY_PLAN_READ_CAP) {
     state.planObservationIncomplete = true;
@@ -225,12 +233,18 @@ function resolveOutcome(
       (isRecord(metadata) && typeof metadata["signal"] === "string") ||
       ownString(structured, "signal") !== undefined,
   };
+  // Completeness: a Host-truncated or oversized output may hide (or fake) the real result line.
+  const hostTruncated = isRecord(metadata) && metadata["truncated"] === true;
   const text = ownString(structured, "output");
-  const tail = text === undefined ? undefined : text.slice(-OUTPUT_TAIL_CHARS);
-  return deriveExecutionOutcome(runner, evidence, summarizeRunnerOutput(runner, tail));
+  const scannable =
+    text === undefined || hostTruncated || text.length > OUTPUT_SCAN_MAX_CHARS ? undefined : text;
+  return deriveExecutionOutcome(runner, evidence, summarizeRunnerOutput(runner, scannable));
 }
 
-export function createAdvisorySessions(): AdvisorySessions {
+export function createAdvisorySessions(
+  options: Readonly<{ directory?: string }> = {},
+): AdvisorySessions {
+  const directory = options.directory;
   const states = new Map<string, SessionState>();
   const epochCounters = new Map<string, number>();
 
@@ -329,8 +343,8 @@ export function createAdvisorySessions(): AdvisorySessions {
         const runner =
           commandRunner ??
           (phase === "AFTER" && tool === "shell" && command === undefined ? knownRunner : undefined);
-        if (phase === "BEFORE") noteUnrecordablePlanRead(state, callId, tool, rawInput);
-        if (phase === "AFTER") noteCompletedPlanRead(state, callId, tool, rawInput, input["status"]);
+        if (phase === "BEFORE") noteUnrecordablePlanRead(state, callId, tool, rawInput, directory);
+        if (phase === "AFTER") noteCompletedPlanRead(state, callId, tool, rawInput, input["status"], directory);
         const kind = runner === undefined || runner === null ? "OTHER" : "TEST";
         if (phase === "BEFORE") {
           record(state, { callId, tool, kind, outcome: null }, phase, commandRunner ?? undefined);
