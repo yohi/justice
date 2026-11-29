@@ -7,7 +7,7 @@ import {
   classifyTestCommand,
   type TestOutcome,
 } from "../core/daily-advisory/classify";
-import type { GitUnavailableReason } from "./daily-advisory-report";
+import { isGitUnavailableReason, type GitUnavailableReason } from "./daily-advisory-report";
 
 export const ADVISORY_BUFFER_CAP = 512;
 
@@ -50,6 +50,15 @@ type SessionState = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function unavailableBaseline(reason: unknown): Readonly<{
+  state: "UNAVAILABLE";
+  reason?: GitUnavailableReason;
+}> {
+  return isGitUnavailableReason(reason)
+    ? { state: "UNAVAILABLE", reason }
+    : { state: "UNAVAILABLE" };
 }
 
 function readonlyMapView(source: Map<unknown, unknown>): ReadonlyMap<unknown, unknown> {
@@ -130,6 +139,10 @@ export function createAdvisorySessions(): AdvisorySessions {
     turnOn(sessionId: string, baseline: unknown): void {
       const epoch = (epochCounters.get(sessionId) ?? 0) + 1;
       epochCounters.set(sessionId, epoch);
+      const safeBaseline =
+        isRecord(baseline) && baseline["state"] === "UNAVAILABLE"
+          ? unavailableBaseline(baseline["reason"])
+          : baseline;
       const overlapsAnotherSession = [...states.keys()].some((id) => id !== sessionId);
       if (overlapsAnotherSession) {
         for (const [id, state] of states) {
@@ -138,7 +151,7 @@ export function createAdvisorySessions(): AdvisorySessions {
       }
       states.set(sessionId, {
         epoch,
-        baseline: cloneFrozen(baseline),
+        baseline: cloneFrozen(safeBaseline),
         events: [],
         indexByCallId: new Map(),
         truncated: false,
@@ -150,9 +163,7 @@ export function createAdvisorySessions(): AdvisorySessions {
     invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void {
       const state = states.get(sessionId);
       if (state === undefined || state.epoch !== epoch) return;
-      state.baseline = Object.freeze(
-        reason === undefined ? { state: "UNAVAILABLE" } : { state: "UNAVAILABLE", reason },
-      );
+      state.baseline = Object.freeze(unavailableBaseline(reason));
     },
 
     turnOff(sessionId: string): void {

@@ -6,7 +6,7 @@
 
 **Architecture:** Keep the current Git snapshot and command boundaries. Distinguish deadline expiry from signal aborts in snapshot checks, and validate untrusted unavailable reasons with the existing allowlist.
 
-**Tech Stack:** TypeScript, Node.js test runner, existing runtime tests.
+**Tech Stack:** TypeScript, Bun, Vitest, existing runtime tests.
 
 **Spec:** `docs/superpowers/specs/2026-11-29-advisory-baseline-validation-design.md`
 
@@ -20,8 +20,8 @@
 
 - Manual abort during the final hash pass: must remain unclassified rather than become `GIT_TIMEOUT`.
 - Manual abort between files: must not become `GIT_TIMEOUT` unless the internal deadline elapsed.
-- Missing, non-string, or unknown unavailable reason in a baseline: must display `GIT_UNAVAILABLE`.
-- Malformed confirmation snapshot reason passed to `invalidateBaseline`: must not be emitted verbatim.
+- Missing, non-string, or unknown unavailable reason in either baseline or current Git snapshot: must display only `GIT_UNAVAILABLE`.
+- Malformed initial or confirmation snapshot reason: must be omitted from the stored baseline and never emitted verbatim.
 - Valid allowlisted reason and timeout abort: existing output must remain unchanged.
 
 ---
@@ -30,53 +30,56 @@
 
 **Files:**
 - Modify: `src/runtime/daily-advisory-report.ts`
-- Test: `tests/runtime/daily-advisory-report.test.ts` (or the existing test file covering `createAdvisoryGitPort`)
+- Test: `tests/runtime/daily-advisory-report.test.ts`
 
 **Interfaces:**
-- Consumes: existing `timeoutReason(signal)` helper and `SNAPSHOT_DEADLINE_MS`.
-- Produces: snapshot deadline checks return `GIT_TIMEOUT` only for elapsed deadline or timeout-caused abort.
+- Consumes: existing `interrupted()`, `interruptionReason()`, and `hashFile()` helpers.
+- Produces: interrupted snapshot work returns before hash or Git-state comparisons can misclassify it as `SNAPSHOT_UNSTABLE`.
 
 - [x] **Step 1: Write the failing regression test**
 
-Test a manually aborted signal during `reader.read()` after `git status` completes; assert `snapshot()` returns `UNAVAILABLE` without reason, not `GIT_TIMEOUT`. Also pin an already-expired internal deadline as `GIT_TIMEOUT`.
+Test a manually aborted signal during `reader.read()` in the final hash pass; assert `snapshot()` returns `{ state: "UNAVAILABLE" }` without a reason. Retain the first-pass manual-abort and elapsed-deadline tests.
 
 - [x] **Step 2: Run the focused test and confirm the manual-abort case fails**
 
-Run the repository's focused test command for the report runtime tests.
+Run `devcontainer exec --workspace-folder . bun run vitest run tests/runtime/daily-advisory-report.test.ts`; confirm the final-pass abort fails with `SNAPSHOT_UNSTABLE` before the fix.
 
 - [x] **Step 3: Separate deadline expiry from abort classification**
 
-At all four `overDeadline()` call sites, preserve `GIT_TIMEOUT` for elapsed deadline, but use `timeoutReason(signal)` when only the signal is aborted.
+Use `interrupted()` immediately after `await hashFile(...)` in both hash passes and after the `statusAfter`/`headAfter` reads, before returning `SNAPSHOT_UNSTABLE`. Use `interruptionReason()` so elapsed deadlines remain `GIT_TIMEOUT` while manual aborts without a timeout reason stay unclassified.
 
 - [x] **Step 4: Run focused tests and confirm both cases pass**
 
-Run the same focused test command; both the regression and timeout cases must pass.
+Run `devcontainer exec --workspace-folder . bun run vitest run tests/runtime/daily-advisory-report.test.ts`; the final-pass manual abort must be unclassified and the elapsed-deadline test must remain `GIT_TIMEOUT`.
 
 ### Task 2: Validate unavailable reasons at command boundaries
 
 **Files:**
-- Modify: `src/runtime/daily-advisory-commands.ts`
+- Modify: `src/runtime/daily-advisory-report.ts`
+- Modify: `src/runtime/daily-advisory-session.ts`
+- Test: `tests/runtime/daily-advisory-report.test.ts`
+- Test: `tests/runtime/daily-advisory-session.test.ts`
 - Test: `tests/runtime/daily-advisory-commands.test.ts`
 
 **Interfaces:**
 - Consumes: `isGitUnavailableReason()` from `daily-advisory-report.ts`.
-- Produces: baseline failure and status text use `GIT_UNAVAILABLE` for invalid unavailable reasons.
+- Produces: report reasons, stored invalidated baselines, and command output never expose a reason outside the allowlist.
 
 - [x] **Step 1: Write failing malformed-reason tests**
 
-Cover a baseline with a non-string/unknown `reason` in `/justice-status`, and a malformed confirmation snapshot flowing through `invalidateBaseline` and `/justice-on`; assert neither output contains the untrusted value and both use `GIT_UNAVAILABLE`.
+Cover an unknown `nowGit.reason` in `buildAdvisoryReport()` and `/justice-report`, and unknown reasons passed to both `turnOn()` and `invalidateBaseline()`; assert the report uses `GIT_UNAVAILABLE` and the session stores unavailable baselines without invalid reasons. Retain existing malformed baseline and `/justice-status` coverage.
 
 - [x] **Step 2: Run focused tests and confirm they fail**
 
-Run `tests/runtime/daily-advisory-commands.test.ts` with the repository's test runner.
+Run `devcontainer exec --workspace-folder . bun run vitest run tests/runtime/daily-advisory-report.test.ts tests/runtime/daily-advisory-session.test.ts tests/runtime/daily-advisory-commands.test.ts`; confirm the new report and session cases fail before the fix.
 
 - [x] **Step 3: Validate reasons before display**
 
-Use `isGitUnavailableReason()` in `baselineFailureReason()` and `/justice-status`; retain the fallback for absent or invalid reasons.
+Use `isGitUnavailableReason()` for unavailable reasons from both `baseline` and `nowGit` in `buildAdvisoryReport()`. Normalize invalid values to unavailable baselines without a reason in `turnOn()` and `invalidateBaseline()`. Preserve the existing safe fallbacks in `baselineFailureReason()` and `/justice-status`.
 
 - [x] **Step 4: Run focused tests and confirm they pass**
 
-Run the same test file.
+Run the same focused command from Step 2; the report, session, and command tests must pass.
 
 ### Task 3: Full verification and delivery
 
@@ -85,7 +88,7 @@ Run the same test file.
 
 - [x] **Step 1: Run relevant runtime tests and project checks**
 
-Run the focused report and command tests, then the repository's prescribed typecheck/lint/test checks for the touched scope.
+Run the focused tests, then run `devcontainer exec --workspace-folder . bun run test`, `devcontainer exec --workspace-folder . bun run typecheck`, `devcontainer exec --workspace-folder . bun run lint`, and `devcontainer exec --workspace-folder . bun run build`. Full tests pass (207 files, 3483 tests; 2 files and 7 tests skipped); lint exits 0 with existing warnings. Typecheck and build are blocked by the devcontainer's missing `@opencode/plugin` dependency.
 
 - [x] **Step 2: Review the final diff**
 

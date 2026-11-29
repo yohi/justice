@@ -231,7 +231,7 @@ export function buildAdvisoryReport(
   } else if (baseline.state === "UNAVAILABLE" || nowGit.state === "UNAVAILABLE") {
     add("GIT_UNAVAILABLE");
     for (const side of [baseline, nowGit]) {
-      if (side.state === "UNAVAILABLE" && side.reason !== undefined) add(side.reason);
+      if (side.state === "UNAVAILABLE" && isGitUnavailableReason(side.reason)) add(side.reason);
     }
     attributable = false;
   } else {
@@ -660,6 +660,7 @@ export function createAdvisoryGitPort(
             continue;
           }
           const hash = await hashFile(reader, join(top, safe), signal);
+          if (interrupted()) return unavailable(interruptionReason());
           if (hash === "UNSTABLE") return unavailable("SNAPSHOT_UNSTABLE");
           if (hash === "ABSENT" && !parsedStatus.knownAbsentPaths.has(raw)) {
             return unavailable("SNAPSHOT_UNSTABLE");
@@ -675,6 +676,7 @@ export function createAdvisoryGitPort(
           const firstHash = files.get(safe);
           if (firstHash === undefined) return unavailable();
           const secondHash = await hashFile(reader, join(top, safe), signal);
+          if (interrupted()) return unavailable(interruptionReason());
           if (
             secondHash === "UNSTABLE" ||
             (secondHash === "ABSENT" && !parsedStatus.knownAbsentPaths.has(raw)) ||
@@ -687,6 +689,7 @@ export function createAdvisoryGitPort(
           runner("git", STATUS_ARGS, options),
           runner("git", HEAD_ARGS, options),
         ]);
+        if (interrupted()) return unavailable(interruptionReason());
         if (statusAfter !== status || headAfter.trim() !== head)
           return unavailable("SNAPSHOT_UNSTABLE");
         if (interrupted()) return unavailable(interruptionReason());

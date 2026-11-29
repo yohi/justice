@@ -168,6 +168,18 @@ describe("buildAdvisoryReport", () => {
     expect(b.changeSet.attribution).toBe("UNKNOWN");
   });
 
+  it("does not expose an unknown reason from the current Git snapshot", () => {
+    const report = buildAdvisoryReport(
+      snap(),
+      { state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" } as unknown as GitSnapshot,
+      null,
+    );
+
+    expect(report.reasons).toContain("GIT_UNAVAILABLE");
+    expect(report.reasons).not.toContain("UNTRUSTED_REASON");
+    expect(formatAdvisoryReport(report)).not.toContain("UNTRUSTED_REASON");
+  });
+
   it("baseline narrowing failure -> UNKNOWN with BASELINE_UNAVAILABLE", () => {
     for (const baseline of [
       undefined,
@@ -498,6 +510,28 @@ describe("createAdvisoryGitPort", () => {
         read: () => {
           controller.abort();
           return Promise.reject(new Error("manual abort"));
+        },
+      },
+    });
+
+    expect(await port.snapshot(controller.signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("manual abort during the final hash pass stays unclassified", async () => {
+    const controller = new AbortController();
+    const baseReader = reader({ "a.ts": "A" });
+    let reads = 0;
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerFor(porcelain("?? a.ts")),
+      reader: {
+        ...baseReader,
+        read: (path, maxBytes, signal) => {
+          reads += 1;
+          if (reads === 2) {
+            controller.abort();
+            return Promise.reject(new Error("manual abort during final hash pass"));
+          }
+          return baseReader.read(path, maxBytes, signal);
         },
       },
     });

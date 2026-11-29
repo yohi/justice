@@ -322,6 +322,20 @@ describe("registerAdvisoryCommands", () => {
     expect(t.last()).not.toContain("UNTRUSTED_REASON");
   });
 
+  it("uses a generic reason for an unknown current snapshot reason in report", async () => {
+    const t = setup({
+      git: async () =>
+        ({ state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" }) as unknown as GitSnapshot,
+    });
+    t.sessions.turnOn("A", okGit());
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-report", "A");
+
+    expect(t.last()).toContain("reasons=GIT_UNAVAILABLE");
+    expect(t.last()).not.toContain("UNTRUSTED_REASON");
+  });
+
   it("uses the generic reason when the stored baseline is malformed", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
     vi.spyOn(t.sessions, "snapshot").mockReturnValue({
