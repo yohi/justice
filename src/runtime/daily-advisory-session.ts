@@ -7,6 +7,7 @@ import {
   classifyTestCommand,
   type TestOutcome,
 } from "../core/daily-advisory/classify";
+import type { GitUnavailableReason } from "./daily-advisory-report";
 
 export const ADVISORY_BUFFER_CAP = 512;
 
@@ -30,7 +31,8 @@ export type EpochSnapshot = Readonly<{
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
   turnOn(sessionId: string, baseline: unknown): void;
-  invalidateBaseline(sessionId: string, epoch: number): void;
+  /** `reason` is a fixed git reason code; omit it when the cause is unclassified. */
+  invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void;
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
@@ -145,10 +147,12 @@ export function createAdvisorySessions(): AdvisorySessions {
       });
     },
 
-    invalidateBaseline(sessionId: string, epoch: number): void {
+    invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void {
       const state = states.get(sessionId);
       if (state === undefined || state.epoch !== epoch) return;
-      state.baseline = Object.freeze({ state: "UNAVAILABLE" });
+      state.baseline = Object.freeze(
+        reason === undefined ? { state: "UNAVAILABLE" } : { state: "UNAVAILABLE", reason },
+      );
     },
 
     turnOff(sessionId: string): void {

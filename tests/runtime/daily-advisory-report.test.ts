@@ -485,7 +485,7 @@ describe("createAdvisoryGitPort", () => {
         return t;
       },
     });
-    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "GIT_TIMEOUT" });
   });
 
   it("drops unsafe paths and counts them", async () => {
@@ -575,7 +575,7 @@ describe("createAdvisoryGitPort", () => {
       reader: reader({}),
     });
 
-    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "SNAPSHOT_UNSTABLE" });
   });
 
   it("keeps a confirmed worktree deletion distinct from an untracked path disappearance", async () => {
@@ -596,7 +596,7 @@ describe("createAdvisoryGitPort", () => {
       reader: reader({ "a.ts": "content" }),
     });
 
-    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "SNAPSHOT_UNSTABLE" });
   });
 
   it("returns UNAVAILABLE when a dirty file changes during hashing without changing Git status", async () => {
@@ -620,7 +620,7 @@ describe("createAdvisoryGitPort", () => {
       reader,
     });
 
-    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "SNAPSHOT_UNSTABLE" });
   });
 
   it("returns UNAVAILABLE when a dirty file changes between baseline passes", async () => {
@@ -645,7 +645,7 @@ describe("createAdvisoryGitPort", () => {
       reader,
     });
 
-    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "SNAPSHOT_UNSTABLE" });
   });
 
   it("returns UNAVAILABLE when the Git index differs from HEAD", async () => {
@@ -653,7 +653,7 @@ describe("createAdvisoryGitPort", () => {
       runner: runnerFor(porcelain("M  staged.ts")),
       reader: reader({ "staged.ts": "worktree" }),
     });
-    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE" });
+    expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "STAGED_CHANGES_PRESENT" });
   });
 
   describe("readPlanFile", () => {
@@ -863,15 +863,79 @@ describe("createAdvisoryGitPort", () => {
     }
   });
 
-  it("returns UNAVAILABLE when the default git runner cannot find a repository", async () => {
+  it("returns NOT_GIT_REPOSITORY when the default git runner cannot find a repository", async () => {
     const root = await mkdtemp(join(tmpdir(), "justice-advisory-not-git-"));
     try {
       expect(await createAdvisoryGitPort(root).snapshot(new AbortController().signal)).toEqual({
         state: "UNAVAILABLE",
+        reason: "NOT_GIT_REPOSITORY",
       });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
   /* eslint-enable security/detect-non-literal-fs-filename */
+
+  describe("fixed git failure reason classification", () => {
+    const failWith = (extra: Record<string, unknown>): AdvisoryGitRunner => () =>
+      Promise.reject(Object.assign(new Error("git failed"), extra));
+    const shot = (runner: AdvisoryGitRunner): Promise<GitSnapshot> =>
+      createAdvisoryGitPort("/repo", { runner, reader: reader({}) }).snapshot(signal);
+
+    it("classifies a killed (timed out) git process as GIT_TIMEOUT", async () => {
+      expect(await shot(failWith({ killed: true }))).toEqual({
+        state: "UNAVAILABLE",
+        reason: "GIT_TIMEOUT",
+      });
+    });
+
+    it("classifies a timeout-aborted signal as GIT_TIMEOUT but a manual abort as unclassified", async () => {
+      const timed = AbortSignal.abort(new DOMException("t", "TimeoutError"));
+      expect(
+        await createAdvisoryGitPort("/repo", { runner: runnerFor(""), reader: reader({}) }).snapshot(timed),
+      ).toEqual({ state: "UNAVAILABLE", reason: "GIT_TIMEOUT" });
+      const manual = new AbortController();
+      manual.abort();
+      expect(
+        await createAdvisoryGitPort("/repo", { runner: runnerFor(""), reader: reader({}) }).snapshot(
+          manual.signal,
+        ),
+      ).toEqual({ state: "UNAVAILABLE" });
+    });
+
+    it("never guesses: unknown stderr degrades to an unclassified UNAVAILABLE", async () => {
+      expect(await shot(failWith({ gitStderr: "fatal: something unexpected /home/u/secret" }))).toEqual({
+        state: "UNAVAILABLE",
+      });
+    });
+
+    it("classifies HEAD failure with the unborn-HEAD message as UNBORN_HEAD only", async () => {
+      let call = 0;
+      const runner: AdvisoryGitRunner = () => {
+        call += 1;
+        if (call === 1) return Promise.resolve("/repo\n");
+        return Promise.reject(
+          Object.assign(new Error("x"), { gitStderr: "fatal: ambiguous argument 'HEAD': unknown revision" }),
+        );
+      };
+      expect(await shot(runner)).toEqual({ state: "UNAVAILABLE", reason: "UNBORN_HEAD" });
+    });
+
+    it("does not leak stderr or paths in the snapshot", async () => {
+      const s = await shot(failWith({ gitStderr: "fatal: not a git repository: /home/u/secret" }));
+      expect(JSON.stringify(s)).not.toContain("/home/u");
+      expect(JSON.stringify(s)).not.toContain("secret");
+    });
+
+    it("report carries GIT_UNAVAILABLE plus the specific reason from baseline or now", () => {
+      const r = buildAdvisoryReport(
+        snap({ baseline: { state: "UNAVAILABLE", reason: "UNBORN_HEAD" } }),
+        { state: "UNAVAILABLE", reason: "STAGED_CHANGES_PRESENT" },
+        null,
+      );
+      expect(r.reasons).toEqual(
+        expect.arrayContaining(["GIT_UNAVAILABLE", "UNBORN_HEAD", "STAGED_CHANGES_PRESENT"]),
+      );
+    });
+  });
 });

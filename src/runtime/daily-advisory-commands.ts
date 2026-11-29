@@ -163,6 +163,13 @@ async function computePlanScope(
   }
 }
 
+/** Fixed reason code for an unconfirmed baseline; unclassifiable causes stay GIT_UNAVAILABLE. */
+function baselineFailureReason(baseline: unknown): string {
+  if (isGitSnapshot(baseline) && baseline.state === "UNAVAILABLE")
+    return baseline.reason ?? "GIT_UNAVAILABLE";
+  return "GIT_UNAVAILABLE";
+}
+
 export async function registerAdvisoryCommands(
   context: AdvisoryCommandContext,
   deps: AdvisoryCommandDeps,
@@ -248,7 +255,12 @@ export async function registerAdvisoryCommands(
         if (sameGitSnapshot(baseline, confirmation)) {
           baselineConfirmed = true;
         } else {
-          sessions.invalidateBaseline(sessionId, activated.epoch);
+          // Differing reads are a verified instability; a failed confirmation keeps its own (or no) reason.
+          sessions.invalidateBaseline(
+            sessionId,
+            activated.epoch,
+            confirmation.state === "UNAVAILABLE" ? confirmation.reason : "SNAPSHOT_UNSTABLE",
+          );
         }
       }
       return [
@@ -256,7 +268,7 @@ export async function registerAdvisoryCommands(
         "Changes made before ON are not attributed.",
         baselineConfirmed
           ? "baseline=OK"
-          : "baseline=UNAVAILABLE (attribution will be UNKNOWN)",
+          : `baseline=UNAVAILABLE (reason=${baselineFailureReason(sessions.snapshot(sessionId)?.baseline ?? baseline)}; attribution will be UNKNOWN)`,
       ].join("\n");
     },
     "justice-off": async (sessionId) => {
@@ -275,7 +287,7 @@ export async function registerAdvisoryCommands(
           reason = "BASELINE_UNAVAILABLE";
         } else if (baseline.state === "UNAVAILABLE") {
           state = "UNAVAILABLE";
-          reason = "GIT_UNAVAILABLE";
+          reason = baseline.reason ?? "GIT_UNAVAILABLE";
         } else {
           state = "READY";
           reason = "NONE";
