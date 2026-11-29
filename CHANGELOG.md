@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## [6.0.0-rc.3](https://github.com/yohi/justice/compare/v6.0.0-rc.2...v6.0.0-rc.3) (2026-11-29)
+
+
+### Features
+
+* **daily-advisory:** Git取得不能の理由を固定コードで分類して表示する ([9991e9d](https://github.com/yohi/justice/commit/9991e9d88164e8d3973c9ba3edde8762f1f75a4d)), closes [#418](https://github.com/yohi/justice/issues/418)
+* **daily-advisory:** Git取得不能の理由を固定コードで分類して表示する ([#418](https://github.com/yohi/justice/issues/418) 1/2) ([aa30850](https://github.com/yohi/justice/commit/aa30850e896339e87d974dad2f7638c6d42b0c6c))
+* **v2:** Native TUI/RPCでDaily Advisoryの結果をLLMを介さず直接表示する ([1fac383](https://github.com/yohi/justice/commit/1fac383417916f35d072c023043560bbbea8064c)), closes [#418](https://github.com/yohi/justice/issues/418)
+* **v2:** Native TUI/RPCでDaily Advisoryの結果をLLMを介さず直接表示する ([#418](https://github.com/yohi/justice/issues/418) 2/2) ([6ab6061](https://github.com/yohi/justice/commit/6ab60613762d520e15f76f70d5daff18caf856be))
+
+
+### Bug Fixes
+
+* advisory Git理由の誤分類を防止 ([e21a872](https://github.com/yohi/justice/commit/e21a8721197ff3e77a73cb8138454c89b4501fa2))
+* advisoryのGit理由コードを検証 ([77bc7d0](https://github.com/yohi/justice/commit/77bc7d071dfa0e74dc14bbbd096386131ea8cb11))
+* classify advisory git snapshot failures safely ([0e2846f](https://github.com/yohi/justice/commit/0e2846f1e98f1b07d287be2a8fcbbf95980cda91))
+* Daily Advisoryの競合と応答境界を修正 ([3fa8f65](https://github.com/yohi/justice/commit/3fa8f65ce549c1b0f710d0dcc0d57933b0553f58))
+
 ## [6.0.0-rc.2](https://github.com/yohi/justice/compare/v6.0.0-rc.1...v6.0.0-rc.2) (2026-11-28)
 
 
