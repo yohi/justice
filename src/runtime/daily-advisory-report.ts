@@ -67,12 +67,19 @@ export const ADVISORY_REASONS = [
   "CHANGESET_INVALID",
   "UNSAFE_PATH_DROPPED",
   "PLAN_SCOPE_UNAVAILABLE",
+  "PLAN_SCOPE_AMBIGUOUS",
   "TEST_OUTCOME_UNKNOWN",
+  "TEST_EXECUTION_ERROR",
+  "TEST_COLLECTION_ERROR",
+  "TEST_NO_TESTS_RAN",
+  "TEST_RESULT_UNRECOGNIZED",
+  "TEST_NOT_FINISHED",
+  "TEST_CANCELLED",
 ] as const;
 export type AdvisoryReason = (typeof ADVISORY_REASONS)[number];
 
 export type AdvisoryReport = Readonly<{
-  schemaVersion: "justice-daily-advisory-report-v1";
+  schemaVersion: "justice-daily-advisory-report-v2";
   state: "NOT_OBSERVED" | "LIMITED";
   advisoryOnly: true;
   trustLevel: "OBSERVED";
@@ -80,10 +87,19 @@ export type AdvisoryReport = Readonly<{
   ownerAuthorityStatus: "NOT_PROVEN";
   coverageCompleteness: "NOT_ESTABLISHED";
   taskBoundary: "UNKNOWN";
+  /** Whether any test-runner invocation was recorded in this epoch (not whether it passed). */
+  testObservation: "NOT_OBSERVED" | "OBSERVED";
+  /**
+   * Counts are test-COMMAND invocations in this epoch, not individual test cases. `sequence` is the
+   * order in which the invocations STARTED (most recent entries only); it proves no TDD causality.
+   */
   redGreen: Readonly<{
     red: number;
     green: number;
+    executionErrors: number;
+    unknown: number;
     state: "OBSERVED" | "NOT_OBSERVED" | "UNKNOWN";
+    sequence: ReadonlyArray<"RED" | "GREEN" | "EXECUTION_ERROR" | "UNKNOWN">;
   }>;
   scope: "WITHIN_SCOPE" | "OUTSIDE_SCOPE" | "UNKNOWN";
   changeSet: Readonly<{
@@ -170,13 +186,28 @@ export function computeTouchedPaths(
   return touchedPathsForOk(baseline, nowGit);
 }
 
+const SEQUENCE_CAP = 16;
+const OUTCOME_REASONS: ReadonlyArray<AdvisoryReason> = [
+  "TEST_EXECUTION_ERROR",
+  "TEST_COLLECTION_ERROR",
+  "TEST_NO_TESTS_RAN",
+  "TEST_RESULT_UNRECOGNIZED",
+  "TEST_NOT_FINISHED",
+  "TEST_CANCELLED",
+];
+
+function isOutcomeReason(value: unknown): value is AdvisoryReason {
+  return typeof value === "string" && (OUTCOME_REASONS as ReadonlyArray<string>).includes(value);
+}
+
 export function buildAdvisoryReport(
   snapshot: EpochSnapshot | null,
   nowGit: GitSnapshot,
   planScope: ReadonlyArray<string> | null,
+  planOptions: Readonly<{ planPath?: string; planAmbiguous?: boolean }> = {},
 ): AdvisoryReport {
   const fixed = {
-    schemaVersion: "justice-daily-advisory-report-v1",
+    schemaVersion: "justice-daily-advisory-report-v2",
     advisoryOnly: true,
     trustLevel: "OBSERVED",
     formalVerdict: "UNKNOWN",
@@ -189,7 +220,15 @@ export function buildAdvisoryReport(
     return Object.freeze({
       ...fixed,
       state: "NOT_OBSERVED",
-      redGreen: Object.freeze({ red: 0, green: 0, state: "NOT_OBSERVED" }),
+      testObservation: "NOT_OBSERVED",
+      redGreen: Object.freeze({
+        red: 0,
+        green: 0,
+        executionErrors: 0,
+        unknown: 0,
+        state: "NOT_OBSERVED",
+        sequence: Object.freeze([]),
+      }),
       scope: "UNKNOWN",
       changeSet: Object.freeze({ attribution: "UNKNOWN", touchedCount: 0, preOnDirtyCount: 0 }),
       reasons: Object.freeze(["NOT_ENABLED_OR_NO_EPOCH"] as const),
@@ -203,12 +242,26 @@ export function buildAdvisoryReport(
   if (snapshot.truncated) add("BUFFER_TRUNCATED");
 
   const tests = snapshot.events.filter((e) => e.kind === "TEST");
-  const red = tests.filter((e) => e.outcome === "RED").length;
-  const green = tests.filter((e) => e.outcome === "GREEN").length;
-  const anyUnknown = tests.some((e) => e.outcome === null || e.outcome === "UNKNOWN");
-  if (anyUnknown) add("TEST_OUTCOME_UNKNOWN");
+  const sequence = tests.map((e) =>
+    e.outcome === "RED" || e.outcome === "GREEN" || e.outcome === "EXECUTION_ERROR"
+      ? e.outcome
+      : ("UNKNOWN" as const),
+  );
+  const count = (o: (typeof sequence)[number]): number => sequence.filter((x) => x === o).length;
+  const red = count("RED");
+  const green = count("GREEN");
+  const executionErrors = count("EXECUTION_ERROR");
+  const unknownCount = count("UNKNOWN");
+  if (unknownCount > 0) add("TEST_OUTCOME_UNKNOWN");
+  for (const e of tests) {
+    if (isOutcomeReason(e.reason)) add(e.reason);
+  }
   const redGreenState =
-    tests.length === 0 ? "NOT_OBSERVED" : anyUnknown || snapshot.truncated ? "UNKNOWN" : "OBSERVED";
+    tests.length === 0
+      ? "NOT_OBSERVED"
+      : unknownCount > 0 || snapshot.truncated || red + green === 0
+        ? "UNKNOWN"
+        : "OBSERVED";
 
   let attributable = true;
   if (snapshot.foreignActivity) {
@@ -265,10 +318,13 @@ export function buildAdvisoryReport(
   let scope: AdvisoryReport["scope"] = "UNKNOWN";
   if (attributable) {
     if (touched.length === 0) add("NO_CHANGES_OBSERVED");
-    if (planScope === null || planScope.length === 0) add("PLAN_SCOPE_UNAVAILABLE");
-    else if (touched.length > 0) {
+    // The plan file is the scope declaration itself, so it is never an out-of-scope change.
+    const compared = touched.filter((path) => path !== planOptions.planPath);
+    if (planOptions.planAmbiguous === true) add("PLAN_SCOPE_AMBIGUOUS");
+    else if (planScope === null || planScope.length === 0) add("PLAN_SCOPE_UNAVAILABLE");
+    else if (compared.length > 0) {
       scope =
-        compareCandidatePaths(planScope, touched).comparison === "WITHIN_CANDIDATE_SCOPE"
+        compareCandidatePaths(planScope, compared).comparison === "WITHIN_CANDIDATE_SCOPE"
           ? "WITHIN_SCOPE"
           : "OUTSIDE_SCOPE";
     }
@@ -277,7 +333,15 @@ export function buildAdvisoryReport(
   return Object.freeze({
     ...fixed,
     state: "LIMITED",
-    redGreen: Object.freeze({ red, green, state: redGreenState }),
+    testObservation: tests.length === 0 ? "NOT_OBSERVED" : "OBSERVED",
+    redGreen: Object.freeze({
+      red,
+      green,
+      executionErrors,
+      unknown: unknownCount,
+      state: redGreenState,
+      sequence: Object.freeze(sequence.slice(-SEQUENCE_CAP)),
+    }),
     scope,
     changeSet: Object.freeze({
       attribution: attributable ? "ATTRIBUTED" : "UNKNOWN",
@@ -286,6 +350,11 @@ export function buildAdvisoryReport(
     }),
     reasons: Object.freeze(reasons),
   });
+}
+
+function sequencePrefix(report: AdvisoryReport): string {
+  const { red, green, executionErrors, unknown, sequence } = report.redGreen;
+  return sequence.length < red + green + executionErrors + unknown ? "..>" : "";
 }
 
 export function formatAdvisoryReport(report: AdvisoryReport): string {
@@ -297,7 +366,17 @@ export function formatAdvisoryReport(report: AdvisoryReport): string {
     `coverageCompleteness=${report.coverageCompleteness}`,
     `trustLevel=${report.trustLevel}`,
     `taskBoundary=${report.taskBoundary}`,
-    `redGreen=${report.redGreen.state} (red=${report.redGreen.red}, green=${report.redGreen.green})`,
+    `testObservation=${report.testObservation}`,
+    `redGreen=${report.redGreen.state}`,
+    ...(report.testObservation === "OBSERVED"
+      ? [
+          `red=${report.redGreen.red}`,
+          `green=${report.redGreen.green}`,
+          `executionErrors=${report.redGreen.executionErrors}`,
+          `unknown=${report.redGreen.unknown}`,
+          `testSequence=${sequencePrefix(report)}${report.redGreen.sequence.join(">")}`,
+        ]
+      : []),
     `scope=${report.scope}`,
     `changeSet=${report.changeSet.attribution} (touched=${report.changeSet.touchedCount}, preOnDirty=${report.changeSet.preOnDirtyCount})`,
     `reasons=${report.reasons.length === 0 ? "NONE" : report.reasons.join(",")}`,

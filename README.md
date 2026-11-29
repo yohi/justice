@@ -255,8 +255,8 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 - 観測 (ON 中のツールフック) と診断は分離されています。診断は `/justice-report` の実行時のみ行い、状態を変更しません。
 - 観察対象:
   - Git 作業ツリーの変更を、ON 時点のベースラインと比較します。ON より前の変更は帰属しません。
-  - テストコマンドの実行を観測します。
-  - 計画スコープは、変更された `docs/superpowers/plans/*.md` がちょうど 1 件のときのみ、その内容から取得します。
+  - テストコマンドの実行と、その結果を Native の構造化証拠から判定します (後述「テスト実行の判定」)。
+  - 計画スコープは、現在の Epoch で「変更された」または「Native `read` で読み取りが完了した」`docs/superpowers/plans/*.md` が、ちょうど 1 件のときのみ、その内容から取得します (後述「Plan Scope」)。
 - Strict Assurance との違い: Owner Package / digest / 読み取り専用マウントはありません。信頼レベルは OBSERVED で、`formalVerdict=UNKNOWN`、`ownerAuthorityStatus=NOT_PROVEN`、`coverageCompleteness=NOT_ESTABLISHED` 固定です。両モード間の昇格やフォールバックはありません。
 
 | 項目 | 値 | 意味 |
@@ -264,6 +264,51 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 | 状態 | `OFF` / `READY` / `UNAVAILABLE` | 無効 / 有効 / ベースライン取得不可など |
 | 観測 | `UNKNOWN` / `NOT_OBSERVED` | 判定不能 / 観測されていない |
 | 帰属 | `UNKNOWN` | 他セッションの活動、複数セッションが ON、HEAD の変更、読めない・多すぎるファイル。観測バッファ上限に達してテストイベントが保存されなかった場合は `redGreen=NOT_OBSERVED`、保存済みのテストイベントがある場合は `redGreen=UNKNOWN` になります。いずれもレポートは `LIMITED` です |
+
+##### テスト実行の判定 (RC4)
+
+認識する runner は、コマンドが次のいずれかで始まり、シェルの連結・パイプ・置換・リダイレクト・引用符を含まないものだけです。
+
+| runner | 認識するコマンド |
+| --- | --- |
+| Python unittest | `python -m unittest ...` / `python3 -m unittest ...` (`discover` を含む) |
+| Python pytest | `python -m pytest ...` / `python3 -m pytest ...` / `pytest ...` |
+| その他 | `bun test` / `vitest` / `cargo test` / `go test` |
+
+`npm test` / `bun run test` / `pnpm test` / `yarn test` などの package script は、名前だけではテスト実行を保証できないため認識しません。`--help` / `--version` / `--list` / `--collect-only` / `--dry-run` などの非実行オプション、`echo pytest`、`FOO=1 python3 -m unittest`、グロブ (`*`) を含む引数も認識しません。分類のために利用者のコマンドを追加実行することはありません。
+
+結果は、Host が公開する `execute.after` の構造化結果 (`status`、終了コード、`metadata`) と、ランナー自身の最終結果行から判定します。結果行は判定時にメモリ上でのみ使い、コマンド文字列・stdout/stderr は保存しません。
+
+| 判定 | 条件 |
+| --- | --- |
+| `GREEN` | 終了コード 0 かつ、ランナーの結果行が 1 件以上のテスト成功を示す |
+| `RED` | 終了コード非 0 かつ、ランナーの結果行がテスト失敗を示す |
+| `EXECUTION_ERROR` | シェルが実行できなかった (終了コード 126/127)、runner モジュールが無い (`No module named ...`)、Tool がエラーで終了した (Cancel を除く) |
+| `UNKNOWN` | 上記のいずれにも当たらない。理由コードを併記します |
+
+`UNKNOWN` の理由コード: `TEST_COLLECTION_ERROR` (import 失敗などでテストを収集できない。RED にはしません) / `TEST_NO_TESTS_RAN` (テスト 0 件) / `TEST_RESULT_UNRECOGNIZED` (結果行を解釈できない・終了コードが得られない・矛盾する) / `TEST_NOT_FINISHED` (Timeout・バックグラウンド移行・シグナル終了) / `TEST_CANCELLED` (利用者が中断)。`completed` や非 0 の終了コードだけでは判定しません。
+
+`/justice-report` の表示:
+
+- `testObservation=NOT_OBSERVED` は、テスト実行を観測していない状態です。`red` などの件数は表示しません (0 件とは区別されます)。
+- `testObservation=OBSERVED` のとき、`red` / `green` / `executionErrors` / `unknown` を表示します。これは**テストコマンドの実行回数**で、個々のテストケース数ではありません。
+- `testSequence` は、テストコマンドを**開始した順**の判定です (直近 16 件まで、超過時は先頭に `..>`)。TDD の先行・期待した失敗理由・実装との因果・REFACTOR の実施は、この表示から証明されません。`RED` は「テスト失敗を示す結果行を観測した」ことを意味し、期待した理由での失敗とは限りません。
+- `redGreen=OBSERVED` は、未判定が無く、RED または GREEN が 1 件以上あるときだけです。
+
+GREEN の限界: 終了コード 0 と成功の結果行を確認しますが、そのテストが意味のある検証かどうかは判断しません。
+
+証明の限界: 終了コードは Native の構造化証拠ですが、ランナーの結果行は Host が保証するテスト結果ではなく、テストの出力に紛れた文字列で偽装され得る派生情報です。両者が整合したときだけ RED/GREEN とし、矛盾・曖昧・解釈不能は `UNKNOWN` に縮退しますが、これは正式なテスト結果の証明ではありません。Location は Hook payload に含まれず、`NOT_PROVEN` のままです。Hook の登録に失敗した場合は警告ログのみで、レポートは `testObservation=NOT_OBSERVED` になります (「問題なし」を意味しません)。`WITHIN_SCOPE` は候補範囲との一致であり、Human Owner による認可の証明ではありません。
+
+##### Plan Scope
+
+計画スコープは、次の「観測された根拠」がある計画ファイルが**ちょうど 1 件**のときだけ取得します。
+
+- 現在の Epoch で変更された `docs/superpowers/plans/<file>.md`
+- 現在の Epoch で、Native `read` ツールによる読み取りが完了した `docs/superpowers/plans/<file>.md` (ON 前にコミット済み・未コミットのどちらでも可。パスは Location 内の相対パスまたは絶対パス)
+
+存在するだけの計画、更新日時・ファイル名・最新 Commit による自動選択、自然言語からの推測は行いません。候補が 2 件以上のときは選ばず `scope=UNKNOWN` + `PLAN_SCOPE_AMBIGUOUS`、候補が無い・解釈できないときは `PLAN_SCOPE_UNAVAILABLE` です。ON 前から存在する計画を読んでも、その計画自体は ON 以降の変更として計上しません。Epoch 中に作成された計画ファイル自体は、スコープ判定の対象から除きます (変更数には含まれます)。
+
+計画ファイルは Superpowers writing-plans の形式 (`- Create: \`path\`` / `- Modify: \`path:行範囲\`` / `- Test: \`path\``) だけを解釈します。宣言行の後ろに注釈や複数パスが付いている、パスが不正・曖昧な行が 1 つでもある計画は、全体を `UNKNOWN` にします。計画のスコープは「観測された候補範囲」であり、Human Owner の正式な承認範囲ではありません。計画が無い小規模な開発では `UNKNOWN` のままです。
 
 手動確認の手順 (TUI):
 
@@ -277,7 +322,10 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 - 実 Host (OpenCode 2.3.2) での確認は、隔離環境と Mock Provider による次の範囲に限ります: `./server` / `./tui` のロード、5 コマンドの登録 (候補の重複なし)、Native RPC、Toast / Dialog への直接表示、ON/OFF の遷移、`UNBORN_HEAD` と `baseline=OK` の表示、終了時の登録解除。この間、Mock Provider への新規リクエスト、Session の message 追加、Session Inbox への投入、synthetic イベントは増えませんでした (Host の SQLite と Mock のアクセスログで確認)。`tool.hook` による観測の実 Host 動作 (RED/GREEN の観測など) と、実 LLM を使った利用は未検証です。
 - Toast の表示領域が足りない場合に全文が切れる可能性があります。理由コードは `/justice-status` (Dialog) で確認できます。
 - Server が停止している、または Native RPC が利用できない場合、コマンドは固定文言の UNAVAILABLE を表示するだけで、代替の出力経路はありません。
-- フックは終了コードを公開しないため、RED/GREEN の結果は通常 UNKNOWN になります。
+- 終了コードは `execute.after` の構造化結果から取得できますが、終了コードだけでは RED/GREEN を判定しません。ランナー自身の結果行も必要です (後述)。結果行を解釈できない runner (`bun test` / `vitest` / `cargo test` / `go test`) は、実行は観測しても RED/GREEN は `UNKNOWN` のままです。
+- フォアグラウンドの Timeout でバックグラウンドへ移ったテストは、その後に完了しても結果を追跡しません (`TEST_NOT_FINISHED`)。
+- Cancel の実 Host 確認は、`status=error` + `metadata.interrupted=true` を確認した範囲です。
+- `python3 -m pytest` の成功・失敗の結果行解釈は、単体テストで検証しています。実 Host では pytest 未導入環境 (実行エラー) のみ確認しました。
 - 書き込みツールはフックから分類しないため、変更は Git からのみ得られます。`.gitignore` 対象のファイルは見えません。
 - S1-d は使用していません。
 - `JUSTICE_PLUGIN_VERSION` は Release Please の `extra-files` / `x-release-please-version` で更新され、package.json との一致をテストで検証します。

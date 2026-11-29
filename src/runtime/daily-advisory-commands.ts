@@ -7,7 +7,9 @@
 // returned to the caller as display text: nothing is written to the session (no prompt, no
 // synthetic message, no inbox). Every handler is fail-open: any error becomes a fixed UNAVAILABLE
 // text and nothing is thrown to the Host.
+import { isAbsolute, relative } from "node:path";
 import { extractPlanScope } from "../core/daily-advisory/classify";
+import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import {
   buildAdvisoryReport,
   computeTouchedPaths,
@@ -17,7 +19,7 @@ import {
   type AdvisoryGitPort,
   type GitSnapshot,
 } from "./daily-advisory-report";
-import type { AdvisorySessions } from "./daily-advisory-session";
+import type { AdvisorySessions, EpochSnapshot } from "./daily-advisory-session";
 import {
   ADVISORY_REJECTED_TEXT,
   ADVISORY_RPC_DEFINITION,
@@ -110,22 +112,46 @@ function sameGitSnapshot(left: GitSnapshot, right: GitSnapshot): boolean {
   return true;
 }
 
-async function computePlanScope(
+type PlanSelection =
+  | Readonly<{ state: "NONE" }>
+  | Readonly<{ state: "AMBIGUOUS" }>
+  | Readonly<{ state: "SELECTED"; path: string; scope: ReadonlyArray<string> | null }>;
+
+/** Maps a path given to the Native `read` tool to a repo-relative plan path, or null. */
+function readPathToPlan(raw: string, directory: string): string | null {
+  const relativePath = isAbsolute(raw) ? relative(directory, raw) : raw;
+  const safe = normalizeSafeRelativePath(relativePath);
+  return safe !== null && PLAN_PATH_REGEX.test(safe) ? safe : null;
+}
+
+/**
+ * A plan is the current Task's candidate only with observed evidence: it was changed in this
+ * epoch, or the agent completed a Native `read` of it in this epoch. Mere existence, name or
+ * recency never selects a plan; two or more distinct candidates are AMBIGUOUS (no pick).
+ */
+async function selectPlan(
   deps: AdvisoryCommandDeps,
-  baseline: unknown,
+  snapshot: EpochSnapshot,
   now: GitSnapshot,
   signal: AbortSignal,
-): Promise<ReadonlyArray<string> | null> {
-  if (!isGitSnapshot(baseline)) return null;
-  const touched = computeTouchedPaths(baseline, now);
-  if (touched === null) return null;
-  const plans = touched.filter((p) => PLAN_PATH_REGEX.test(p));
-  if (plans.length !== 1) return null;
+): Promise<PlanSelection> {
+  const candidates = new Set<string>();
+  if (isGitSnapshot(snapshot.baseline)) {
+    const touched = computeTouchedPaths(snapshot.baseline, now);
+    if (touched !== null) for (const p of touched) if (PLAN_PATH_REGEX.test(p)) candidates.add(p);
+  }
+  for (const raw of snapshot.planReads) {
+    const plan = readPathToPlan(raw, deps.directory);
+    if (plan !== null) candidates.add(plan);
+  }
+  if (candidates.size === 0) return { state: "NONE" };
+  if (candidates.size > 1) return { state: "AMBIGUOUS" };
+  const [path] = [...candidates] as [string];
   try {
-    const text = await deps.git.readPlanFile(plans[0] as string, signal);
-    return text === null ? null : extractPlanScope(text);
+    const text = await deps.git.readPlanFile(path, signal);
+    return { state: "SELECTED", path, scope: text === null ? null : extractPlanScope(text) };
   } catch {
-    return null;
+    return { state: "SELECTED", path, scope: null };
   }
 }
 
@@ -240,14 +266,24 @@ export async function registerAdvisoryService(
       const now = await git.snapshot(signal);
       let currentSnapshot = sessions.snapshot(sessionId);
       if (currentSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
-      const planScope =
+      const plan: PlanSelection =
         currentSnapshot === null
-          ? null
-          : await computePlanScope(deps, currentSnapshot.baseline, now, signal);
+          ? { state: "NONE" }
+          : await selectPlan(deps, currentSnapshot, now, signal);
       const latestSnapshot = sessions.snapshot(sessionId);
       if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
       currentSnapshot = latestSnapshot;
-      return formatAdvisoryReport(buildAdvisoryReport(currentSnapshot, now, planScope));
+      return formatAdvisoryReport(
+        buildAdvisoryReport(
+          currentSnapshot,
+          now,
+          plan.state === "SELECTED" ? plan.scope : null,
+          {
+            ...(plan.state === "SELECTED" ? { planPath: plan.path } : {}),
+            ...(plan.state === "AMBIGUOUS" ? { planAmbiguous: true } : {}),
+          },
+        ),
+      );
     },
     "justice-review": async (sessionId) => deps.reviewSummary(sessionId),
   };

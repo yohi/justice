@@ -604,6 +604,118 @@ describe("registerAdvisoryService", () => {
     expect(u.last()).toContain("scope=UNKNOWN");
   });
 
+  describe("plan scope selection (RC4)", () => {
+    const PLAN_TEXT = "**Files:**\n- Create: `fibonacci.py`\n- Test: `test_fibonacci.py`\n";
+    const PLAN = "docs/superpowers/plans/2026-11-29-fib.md";
+    const readEvents = (t: Harness, path: string, id = "r1"): void => {
+      const base = { tool: "read", sessionID: "A", messageID: "m", id, input: { path } };
+      t.sessions.observe(base, "BEFORE");
+      t.sessions.observe({ ...base, status: "completed", result: {} }, "AFTER");
+    };
+
+    it("plan created after ON: in-epoch plan is the scope and is not itself an out-of-scope change", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      t.gitSnapshot.mockResolvedValue(
+        okGit({ [PLAN]: "h", "fibonacci.py": "x", "test_fibonacci.py": "y" }),
+      );
+      await t.run("justice-report", "A");
+      expect(t.last()).toContain("scope=WITHIN_SCOPE");
+      expect(t.last()).toContain("touched=3");
+    });
+
+    it("plan committed before ON and read in this epoch: uses the read plan", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, PLAN);
+      t.gitSnapshot.mockResolvedValue(okGit({ "fibonacci.py": "x", "test_fibonacci.py": "y" }));
+      await t.run("justice-report", "A");
+      expect(t.readPlan).toHaveBeenCalledWith(PLAN, expect.anything());
+      expect(t.last()).toContain("scope=WITHIN_SCOPE");
+      expect(t.last()).toContain("touched=2");
+      expect(t.last()).not.toContain("PLAN_SCOPE_UNAVAILABLE");
+    });
+
+    it("absolute read path inside the location directory is accepted", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, `${DIR}/${PLAN}`);
+      t.gitSnapshot.mockResolvedValue(okGit({ "fibonacci.py": "x", "other.py": "z" }));
+      await t.run("justice-report", "A");
+      expect(t.last()).toContain("scope=OUTSIDE_SCOPE");
+    });
+
+    it("uncommitted pre-ON plan that was read is accepted without counting it as a change", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h" }));
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, PLAN);
+      t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.last()).toContain("scope=WITHIN_SCOPE");
+      expect(t.last()).toContain("touched=1");
+    });
+
+    it("a plan that merely exists (never read, not touched) is not selected", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      t.gitSnapshot.mockResolvedValue(okGit({ "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.readPlan).not.toHaveBeenCalled();
+      expect(t.last()).toContain("scope=UNKNOWN");
+      expect(t.last()).toContain("PLAN_SCOPE_UNAVAILABLE");
+    });
+
+    it("several candidate plans (touched + read, or two reads) stay UNKNOWN as ambiguous", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, "docs/superpowers/plans/old-task.md", "r1");
+      readEvents(t, PLAN, "r2");
+      t.gitSnapshot.mockResolvedValue(okGit({ "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.readPlan).not.toHaveBeenCalled();
+      expect(t.last()).toContain("scope=UNKNOWN");
+      expect(t.last()).toContain("PLAN_SCOPE_AMBIGUOUS");
+
+      const u = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(u.context, u.deps);
+      await u.run("justice-on", "A");
+      readEvents(u, "docs/superpowers/plans/old-task.md");
+      u.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+      await u.run("justice-report", "A");
+      expect(u.last()).toContain("PLAN_SCOPE_AMBIGUOUS");
+      expect(u.last()).toContain("scope=UNKNOWN");
+    });
+
+    it("unsafe or foreign read paths are ignored", async () => {
+      const t = setup({ readPlan: async () => PLAN_TEXT });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, "/elsewhere/docs/superpowers/plans/x.md", "r1");
+      readEvents(t, "docs/superpowers/plans/../../../x.md", "r2");
+      t.gitSnapshot.mockResolvedValue(okGit({ "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.readPlan).not.toHaveBeenCalled();
+      expect(t.last()).toContain("PLAN_SCOPE_UNAVAILABLE");
+    });
+
+    it("unparsable plan stays UNKNOWN", async () => {
+      const t = setup({ readPlan: async () => "# no declarations" });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      readEvents(t, PLAN);
+      t.gitSnapshot.mockResolvedValue(okGit({ "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.last()).toContain("scope=UNKNOWN");
+    });
+  });
+
   it("keeps the report available with unknown scope when reading the candidate plan fails", async () => {
     const t = setup({
       readPlan: async () => {

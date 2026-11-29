@@ -191,11 +191,17 @@ describe("createAdvisorySessions", () => {
     );
 
     expect(s.snapshot("a")?.events).toEqual([
-      { callId: "t1", tool: "shell", kind: "TEST", outcome: "UNKNOWN" },
+      {
+        callId: "t1",
+        tool: "shell",
+        kind: "TEST",
+        outcome: "UNKNOWN",
+        reason: "TEST_RESULT_UNRECOGNIZED",
+      },
     ]);
   });
 
-  it("maps exit codes: nonzero RED, exit alias, non-integer UNKNOWN", () => {
+  it("exit code alone never decides: no runner summary stays UNKNOWN; tool error is EXECUTION_ERROR", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);
     const base = { input: { command: "vitest" } };
@@ -210,7 +216,7 @@ describe("createAdvisorySessions", () => {
     );
     s.observe(hook("a", "u2", { ...base, status: "error", error: "boom" }), "AFTER");
     const o = Object.fromEntries((s.snapshot("a")?.events ?? []).map((e) => [e.callId, e.outcome]));
-    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "UNKNOWN" });
+    expect(o).toEqual({ r: "UNKNOWN", u1: "UNKNOWN", u2: "EXECUTION_ERROR" });
   });
 
   it("maps unsupported completion statuses to UNKNOWN outcomes", () => {
@@ -374,5 +380,215 @@ describe("createAdvisorySessions", () => {
     const second = s.snapshot("a")?.baseline as B;
     expect(second.head).toBe("x");
     expect(second.files.size).toBe(1);
+  });
+});
+
+describe("Native shell evidence -> outcome (real Host 2.3.2 payload shape)", () => {
+  const UNITTEST_OK = "test_a (t.T.test_a) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n";
+  const UNITTEST_FAIL = "FAIL: test_a (t.T.test_a)\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n";
+  const UNITTEST_IMPORT =
+    "ERROR: test_m (unittest.loader._FailedTest.test_m)\nImportError: cannot import name 'multiply'\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n";
+
+  function completed(
+    command: string,
+    exitCode: number | null,
+    text: string,
+    metadata: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      input: { command },
+      status: "completed",
+      result: {
+        output: { exitCode, output: text, wallTimeSeconds: 0.04 },
+        content: [{ type: "text", text }],
+        metadata: { status: "completed", truncated: false, ...(exitCode === null ? {} : { exit: exitCode }), ...metadata },
+      },
+    };
+  }
+
+  function run(command: string, after: Record<string, unknown>, id = "c1") {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", id, { input: { command } }), "BEFORE");
+    s.observe(hook("a", id, after), "AFTER");
+    return { s, event: s.snapshot("a")?.events[0] };
+  }
+
+  const cmd = "python3 -m unittest -v test_example";
+
+  it("exit 1 + failed summary -> RED", () => {
+    expect(run(cmd, completed(cmd, 1, UNITTEST_FAIL)).event?.outcome).toBe("RED");
+  });
+
+  it("exit 0 + passed summary -> GREEN", () => {
+    expect(run(cmd, completed(cmd, 0, UNITTEST_OK)).event?.outcome).toBe("GREEN");
+  });
+
+  it("import failure (exit 1) is never RED", () => {
+    const e = run(cmd, completed(cmd, 1, UNITTEST_IMPORT)).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_COLLECTION_ERROR");
+  });
+
+  it("shell exec failure (127) of a recognized runner -> EXECUTION_ERROR", () => {
+    const e = run("pytest -q", completed("pytest -q", 127, "bash: pytest: command not found")).event;
+    expect(e?.outcome).toBe("EXECUTION_ERROR");
+  });
+
+  it("missing python runner module (exit 1) -> EXECUTION_ERROR, not RED", () => {
+    const c = "python3 -m pytest";
+    const e = run(c, completed(c, 1, "/usr/bin/python3: No module named pytest")).event;
+    expect(e?.outcome).toBe("EXECUTION_ERROR");
+  });
+
+  it("zero tests ran (exit 5) stays UNKNOWN", () => {
+    const e = run(cmd, completed(cmd, 5, "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n")).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_NO_TESTS_RAN");
+  });
+
+  it("foreground timeout moved to background -> UNKNOWN (not finished)", () => {
+    const e = run(
+      cmd,
+      completed(cmd, null, "Command moved to the background", { status: "running", shellID: "sh_1" }),
+    ).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+    expect(e?.reason).toBe("TEST_NOT_FINISHED");
+  });
+
+  it("tool error: cancel -> UNKNOWN, other error -> EXECUTION_ERROR", () => {
+    const cancelled = run(cmd, {
+      input: { command: cmd },
+      status: "error",
+      error: { _tag: "Tool.Error", message: "x", metadata: { interrupted: true } },
+    }).event;
+    expect(cancelled?.outcome).toBe("UNKNOWN");
+    expect(cancelled?.reason).toBe("TEST_CANCELLED");
+    const failed = run(cmd, {
+      input: { command: cmd },
+      status: "error",
+      error: { _tag: "Tool.Error", message: "spawn failed" },
+    }).event;
+    expect(failed?.outcome).toBe("EXECUTION_ERROR");
+  });
+
+  it("conflicting exit codes between output and metadata -> UNKNOWN", () => {
+    const e = run(cmd, completed(cmd, 1, UNITTEST_FAIL, { exit: 0 })).event;
+    expect(e?.outcome).toBe("UNKNOWN");
+  });
+
+  it("uses the BEFORE runner when AFTER omits the command", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    const after = completed(cmd, 0, UNITTEST_OK);
+    delete after["input"];
+    s.observe({ tool: "shell", sessionID: "a", messageID: "m1", id: "t1", ...after }, "AFTER");
+    expect(s.snapshot("a")?.events[0]?.outcome).toBe("GREEN");
+  });
+
+  it("first AFTER wins; duplicate AFTER and late BEFORE cannot change or double count", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.observe(hook("a", "t1", completed(cmd, 1, UNITTEST_FAIL)), "AFTER");
+    s.observe(hook("a", "t1", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    const events = s.snapshot("a")?.events ?? [];
+    expect(events).toHaveLength(1);
+    expect(events[0]?.outcome).toBe("RED");
+  });
+
+  it("AFTER without BEFORE and AFTER from a previous epoch are ignored", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    s.observe(hook("a", "t2", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
+  it("never retains command text or output text in state", () => {
+    const { s } = run(cmd, completed(cmd, 1, UNITTEST_FAIL + "SECRET_TOKEN_123"));
+    const dump = JSON.stringify(s.snapshot("a"));
+    expect(dump).not.toContain("SECRET_TOKEN_123");
+    expect(dump).not.toContain("unittest");
+    expect(dump).not.toContain("test_example");
+  });
+
+  it("non-test shell calls keep outcome UNKNOWN and are OTHER", () => {
+    const e = run("nonexistent-cmd-xyz", completed("nonexistent-cmd-xyz", 127, "not found")).event;
+    expect(e?.kind).toBe("OTHER");
+  });
+
+  it("is OFF-safe: events for a session that is OFF are never recorded", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.turnOff("a");
+    s.observe(hook("a", "t1", { input: { command: cmd } }), "BEFORE");
+    s.observe(hook("a", "t1", completed(cmd, 0, UNITTEST_OK)), "AFTER");
+    expect(s.snapshot("a")).toBeNull();
+  });
+});
+
+describe("plan reference observation", () => {
+  const read = (id: string, path: unknown, status = "completed") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    status,
+    result: { output: undefined, content: [], metadata: {} },
+  });
+  const PLAN = "docs/superpowers/plans/2026-11-29-x.md";
+
+  it("records a completed read of a plan path in the current epoch", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe({ ...read("r1", PLAN), status: undefined, result: undefined }, "BEFORE");
+    s.observe(read("r1", PLAN), "AFTER");
+    expect(s.snapshot("a")?.planReads).toEqual([PLAN]);
+  });
+
+  it("ignores reads without BEFORE, failed reads, non-plan paths and other tools", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(read("r0", PLAN), "AFTER");
+    s.observe({ ...read("r1", PLAN), status: undefined }, "BEFORE");
+    s.observe(read("r1", PLAN, "error"), "AFTER");
+    s.observe({ ...read("r2", "src/a.ts"), status: undefined }, "BEFORE");
+    s.observe(read("r2", "src/a.ts"), "AFTER");
+    s.observe({ ...read("r3", 42), status: undefined }, "BEFORE");
+    s.observe(read("r3", 42), "AFTER");
+    s.observe({ ...read("r4", PLAN), tool: "edit", status: undefined }, "BEFORE");
+    s.observe({ ...read("r4", PLAN), tool: "edit" }, "AFTER");
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+  });
+
+  it("deduplicates, bounds the list, and resets on a new epoch", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < 20; i += 1) {
+      const path = `docs/superpowers/plans/p${i}.md`;
+      s.observe({ ...read(`r${i}`, path), status: undefined }, "BEFORE");
+      s.observe(read(`r${i}`, path), "AFTER");
+    }
+    s.observe({ ...read("dup", "docs/superpowers/plans/p0.md"), status: undefined }, "BEFORE");
+    s.observe(read("dup", "docs/superpowers/plans/p0.md"), "AFTER");
+    const reads = s.snapshot("a")?.planReads ?? [];
+    expect(reads.length).toBeLessThanOrEqual(8);
+    expect(new Set(reads).size).toBe(reads.length);
+    s.turnOn("a", null);
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+  });
+
+  it("does not record reads of another session or while OFF", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("b", null);
+    s.observe({ ...read("r1", PLAN), status: undefined }, "BEFORE");
+    s.observe(read("r1", PLAN), "AFTER");
+    expect(s.snapshot("b")?.planReads).toEqual([]);
   });
 });
