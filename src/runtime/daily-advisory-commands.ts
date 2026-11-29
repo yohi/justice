@@ -182,19 +182,25 @@ async function selectPlan(
   signal: AbortSignal,
 ): Promise<PlanSelection> {
   let root: string | null = null;
-  if (initial.planReads.length > 0) {
+  let rootResolved = false;
+  const resolveRoot = async (): Promise<void> => {
+    if (rootResolved) return;
+    rootResolved = true;
     try {
       root = (await deps.git.worktreeRoot?.(signal)) ?? null;
     } catch {
       root = null;
     }
-  }
+  };
+  if (initial.planReads.length > 0) await resolveRoot();
   const first = evaluateCandidates(deps.directory, initial, now, root);
   if (first.state !== "SINGLE") return { state: first.state };
   const scope = await readScope(deps, first.path, signal);
   // Plan observations may have changed while the plan was being read: re-prove uniqueness.
   const latest = deps.sessions.snapshot(initial.sessionId);
   if (latest === null || latest.epoch !== initial.epoch) return { state: "INCOMPLETE" };
+  // A plan read may have completed meanwhile: map it with the (bounded, single) root lookup.
+  if (latest.planReads.length > 0) await resolveRoot();
   const second = evaluateCandidates(deps.directory, latest, now, root);
   if (second.state === "SINGLE") {
     return second.path === first.path

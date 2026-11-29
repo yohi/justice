@@ -874,3 +874,52 @@ describe("overlong plan read paths are never silently dropped", () => {
     expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
   });
 });
+
+describe("absolute plan read paths are normalized like relative ones", () => {
+  const call = (id: string, path: string, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const make = (directory?: string) => {
+    const s = createAdvisorySessions(directory === undefined ? {} : { directory });
+    s.turnOn("a", null);
+    return s;
+  };
+  const read = (s: ReturnType<typeof createAdvisorySessions>, id: string, path: string): void => {
+    s.observe(call(id, path, "BEFORE"), "BEFORE");
+    s.observe(call(id, path, "AFTER"), "AFTER");
+  };
+
+  it("an absolute path that leaves docs/superpowers/plans via .. is not a plan read", () => {
+    const s = make("/repo");
+    read(s, "r1", "/repo/docs/superpowers/plans/../specs/design.md");
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("an absolute path that re-enters plans via .. is recorded as that plan", () => {
+    const s = make("/repo");
+    read(s, "r1", "/repo/docs/superpowers/specs/../plans/plan.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
+  });
+
+  it("equivalent absolute and relative spellings deduplicate to one entry", () => {
+    const s = make("/repo");
+    read(s, "r1", "/repo/docs/superpowers/plans/./plan.md");
+    read(s, "r2", "docs/superpowers/plans/plan.md");
+    read(s, "r3", "/repo/docs/superpowers/plans/plan.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("absolute paths are normalized even when no directory is configured", () => {
+    const s = make();
+    read(s, "r1", "/repo/docs/superpowers/specs/../plans/plan.md");
+    read(s, "r2", "/repo/docs/superpowers/plans/../specs/design.md");
+    expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
+  });
+});

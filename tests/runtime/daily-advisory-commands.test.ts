@@ -849,6 +849,57 @@ describe("registerAdvisoryService", () => {
         expect(t.last()).not.toContain("WITHIN_SCOPE");
       });
 
+      it("a plan read completing during the plan read resolves the root late: same plan stays selected", async () => {
+        const holder: { t?: Harness } = {};
+        const t = setup({
+          readPlan: async () => {
+            readEvents(holder.t as Harness, PLAN, "late");
+            return PLAN_TEXT;
+          },
+        });
+        holder.t = t;
+        await registerAdvisoryService(t.context, t.deps);
+        await t.run("justice-on", "A");
+        t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+        await t.run("justice-report", "A");
+        expect(t.last()).toContain("scope=WITHIN_SCOPE");
+      });
+
+      it("a different plan read completing during the plan read is AMBIGUOUS, not UNAVAILABLE", async () => {
+        const holder: { t?: Harness } = {};
+        const t = setup({
+          readPlan: async () => {
+            readEvents(holder.t as Harness, "docs/superpowers/plans/other.md", "late");
+            return PLAN_TEXT;
+          },
+        });
+        holder.t = t;
+        await registerAdvisoryService(t.context, t.deps);
+        await t.run("justice-on", "A");
+        t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+        await t.run("justice-report", "A");
+        expect(t.last()).toContain("PLAN_SCOPE_AMBIGUOUS");
+        expect(t.last()).toContain("scope=UNKNOWN");
+      });
+
+      it("if the root cannot be resolved late, the late read stays UNKNOWN (never WITHIN_SCOPE)", async () => {
+        const holder: { t?: Harness } = {};
+        const t = setup({
+          root: null,
+          readPlan: async () => {
+            readEvents(holder.t as Harness, PLAN, "late");
+            return PLAN_TEXT;
+          },
+        });
+        holder.t = t;
+        await registerAdvisoryService(t.context, t.deps);
+        await t.run("justice-on", "A");
+        t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+        await t.run("justice-report", "A");
+        expect(t.last()).toContain("scope=UNKNOWN");
+        expect(t.last()).not.toContain("WITHIN_SCOPE");
+      });
+
       it("the same plan read again while reading it stays selected", async () => {
         const holder: { t?: Harness } = {};
         const t = setup({

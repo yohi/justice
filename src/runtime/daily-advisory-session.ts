@@ -154,7 +154,9 @@ function planPathOf(rawInput: unknown, directory: string | undefined): PlanPath 
   if (raw.length > PLAN_READ_RAW_MAX) {
     return raw.endsWith(".md") ? { kind: "UNRECORDABLE" } : { kind: "NONE" };
   }
-  const path = directory !== undefined && !isAbsolute(raw) ? resolve(directory, raw) : raw;
+  // Always normalize (absolute too): `..`/`.` segments must not hide or fake a plan, and equivalent
+  // spellings must deduplicate. Without a directory a relative path cannot be resolved.
+  const path = isAbsolute(raw) ? resolve(raw) : directory !== undefined ? resolve(directory, raw) : raw;
   if (!path.endsWith(".md") || !path.includes("docs/superpowers/plans/")) return { kind: "NONE" };
   return path.length > PLAN_READ_PATH_MAX ? { kind: "UNRECORDABLE" } : { kind: "PLAN", path };
 }
