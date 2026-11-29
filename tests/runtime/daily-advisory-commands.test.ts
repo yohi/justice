@@ -293,6 +293,35 @@ describe("registerAdvisoryCommands", () => {
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
   });
 
+  it("uses the generic reason for a non-string baseline reason in status", async () => {
+    const t = setup();
+    t.sessions.turnOn(
+      "A",
+      { state: "UNAVAILABLE", reason: { secret: "untrusted" } } as unknown as GitSnapshot,
+    );
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-status", "A");
+
+    expect(t.last()).toContain("reason=GIT_UNAVAILABLE");
+    expect(t.last()).not.toContain("untrusted");
+  });
+
+  it("uses the generic reason for an unknown confirmation reason", async () => {
+    const t = setup();
+    t.gitSnapshot
+      .mockResolvedValueOnce(okGit())
+      .mockResolvedValueOnce(
+        { state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" } as unknown as GitSnapshot,
+      );
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-on", "A");
+
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
+    expect(t.last()).not.toContain("UNTRUSTED_REASON");
+  });
+
   it("uses the generic reason when the stored baseline is malformed", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
     vi.spyOn(t.sessions, "snapshot").mockReturnValue({

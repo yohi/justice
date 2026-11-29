@@ -488,6 +488,23 @@ describe("createAdvisoryGitPort", () => {
     expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "GIT_TIMEOUT" });
   });
 
+  it("manual abort during hashing stays unclassified", async () => {
+    const controller = new AbortController();
+    const baseReader = reader({ "a.ts": "A" });
+    const port = createAdvisoryGitPort("/repo", {
+      runner: runnerFor(porcelain("?? a.ts")),
+      reader: {
+        ...baseReader,
+        read: () => {
+          controller.abort();
+          return Promise.reject(new Error("manual abort"));
+        },
+      },
+    });
+
+    expect(await port.snapshot(controller.signal)).toEqual({ state: "UNAVAILABLE" });
+  });
+
   it("drops unsafe paths and counts them", async () => {
     const port = createAdvisoryGitPort("/repo", {
       runner: runnerFor(porcelain("?? ../evil", "?? /abs", "?? ok.ts")),

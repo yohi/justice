@@ -10,6 +10,7 @@ import {
   buildAdvisoryReport,
   computeTouchedPaths,
   formatAdvisoryReport,
+  isGitUnavailableReason,
   PLAN_PATH_REGEX,
   type AdvisoryGitPort,
   type GitSnapshot,
@@ -166,7 +167,7 @@ async function computePlanScope(
 /** Fixed reason code for an unconfirmed baseline; unclassifiable causes stay GIT_UNAVAILABLE. */
 function baselineFailureReason(baseline: unknown): string {
   if (isGitSnapshot(baseline) && baseline.state === "UNAVAILABLE")
-    return baseline.reason ?? "GIT_UNAVAILABLE";
+    return isGitUnavailableReason(baseline.reason) ? baseline.reason : "GIT_UNAVAILABLE";
   return "GIT_UNAVAILABLE";
 }
 
@@ -287,7 +288,7 @@ export async function registerAdvisoryCommands(
           reason = "BASELINE_UNAVAILABLE";
         } else if (baseline.state === "UNAVAILABLE") {
           state = "UNAVAILABLE";
-          reason = baseline.reason ?? "GIT_UNAVAILABLE";
+          reason = isGitUnavailableReason(baseline.reason) ? baseline.reason : "GIT_UNAVAILABLE";
         } else {
           state = "READY";
           reason = "NONE";

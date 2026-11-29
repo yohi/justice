@@ -615,8 +615,10 @@ export function createAdvisoryGitPort(
         if (signal.aborted) return unavailable(timeoutReason(signal));
         const startedAt = clock();
         const options = optionsFor(signal);
-        const overDeadline = (): boolean =>
-          signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS;
+        const deadlineExceeded = (): boolean => clock() - startedAt > SNAPSHOT_DEADLINE_MS;
+        const interrupted = (): boolean => signal.aborted || deadlineExceeded();
+        const interruptionReason = (): GitUnavailableReason | undefined =>
+          deadlineExceeded() ? "GIT_TIMEOUT" : timeoutReason(signal);
         const guarded = async (
           args: ReadonlyArray<string>,
           causes: ReadonlyArray<readonly [string, GitUnavailableReason]>,
@@ -651,7 +653,7 @@ export function createAdvisoryGitPort(
         const files = new Map<string, string>();
         let unsafeDropped = 0;
         for (const raw of rawPaths) {
-          if (overDeadline()) return unavailable("GIT_TIMEOUT");
+          if (interrupted()) return unavailable(interruptionReason());
           const safe = normalizeSafeRelativePath(raw);
           if (safe === null) {
             unsafeDropped += 1;
@@ -667,7 +669,7 @@ export function createAdvisoryGitPort(
         // Re-read the complete baseline before accepting it. Git status alone cannot
         // detect a second edit to a file that was already dirty during the first pass.
         for (const raw of rawPaths) {
-          if (overDeadline()) return unavailable("GIT_TIMEOUT");
+          if (interrupted()) return unavailable(interruptionReason());
           const safe = normalizeSafeRelativePath(raw);
           if (safe === null) continue;
           const firstHash = files.get(safe);
@@ -680,14 +682,14 @@ export function createAdvisoryGitPort(
           )
             return unavailable("SNAPSHOT_UNSTABLE");
         }
-        if (overDeadline()) return unavailable("GIT_TIMEOUT");
+        if (interrupted()) return unavailable(interruptionReason());
         const [statusAfter, headAfter] = await Promise.all([
           runner("git", STATUS_ARGS, options),
           runner("git", HEAD_ARGS, options),
         ]);
         if (statusAfter !== status || headAfter.trim() !== head)
           return unavailable("SNAPSHOT_UNSTABLE");
-        if (overDeadline()) return unavailable("GIT_TIMEOUT");
+        if (interrupted()) return unavailable(interruptionReason());
         return Object.freeze({ state: "OK", head, files, unsafeDropped });
       } catch (error) {
         if (error instanceof SnapshotFailure) return unavailable(error.reason);
