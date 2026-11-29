@@ -293,6 +293,27 @@ describe("registerAdvisoryCommands", () => {
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
   });
 
+  it("uses the generic reason when the stored baseline is malformed", async () => {
+    const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
+    vi.spyOn(t.sessions, "snapshot").mockReturnValue({
+      epoch: 1,
+      baseline: { state: "INVALID" },
+    } as never);
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
+  });
+
+  it("falls back to the initial baseline when ON has no session snapshot", async () => {
+    const t = setup({
+      git: async () => ({ state: "UNAVAILABLE", reason: "UNBORN_HEAD" }),
+    });
+    vi.spyOn(t.sessions, "snapshot").mockReturnValue(null);
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=UNBORN_HEAD;");
+  });
+
   it("reports a Git-unavailable baseline with a specific safe reason", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
     await registerAdvisoryCommands(t.context, t.deps);
