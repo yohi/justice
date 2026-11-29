@@ -8,7 +8,7 @@
 // synthetic message, no inbox). Every handler is fail-open: any error becomes a fixed UNAVAILABLE
 // text and nothing is thrown to the Host.
 import { isAbsolute, relative, resolve } from "node:path";
-import { extractPlanScope } from "../core/daily-advisory/classify";
+import { extractPlanScope, extractPlanStructure, type PlanStructure } from "../core/daily-advisory/classify";
 import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import {
   buildAdvisoryReport,
@@ -118,7 +118,7 @@ type PlanCandidates =
 
 type PlanSelection =
   | Readonly<{ state: "NONE" | "AMBIGUOUS" | "INCOMPLETE" | "UNRESOLVED" }>
-  | Readonly<{ state: "SELECTED"; path: string; scope: ReadonlyArray<string> | null }>;
+  | Readonly<{ state: "SELECTED"; path: string; scope: ReadonlyArray<string> | null; structure: PlanStructure | null }>;
 
 /**
  * Maps a path given to the Native `read` tool to the plan path relative to the Git worktree root
@@ -166,12 +166,14 @@ async function readScope(
   deps: AdvisoryCommandDeps,
   path: string,
   signal: AbortSignal,
-): Promise<ReadonlyArray<string> | null> {
+): Promise<{ scope: ReadonlyArray<string> | null; structure: PlanStructure | null }> {
   try {
     const text = await deps.git.readPlanFile(path, signal);
-    return text === null ? null : extractPlanScope(text);
+    return text === null
+      ? { scope: null, structure: null }
+      : { scope: extractPlanScope(text), structure: extractPlanStructure(text) };
   } catch {
-    return null;
+    return { scope: null, structure: null };
   }
 }
 
@@ -195,7 +197,7 @@ async function selectPlan(
   if (initial.planReads.length > 0) await resolveRoot();
   const first = evaluateCandidates(deps.directory, initial, now, root);
   if (first.state !== "SINGLE") return { state: first.state };
-  const scope = await readScope(deps, first.path, signal);
+  const { scope, structure } = await readScope(deps, first.path, signal);
   // Plan observations may have changed while the plan was being read: re-prove uniqueness.
   const latest = deps.sessions.snapshot(initial.sessionId);
   if (latest === null || latest.epoch !== initial.epoch) return { state: "INCOMPLETE" };
@@ -204,7 +206,7 @@ async function selectPlan(
   const second = evaluateCandidates(deps.directory, latest, now, root);
   if (second.state === "SINGLE") {
     return second.path === first.path
-      ? { state: "SELECTED", path: first.path, scope }
+      ? { state: "SELECTED", path: first.path, scope, structure }
       : { state: "AMBIGUOUS" };
   }
   return { state: second.state === "NONE" ? "INCOMPLETE" : second.state };
@@ -334,7 +336,7 @@ export async function registerAdvisoryService(
           now,
           plan.state === "SELECTED" ? plan.scope : null,
           {
-            ...(plan.state === "SELECTED" ? { planPath: plan.path } : {}),
+            ...(plan.state === "SELECTED" ? { planPath: plan.path, planStructure: plan.structure } : {}),
             ...(plan.state === "AMBIGUOUS" ? { planAmbiguous: true } : {}),
             ...(plan.state === "INCOMPLETE" ? { planIncomplete: true } : {}),
             ...(plan.state === "UNRESOLVED" ? { planUnresolved: true } : {}),

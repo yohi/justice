@@ -312,6 +312,45 @@ Native `read` のパスは Git worktree root を基準に対応付けます (相
 
 計画ファイルは Superpowers writing-plans の形式 (`- Create: \`path\`` / `- Modify: \`path:行範囲\`` / `- Test: \`path\``) だけを解釈します。宣言行の後ろに注釈や複数パスが付いている、パスが不正・曖昧な行が 1 つでもある計画は、全体を `UNKNOWN` にします。計画のスコープは「観測された候補範囲」であり、Human Owner の正式な承認範囲ではありません。計画が無い小規模な開発では `UNKNOWN` のままです。
 
+##### 初回プロンプト前の Opt-in (RC5)
+
+Session がまだ無いホーム画面で `/justice-on` を実行すると、現在の Location に**空の Session を 1 つ作成**し、その Session に対して ON と Git ベースラインの取得を行い、Session 画面へ遷移します。ダミーのプロンプト・LLM 呼び出し・Synthetic Message は使いません (Host の公開クライアント API `session.create` / `session.get` と `router.navigate` のみを使用)。
+
+- ホーム画面で `/justice-on` 以外の 4 コマンドは Session を作成せず、「対象 Session なし」と表示します。既存の記録が無い・問題が無いという意味ではありません。
+- 既存の Session 内での動作は従来どおりで、新しい Session は作成しません。
+- 状態は区別して表示します: Session 作成失敗 / 作成済み・ON 未成立 / ON 成立・遷移失敗 / RPC 結果不明 (Server が OFF であるとは断定しません)。作成済みの Session を Justice が削除することはありません。
+- 返された Session の Location が現在の Location と一致しない場合は ON にしません。処理の順序は「Session 作成 → Session 画面へ遷移 → ON の RPC」です。遷移を ON より前に行うため、その後に入力したプロンプトは対象 Session の入力欄に入り、失われません (遷移前の ON 待ちの間にホーム画面へ入力すると、遷移で破棄されるため)。ON の確定前に送ったプロンプトの操作は、ON 以降のみを帰属する契約により観測の対象になりません (観測済みとは扱いません)。ON の結果は、別の画面へ移っていても Session ID 付きで表示します。遷移に失敗した場合は ON を実施せず「作成済み・遷移失敗・ON 未実施」と表示します。
+
+##### GAP Analysis (RC5)
+
+`/justice-report` は schema `justice-daily-advisory-report-v3` で、RC4 の観測 (テスト実行・ChangeSet・Plan Scope) に加えて、観測された成果と候補 Plan との乖離の診断 (GAP Analysis) を表示します。追加の LLM 推論は使いません。
+
+判定の分類:
+
+| 分類 | 意味 |
+| --- | --- |
+| `OBSERVED_GAP` | 乖離を実際に観測した (例: 候補 Plan の範囲外の変更) |
+| `EVIDENCE_MISSING` | 期待される証拠を観測していない。不具合・未実装の断定ではない |
+| `OBSERVED_CONSISTENT` | 観測上の一致。正式な PASS ではない |
+| `NOT_EVALUATED` | 評価していない (理由を併記) |
+| `UNKNOWN` | 帰属不能・Plan 曖昧などで判定できない |
+
+| ID | 内容 | 判定の条件 |
+| --- | --- | --- |
+| GAP-01 | Scope 逸脱 | RC4 の Plan Scope 比較を再利用。範囲外の変更は `OBSERVED_GAP` (最大 5 件を列挙)。Human Owner の認可違反とは断定しない |
+| GAP-02 | 必須成果物の候補 | Plan の `Create:` に明記されたパスだけが対象 (`Modify:` / `Test:` は対象外)。Plan が一意で ChangeSet が帰属済みなのに変更が観測されなければ `EVIDENCE_MISSING`。既存成果物・作業途中の可能性があり、存在確認はしない |
+| GAP-03 | Acceptance Criteria の証拠 | Acceptance / AC / 受入 の節にある AC の存在を数えるだけ。AC があってテスト観測が無ければ `EVIDENCE_MISSING`。テスト観測があっても個別 AC との関連付けは成立せず `NOT_EVALUATED` (`AC_TEST_LINK_NOT_ESTABLISHED`)。コマンド全体の GREEN・`Expected: PASS`・チェック済みを AC の充足とは扱わない |
+| GAP-04 | Plan / 進捗 | Task 境界・完了主張を取得できないため常に `NOT_EVALUATED`。未変更の Plan パス件数は参考情報 |
+| GAP-05 | 意味的な要求・設計との乖離 | 常に `NOT_EVALUATED` (決定論的な証拠では評価不能) |
+
+- Plan が無い・RED が観測されていない・レビューや Subagent が無い、といった工程の欠落だけでは GAP にしません。
+- 「GAP なし」は「問題なし」ではありません。帰属不能・Plan 不明・Plan 複数のときは `UNKNOWN` / `NOT_EVALUATED` に縮退し、既知の GAP は他の診断の証拠不足で打ち消されません。
+- 次に確認すべきこと (Correction Advisory) は固定文言で示します。Justice がコード変更・テスト追加・Review 開始・Gate 強制を自動で行うことはありません。
+- 実 Host (2.3.2、隔離環境・Mock Provider) で確認した範囲: ホームからの `/justice-on` による空 Session 作成・ON・ベースライン・遷移、他 4 コマンドで Session が増えないこと、既存 Session 内で新規作成がないこと、管理コマンドによるモデル要求・Synthetic Message が 0 件であること、Scope 外変更 (GAP-01)・`Create:` 成果物の証拠不足 (GAP-02)・AC のテスト観測なし (GAP-03) の表示、Plan なし・Plan 複数・ベースライン不成立での縮退。実 LLM は使っていません。
+- 実 Host での入力保持の確認: `/justice-on` の送信から 0.3 秒後 (3 回) と 0.1 秒後 (2 回) に最初のプロンプトを送り、いずれも消失せず対象 Session に 1 回だけ届き、二重送信・別 Session への送信は観測されませんでした (遷移前に送った場合の消失は、遷移の順序を変更する前の実装で 0.3 秒の条件で 3/3 回確認されたもので、現行の実装では再現していません。Session の作成から遷移までの時間より短い遅延で入力が失われる可能性は排除できていません)。実 Host で未確認の範囲: ON 前に実行された tool call が観測済みと扱われないことの実測、Session 作成失敗・RPC Timeout・遷移競合・dispose (単体テストのみ)、初回プロンプト内容の観測 (Justice は本文を観測しません)。
+- 利用上の注意: 未追跡の生成物 (例: Python の `__pycache__/*.pyc`) は ChangeSet に含まれ、Plan 範囲外として GAP-01 になります。`.gitignore` で除外してください。`/justice-report` などの長い表示は、Dialog がスクロールできないため複数ページに分けて表示します (Enter で次のページ、Esc で終了)。24 行と 40 行の画面で、GAP-01〜05 と末尾の観測行まで Enter で辿れることを実 Host で確認しました。
+- 保証限界: Intent (初回要求・設計・Plan・AC) の取得は、Native `read` で読まれた Plan に限ります。Plan が存在する、または読まれたことは、現在の Task との関連や Owner の承認を証明しません。AC の解釈は上記の節・行形式に限られます。`formalVerdict=UNKNOWN` などの固定値は変わりません。
+
 手動確認の手順 (TUI):
 
 1. `/justice-on` を実行し、ON になったことを確認します。
