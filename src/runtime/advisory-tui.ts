@@ -123,6 +123,20 @@ const DEFAULT_DIALOG_WIDTH_CHARS = 60;
 const MAX_DIALOG_WIDTH_CHARS = 100;
 const MIN_DIALOG_WIDTH_CHARS = 20;
 const DEFAULT_PAGE_LINES = 8;
+const MIN_PAGE_LINES = 6;
+const MAX_PAGE_LINES = 30;
+const DIALOG_CHROME_LINES = 14;
+
+/**
+ * Rows of message text per page for a terminal `height` rows high. ESTIMATE: the Dialog's top margin
+ * is assumed to grow with the screen (a quarter of the height, conservatively), the frame, title and
+ * buttons take a fixed amount, and the result is bounded so a tall terminal never gets a page taller
+ * than the Dialog can show. Only 24 and 40 rows were measured on Host 2.3.2.
+ */
+export function dialogPageBudget(height: number): number {
+  const h = Math.floor(height);
+  return Math.max(MIN_PAGE_LINES, Math.min(MAX_PAGE_LINES, h - DIALOG_CHROME_LINES - Math.ceil(h / 4)));
+}
 
 function visualLines(line: string, width: number): number {
   return Math.max(1, Math.ceil(line.length / Math.max(1, width)));
@@ -224,8 +238,9 @@ const NO_TARGET_TEXT: Readonly<Record<Exclude<AdvisoryCommandName, "justice-on">
 };
 const HOME_ON_KEY = "\0home-on";
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/u;
+// The create call can fail after the Host already created the session, so existence is never asserted.
 const CREATE_FAILED_TEXT =
-  "Justice: ON not applied. Creating an empty session failed (no session was created by Justice; nothing was turned ON).";
+  "Justice: ON not applied. Creating an empty session failed; whether a session was created is unknown. ON was not attempted (nothing was turned ON by Justice).";
 const NAVIGATE_UNAVAILABLE = "navigation failed";
 const BUSY_TEXT = "Justice: a Justice command is already running for this session.";
 
@@ -256,7 +271,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
       const pageBudget = (): number => {
         const height: unknown = ctx.renderer?.height;
         return typeof height === "number" && Number.isFinite(height)
-          ? Math.max(6, Math.floor(height) - 14)
+          ? dialogPageBudget(height)
           : DEFAULT_PAGE_LINES;
       };
       const dialog = async (name: AdvisoryCommandName, message: string): Promise<void> => {

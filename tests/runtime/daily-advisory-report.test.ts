@@ -1259,17 +1259,20 @@ describe("advisory report v3 GAP section", () => {
     expect(r.formalVerdict).toBe("UNKNOWN");
   });
   it("lists GAP entries by priority, before the observation lines, without dropping the limits", () => {
+    // Only the Modify: file changed: GAP-01 is OBSERVED_CONSISTENT while GAP-02 is EVIDENCE_MISSING,
+    // so the display order differs from the ID order and a missing sort would be caught.
     const r = buildAdvisoryReport(
       snap({ baseline: git("h1", {}) }),
-      git("h1", { "src/other.ts": "x" }),
+      git("h1", { "src/old.ts": "x" }),
       ["src/new.ts", "src/old.ts"],
       { planPath: "docs/superpowers/plans/p.md", planStructure: extractPlanStructure(plan) },
     );
     const text = formatAdvisoryReport(r);
     const at = (needle: string): number => text.indexOf(needle);
-    expect(at("[GAP-01] OBSERVED_GAP")).toBeGreaterThan(-1);
-    expect(at("[GAP-01]")).toBeLessThan(at("[GAP-02]"));
-    expect(at("[GAP-02] EVIDENCE_MISSING")).toBeLessThan(at("[GAP-04] NOT_EVALUATED"));
+    expect(at("[GAP-01] OBSERVED_CONSISTENT")).toBeGreaterThan(-1);
+    expect(at("[GAP-02] EVIDENCE_MISSING")).toBeGreaterThan(-1);
+    expect(at("[GAP-02] EVIDENCE_MISSING")).toBeLessThan(at("[GAP-01] OBSERVED_CONSISTENT"));
+    expect(at("[GAP-01] OBSERVED_CONSISTENT")).toBeLessThan(at("[GAP-04] NOT_EVALUATED"));
     expect(at("[GAP-05] NOT_EVALUATED")).toBeLessThan(at("testObservation="));
     expect(text).toContain("formalVerdict=UNKNOWN");
     expect(text).toContain("no observed gap does not mean conformance");

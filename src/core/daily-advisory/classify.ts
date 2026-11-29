@@ -309,11 +309,19 @@ export function extractPlanStructure(planText: unknown): PlanStructure | null {
     return out;
   };
   let inAc = false;
+  let acDepth = 0;
   let acCount = 0;
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (/^#{1,6}\s/u.test(trimmed)) {
-      inAc = AC_HEADING.test(trimmed);
+      const depth = trimmed.indexOf(" ");
+      if (AC_HEADING.test(trimmed)) {
+        inAc = true;
+        acDepth = depth;
+      } else if (!(inAc && depth > acDepth)) {
+        // A same-depth or shallower heading ends the section; a deeper child heading continues it.
+        inAc = false;
+      }
       continue;
     }
     if (inAc && AC_ITEM.test(trimmed) && acCount < AC_COUNT_CAP) acCount += 1;

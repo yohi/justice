@@ -48,6 +48,14 @@ describe("extractPlanStructure", () => {
     expect(extractPlanStructure("no scope")).toBeNull();
     expect(extractPlanStructure(42)).toBeNull();
   });
+  it("keeps counting inside child headings of an acceptance section", () => {
+    const plan = "- Create: a.ts\n## Acceptance Criteria\n### Criteria 1\n- [ ] one\n### Criteria 2\n- [ ] two\n## Steps\n- [ ] not an AC";
+    expect(extractPlanStructure(plan)?.acCount).toBe(2);
+  });
+  it("still ends the acceptance section at a same-depth or shallower heading", () => {
+    expect(extractPlanStructure("- Create: a.ts\n## Acceptance\n- [ ] a\n## Other\n- [ ] b")?.acCount).toBe(1);
+    expect(extractPlanStructure("- Create: a.ts\n### AC\n- [ ] a\n## Other\n- [ ] b")?.acCount).toBe(1);
+  });
   it("does not count checkboxes outside an AC section", () => {
     expect(extractPlanStructure("- Create: a.ts\n## Steps\n- [ ] do it")?.acCount).toBe(0);
   });

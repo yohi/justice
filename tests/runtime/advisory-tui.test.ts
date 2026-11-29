@@ -7,6 +7,7 @@ import {
 import JusticeV2TuiEntry from "../../src/opencode-v2-tui";
 import {
   createAdvisoryTuiPlugin,
+  dialogPageBudget,
   paginateForDialog,
   type AdvisoryTuiContext,
 } from "../../src/runtime/advisory-tui";
@@ -265,6 +266,10 @@ describe("Justice TUI plugin", () => {
       expect(h.execute).not.toHaveBeenCalled();
       expect(h.navigate).not.toHaveBeenCalled();
       expect(h.dialogs[0]?.message).toContain("Creating an empty session failed");
+      // The create call may fail after the Host created the session: never assert that none exists.
+      expect(h.dialogs[0]?.message).not.toContain("no session was created");
+      expect(h.dialogs[0]?.message).toContain("unknown");
+      expect(h.dialogs[0]?.message).toContain("not attempted");
       expect(JSON.stringify(h.dialogs)).not.toContain("/home/u");
       expect(h.toasts).toHaveLength(0);
     });
@@ -856,6 +861,25 @@ describe("multi-page dialog display", () => {
     await tall.setup();
     await tall.command("justice-report").run();
     expect(tall.confirms.length).toBeLessThan(small.confirms.length);
+  });
+  describe("dialogPageBudget", () => {
+    it("reserves the dialog chrome and a top margin that grows with the terminal height", () => {
+      for (let height = 40; height <= 200; height += 1) {
+        const budget = dialogPageBudget(height);
+        expect(Number.isInteger(budget)).toBe(true);
+        expect(budget + 14 + Math.ceil(height / 4)).toBeLessThanOrEqual(height);
+      }
+    });
+    it("is bounded, never below the minimum and never decreasing with height", () => {
+      let previous = 0;
+      for (let height = 1; height <= 300; height += 1) {
+        const budget = dialogPageBudget(height);
+        expect(budget).toBeGreaterThanOrEqual(6);
+        expect(budget).toBeLessThanOrEqual(30);
+        expect(budget).toBeGreaterThanOrEqual(previous);
+        previous = budget;
+      }
+    });
   });
   it("uses renderer.width for the width estimate when it is a number (wider terminal, fewer pages)", async () => {
     const narrow = harness({ execute: async () => reply, rendererHeight: 40, rendererWidth: 60 });
