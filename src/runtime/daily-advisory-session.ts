@@ -17,7 +17,10 @@ import { isGitUnavailableReason, type GitUnavailableReason } from "./daily-advis
 
 export const ADVISORY_BUFFER_CAP = 512;
 export const ADVISORY_PLAN_READ_CAP = 8;
+/** Longest resolved plan path that is stored. */
 const PLAN_READ_PATH_MAX = 512;
+/** Longest raw read path that is resolved at all (bounds work on untrusted Host input). */
+const PLAN_READ_RAW_MAX = 65_536;
 /** Output beyond this is not scanned for a result line (completeness cannot be shown). */
 const OUTPUT_SCAN_MAX_CHARS = 1_048_576;
 
@@ -133,23 +136,27 @@ function cloneFrozen(value: unknown, seen: WeakMap<object, unknown> = new WeakMa
   return Object.freeze(copy);
 }
 
+type PlanPath =
+  | Readonly<{ kind: "NONE" }>
+  | Readonly<{ kind: "PLAN"; path: string }>
+  /** Plan-shaped but too long to store/resolve: it cannot be a recorded candidate. */
+  | Readonly<{ kind: "UNRECORDABLE" }>;
+
 /**
  * A relative Native `read` path is relative to the Location directory, so it is resolved (lexically)
  * BEFORE the plan-shape check; otherwise `plans/b.md` under `docs/superpowers` would be missed.
  * The resolved path is what is kept, so relative and absolute reads of one plan deduplicate.
+ * A plan read that cannot be stored is UNRECORDABLE (never silently dropped).
  */
-function planPathOf(rawInput: unknown, directory: string | undefined): string | undefined {
+function planPathOf(rawInput: unknown, directory: string | undefined): PlanPath {
   const raw = isRecord(rawInput) ? rawInput["path"] : undefined;
-  if (
-    typeof raw !== "string" ||
-    raw.length === 0 ||
-    raw.length > PLAN_READ_PATH_MAX ||
-    raw.includes("\0")
-  )
-    return undefined;
+  if (typeof raw !== "string" || raw.length === 0 || raw.includes("\0")) return { kind: "NONE" };
+  if (raw.length > PLAN_READ_RAW_MAX) {
+    return raw.endsWith(".md") ? { kind: "UNRECORDABLE" } : { kind: "NONE" };
+  }
   const path = directory !== undefined && !isAbsolute(raw) ? resolve(directory, raw) : raw;
-  if (!path.endsWith(".md") || !path.includes("docs/superpowers/plans/")) return undefined;
-  return path;
+  if (!path.endsWith(".md") || !path.includes("docs/superpowers/plans/")) return { kind: "NONE" };
+  return path.length > PLAN_READ_PATH_MAX ? { kind: "UNRECORDABLE" } : { kind: "PLAN", path };
 }
 
 /** A plan-looking read arrives while the event buffer is full: it cannot be recorded at all. */
@@ -161,7 +168,7 @@ function noteUnrecordablePlanRead(
   directory: string | undefined,
 ): void {
   if (tool !== "read" || state.indexByCallId.has(callId)) return;
-  if (state.events.length >= ADVISORY_BUFFER_CAP && planPathOf(rawInput, directory) !== undefined) {
+  if (state.events.length >= ADVISORY_BUFFER_CAP && planPathOf(rawInput, directory).kind !== "NONE") {
     state.planObservationIncomplete = true;
   }
 }
@@ -178,8 +185,14 @@ function noteCompletedPlanRead(
   if (tool !== "read" || status !== "completed") return;
   const index = state.indexByCallId.get(callId);
   if (index === undefined || state.events[index]?.outcome !== null) return;
-  const path = planPathOf(rawInput, directory);
-  if (path === undefined || state.planReads.includes(path)) return;
+  const plan = planPathOf(rawInput, directory);
+  if (plan.kind === "NONE") return;
+  if (plan.kind === "UNRECORDABLE") {
+    state.planObservationIncomplete = true;
+    return;
+  }
+  const path = plan.path;
+  if (state.planReads.includes(path)) return;
   if (state.planReads.length >= ADVISORY_PLAN_READ_CAP) {
     state.planObservationIncomplete = true;
     return;

@@ -817,3 +817,60 @@ describe("review follow-ups: relative plan reads and output completeness", () =>
     expect(run(`${"x".repeat(1_100_000)}\n${OK}`)?.outcome).toBe("UNKNOWN");
   });
 });
+
+describe("overlong plan read paths are never silently dropped", () => {
+  const DIR = "/repo/docs/superpowers";
+  const call = (id: string, path: string, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const read = (s: ReturnType<typeof createAdvisorySessions>, id: string, path: string): void => {
+    s.observe(call(id, path, "BEFORE"), "BEFORE");
+    s.observe(call(id, path, "AFTER"), "AFTER");
+  };
+  const make = () => {
+    const s = createAdvisorySessions({ directory: DIR });
+    s.turnOn("a", null);
+    return s;
+  };
+
+  it("a 530-char relative path that resolves to a plan is recorded as that plan", () => {
+    const s = make();
+    read(s, "r1", `${"./".repeat(260)}plans/b.md`);
+    expect(s.snapshot("a")?.planReads).toEqual([`${DIR}/plans/b.md`]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("a plan path that stays over the stored-path limit after resolution marks incomplete", () => {
+    const s = make();
+    read(s, "r1", `plans/${"d".repeat(600)}.md`);
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+
+  it("an absurdly long .md read path marks incomplete without being resolved", () => {
+    const s = make();
+    read(s, "r1", `${"x/".repeat(40_000)}plans/b.md`);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+
+  it("long non-plan reads, non-md reads, and failed long reads do not mark incomplete", () => {
+    const s = make();
+    read(s, "r1", `${"./".repeat(260)}src/a.md`);
+    read(s, "r2", `${"x/".repeat(40_000)}notes.txt`);
+    s.observe(call("r3", `plans/${"d".repeat(600)}.md`, "BEFORE"), "BEFORE");
+    s.observe({ ...call("r3", `plans/${"d".repeat(600)}.md`, "AFTER"), status: "error" }, "AFTER");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("a long plan read lost to the full event buffer marks incomplete", () => {
+    const s = make();
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(call("rl", `plans/${"d".repeat(600)}.md`, "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+  });
+});

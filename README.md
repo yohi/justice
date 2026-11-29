@@ -308,7 +308,7 @@ GREEN の限界: 終了コード 0 と成功の結果行を確認しますが、
 - 現在の Epoch で変更された `docs/superpowers/plans/<file>.md`
 - 現在の Epoch で、Native `read` ツールによる読み取りが完了した `docs/superpowers/plans/<file>.md` (ON 前にコミット済み・未コミットのどちらでも可。パスは Location 内の相対パスまたは絶対パス)
 
-Native `read` のパスは Git worktree root を基準に対応付けます (相対パスは Location 基準で、計画かどうかの判定前に解決します)。root を確認できない、root 外、規定外のパスは対応付けできず `scope=UNKNOWN` です。計画の観測が欠落し得る場合 (読み取り記録の上限 8 件超過、イベントバッファ満杯後の計画 read、レポート生成中の候補変化) も一意性を示せないため `PLAN_OBSERVATION_INCOMPLETE` で `UNKNOWN` です。存在するだけの計画、更新日時・ファイル名・最新 Commit による自動選択、自然言語からの推測は行いません。候補が 2 件以上のときは選ばず `scope=UNKNOWN` + `PLAN_SCOPE_AMBIGUOUS`、候補が無い・解釈できないときは `PLAN_SCOPE_UNAVAILABLE` です。ON 前から存在する計画を読んでも、その計画自体は ON 以降の変更として計上しません。Epoch 中に作成された計画ファイル自体は、スコープ判定の対象から除きます (変更数には含まれます)。
+Native `read` のパスは Git worktree root を基準に対応付けます (相対パスは Location 基準で、計画かどうかの判定前に解決します)。root を確認できない、root 外、規定外のパスは対応付けできず `scope=UNKNOWN` です。計画の観測が欠落し得る場合 (読み取り記録の上限 8 件超過、イベントバッファ満杯後の計画 read、レポート生成中の候補変化) も一意性を示せないため `PLAN_OBSERVATION_INCOMPLETE` で `UNKNOWN` です。計画の観測は Native `read` ツールだけが対象で、`glob` / `grep` / シェルの `cat` などで読んだ計画は候補になりません。記録できない長いパスの計画 read (解決後 512 文字超) も `PLAN_OBSERVATION_INCOMPLETE` です。存在するだけの計画、更新日時・ファイル名・最新 Commit による自動選択、自然言語からの推測は行いません。候補が 2 件以上のときは選ばず `scope=UNKNOWN` + `PLAN_SCOPE_AMBIGUOUS`、候補が無い・解釈できないときは `PLAN_SCOPE_UNAVAILABLE` です。ON 前から存在する計画を読んでも、その計画自体は ON 以降の変更として計上しません。Epoch 中に作成された計画ファイル自体は、スコープ判定の対象から除きます (変更数には含まれます)。
 
 計画ファイルは Superpowers writing-plans の形式 (`- Create: \`path\`` / `- Modify: \`path:行範囲\`` / `- Test: \`path\``) だけを解釈します。宣言行の後ろに注釈や複数パスが付いている、パスが不正・曖昧な行が 1 つでもある計画は、全体を `UNKNOWN` にします。計画のスコープは「観測された候補範囲」であり、Human Owner の正式な承認範囲ではありません。計画が無い小規模な開発では `UNKNOWN` のままです。
 
