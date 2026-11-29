@@ -289,7 +289,7 @@ describe("registerAdvisoryService", () => {
       "A",
       { state: "UNAVAILABLE", reason: { secret: "untrusted" } } as unknown as GitSnapshot,
     );
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-status", "A");
 
@@ -304,7 +304,7 @@ describe("registerAdvisoryService", () => {
       .mockResolvedValueOnce(
         { state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" } as unknown as GitSnapshot,
       );
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-on", "A");
 
@@ -318,7 +318,7 @@ describe("registerAdvisoryService", () => {
         ({ state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" }) as unknown as GitSnapshot,
     });
     t.sessions.turnOn("A", okGit());
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
 
     await t.run("justice-report", "A");
 
@@ -332,7 +332,7 @@ describe("registerAdvisoryService", () => {
       epoch: 1,
       baseline: { state: "INVALID" },
     } as never);
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
   });
@@ -342,7 +342,7 @@ describe("registerAdvisoryService", () => {
       git: async () => ({ state: "UNAVAILABLE", reason: "UNBORN_HEAD" }),
     });
     vi.spyOn(t.sessions, "snapshot").mockReturnValue(null);
-    await registerAdvisoryCommands(t.context, t.deps);
+    await registerAdvisoryService(t.context, t.deps);
     await t.run("justice-on", "A");
     expect(t.last()).toContain("baseline=UNAVAILABLE (reason=UNBORN_HEAD;");
   });

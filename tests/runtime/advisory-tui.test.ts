@@ -4,6 +4,7 @@ import {
   ADVISORY_RPC_DEFINITION,
   ADVISORY_RPC_UNAVAILABLE_TEXT,
 } from "../../src/runtime/advisory-rpc";
+import JusticeV2TuiEntry from "../../src/opencode-v2-tui";
 import { createAdvisoryTuiPlugin, type AdvisoryTuiContext } from "../../src/runtime/advisory-tui";
 
 type Cmd = Readonly<{
@@ -22,6 +23,7 @@ function harness(
   opts: {
     route?: { type: string; sessionID?: string };
     location?: { directory?: unknown } | undefined;
+    routerError?: Error;
     execute?: (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
   } = {},
 ) {
@@ -48,7 +50,12 @@ function harness(
     client,
     keymap: { layer: (factory: () => Layer): void => void (layer = factory()) },
     ui: {
-      router: { current: () => opts.route ?? { type: "session", sessionID: SID } },
+      router: {
+        current: () => {
+          if (opts.routerError !== undefined) throw opts.routerError;
+          return opts.route ?? { type: "session", sessionID: SID };
+        },
+      },
       toast: { show: (o: { title?: string; message: string; variant?: string }) => void toasts.push(o) },
       dialog: {
         alert: async (o: { title: string; message: string }): Promise<void> => void dialogs.push(o),
@@ -66,6 +73,10 @@ function harness(
 }
 
 describe("Justice TUI plugin", () => {
+  it("exports the TUI plugin entry", () => {
+    expect(JusticeV2TuiEntry.id).toBe("justice-daily-advisory-tui");
+  });
+
   it("registers the five slash commands in a global layer, with palette entries and no overlap", async () => {
     const h = harness();
     await h.setup();
@@ -126,12 +137,38 @@ describe("Justice TUI plugin", () => {
     expect(h.toasts[0]?.variant).toBe("warning");
   });
 
+  it("does not call the server for a session route without a session id", async () => {
+    const h = harness({ route: { type: "session" } });
+    await h.setup();
+    await h.command("justice-on").run();
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.toasts[0]?.message).toBe("Justice: open a session first (no session is selected).");
+    expect(h.toasts[0]?.variant).toBe("warning");
+  });
+
   it("does not call the server without a location directory", async () => {
     const h = harness({ location: undefined });
     await h.setup();
     await h.command("justice-status").run();
     expect(h.execute).not.toHaveBeenCalled();
     expect(h.dialogs[0]?.message).toBe(ADVISORY_RPC_UNAVAILABLE_TEXT);
+  });
+
+  it("does not call the server with an empty location directory", async () => {
+    const h = harness({ location: { directory: "" } });
+    await h.setup();
+    await h.command("justice-status").run();
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.dialogs[0]?.message).toBe(ADVISORY_RPC_UNAVAILABLE_TEXT);
+  });
+
+  it("shows a fixed UNAVAILABLE dialog when reading the current route throws", async () => {
+    const h = harness({ routerError: new Error("route secret") });
+    await h.setup();
+    await h.command("justice-status").run();
+    expect(h.dialogs).toHaveLength(1);
+    expect(h.dialogs[0]?.message).toBe(ADVISORY_RPC_UNAVAILABLE_TEXT);
+    expect(JSON.stringify(h.dialogs)).not.toContain("route secret");
   });
 
   it.each([
@@ -186,6 +223,15 @@ describe("Justice TUI plugin", () => {
     release({ outcome: "OK", text: "late" });
     await pending;
     expect(h.dialogs).toHaveLength(0);
+    expect(h.toasts).toHaveLength(0);
+  });
+
+  it("does not show a successful toast when the response arrives after cleanup", async () => {
+    const h = harness();
+    const cleanup = await h.setup();
+    const pending = h.command("justice-on").run();
+    if (typeof cleanup === "function") cleanup();
+    await pending;
     expect(h.toasts).toHaveLength(0);
   });
 });

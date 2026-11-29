@@ -12,7 +12,7 @@ type Cmd = { name: string; execute: (i: { sessionID: string }) => Promise<void> 
 type RpcHandler = (input: unknown) => Promise<{ outcome: string; text: string }>;
 const DIR = "/nonexistent/justice-wiring";
 
-function harness(): {
+function harness(opts: { sessionGetThrows?: boolean } = {}): {
   context: never;
   order: string[];
   shown: string[];
@@ -27,7 +27,12 @@ function harness(): {
       transform: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => void order.push("review") }),
       hook: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => void order.push("advisory-hook") }),
     },
-    session: { get: async (i: { sessionID: string }): Promise<unknown> => ({ id: i.sessionID }) },
+    session: {
+      get: async (i: { sessionID: string }): Promise<unknown> => {
+        if (opts.sessionGetThrows) throw new Error("session lookup failure");
+        return { id: i.sessionID };
+      },
+    },
     rpc: {
       register: async (_d: unknown, handlers: { execute: RpcHandler }): Promise<{ dispose: () => Promise<void> }> => {
         for (const name of ["justice-on", "justice-off", "justice-status", "justice-report", "justice-review"]) {
@@ -73,6 +78,20 @@ describe("V2 Daily Advisory wiring", () => {
     expect(h.order.indexOf("review")).toBe(h.order.length - 1);
     expect(h.order).toContain("advisory-rpc");
     expect(h.order).toContain("advisory-hook");
+  });
+
+  it("rejects an RPC request when the Host session lookup throws", async () => {
+    mocks.register.mockReset().mockResolvedValue(undefined);
+    const h = harness({ sessionGetThrows: true });
+    await createJusticeV2Plugin({
+      createAdapter: adapter,
+      createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+    }).setup(h.context);
+
+    await h.commands.get("justice-status")?.execute({ sessionID: "S" });
+
+    expect(h.shown.join("\n")).toContain("request rejected");
+    expect(h.shown.join("\n")).not.toContain("session lookup failure");
   });
 
   it.each([
