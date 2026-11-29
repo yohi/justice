@@ -611,11 +611,11 @@ export function createAdvisoryGitPort(
     async snapshot(signal: AbortSignal): Promise<GitSnapshot> {
       const unavailable = (reason?: GitUnavailableReason): GitSnapshot =>
         reason === undefined ? { state: "UNAVAILABLE" } : { state: "UNAVAILABLE", reason };
+      const startedAt = clock();
+      const deadlineExceeded = (): boolean => clock() - startedAt > SNAPSHOT_DEADLINE_MS;
       try {
         if (signal.aborted) return unavailable(timeoutReason(signal));
-        const startedAt = clock();
         const options = optionsFor(signal);
-        const deadlineExceeded = (): boolean => clock() - startedAt > SNAPSHOT_DEADLINE_MS;
         const interrupted = (): boolean => signal.aborted || deadlineExceeded();
         const interruptionReason = (): GitUnavailableReason | undefined =>
           deadlineExceeded() ? "GIT_TIMEOUT" : timeoutReason(signal);
@@ -639,7 +639,38 @@ export function createAdvisoryGitPort(
           .replace(/\r?\n$/u, "");
         const top = topOutput.startsWith("/") && !topOutput.includes("\0") ? topOutput : null;
         if (top === null) return unavailable();
-        const head = (await guarded(HEAD_ARGS, [["ambiguous argument 'HEAD'", "UNBORN_HEAD"]])).trim();
+        let headOutput: string;
+        try {
+          headOutput = await guarded(HEAD_ARGS, []);
+        } catch (error) {
+          if (!stderrOf(error).includes("ambiguous argument 'HEAD'")) throw error;
+          let branchRef: string;
+          try {
+            branchRef = (
+              await runner(
+                "git",
+                ["--no-optional-locks", "symbolic-ref", "--quiet", "HEAD"],
+                options,
+              )
+            ).replace(/\r?\n$/u, "");
+          } catch {
+            return unavailable();
+          }
+          if (!branchRef.startsWith("refs/heads/") || branchRef.includes("\0"))
+            return unavailable();
+          try {
+            await runner(
+              "git",
+              ["--no-optional-locks", "show-ref", "--verify", "--quiet", branchRef],
+              options,
+            );
+            return unavailable();
+          } catch (refError) {
+            if (isRecord(refError) && refError["code"] === 1) return unavailable("UNBORN_HEAD");
+            return unavailable();
+          }
+        }
+        const head = headOutput.trim();
         if (!/^[0-9a-f]{40,64}$/u.test(head)) {
           return unavailable();
         }
@@ -695,8 +726,14 @@ export function createAdvisoryGitPort(
         if (interrupted()) return unavailable(interruptionReason());
         return Object.freeze({ state: "OK", head, files, unsafeDropped });
       } catch (error) {
+        if (
+          isTimeoutError(error) ||
+          deadlineExceeded() ||
+          timeoutReason(signal) === "GIT_TIMEOUT"
+        )
+          return unavailable("GIT_TIMEOUT");
         if (error instanceof SnapshotFailure) return unavailable(error.reason);
-        return unavailable(isTimeoutError(error) ? "GIT_TIMEOUT" : timeoutReason(signal));
+        return unavailable();
       }
     },
   };

@@ -954,22 +954,89 @@ describe("createAdvisoryGitPort", () => {
       ).toEqual({ state: "UNAVAILABLE" });
     });
 
+    it("classifies an unknown status failure after the snapshot deadline as GIT_TIMEOUT", async () => {
+      let now = 0;
+      const runner: AdvisoryGitRunner = (_file, args) => {
+        if (args.includes("--show-toplevel")) return Promise.resolve("/repo\n");
+        if (args.includes("rev-parse")) return Promise.resolve(`${HEAD}\n`);
+        if (args.includes("status")) {
+          now = 20_001;
+          return Promise.reject(new Error("unexpected status failure"));
+        }
+        return Promise.resolve("");
+      };
+      const result = await createAdvisoryGitPort("/repo", {
+        runner,
+        reader: reader({}),
+        clock: () => now,
+      }).snapshot(signal);
+      expect(result).toEqual({ state: "UNAVAILABLE", reason: "GIT_TIMEOUT" });
+    });
+
+    it("lets the snapshot deadline take precedence over a classified git failure", async () => {
+      let now = 0;
+      const runner: AdvisoryGitRunner = (_file, args) => {
+        if (args.includes("--show-toplevel")) {
+          now = 20_001;
+          return Promise.reject(
+            Object.assign(new Error("git failed"), { gitStderr: "fatal: not a git repository" }),
+          );
+        }
+        return Promise.resolve("");
+      };
+      const result = await createAdvisoryGitPort("/repo", {
+        runner,
+        reader: reader({}),
+        clock: () => now,
+      }).snapshot(signal);
+      expect(result).toEqual({ state: "UNAVAILABLE", reason: "GIT_TIMEOUT" });
+    });
+
     it("never guesses: unknown stderr degrades to an unclassified UNAVAILABLE", async () => {
       expect(await shot(failWith({ gitStderr: "fatal: something unexpected /home/u/secret" }))).toEqual({
         state: "UNAVAILABLE",
       });
     });
 
-    it("classifies HEAD failure with the unborn-HEAD message as UNBORN_HEAD only", async () => {
-      let call = 0;
-      const runner: AdvisoryGitRunner = () => {
-        call += 1;
-        if (call === 1) return Promise.resolve("/repo\n");
-        return Promise.reject(
-          Object.assign(new Error("x"), { gitStderr: "fatal: ambiguous argument 'HEAD': unknown revision" }),
-        );
+    const ambiguousHeadError = (): Error =>
+      Object.assign(new Error("x"), {
+        gitStderr: "fatal: ambiguous argument 'HEAD': unknown revision",
+      });
+
+    it("classifies ambiguous HEAD as UNBORN_HEAD only when the current branch ref is absent", async () => {
+      const runner: AdvisoryGitRunner = (_file, args) => {
+        if (args.includes("--show-toplevel")) return Promise.resolve("/repo\n");
+        if (args.includes("rev-parse") && args.includes("HEAD"))
+          return Promise.reject(ambiguousHeadError());
+        if (args.includes("symbolic-ref")) return Promise.resolve("refs/heads/main\n");
+        if (args.includes("show-ref"))
+          return Promise.reject(Object.assign(new Error("missing ref"), { code: 1 }));
+        return Promise.resolve("");
       };
       expect(await shot(runner)).toEqual({ state: "UNAVAILABLE", reason: "UNBORN_HEAD" });
+    });
+
+    it("does not classify ambiguous HEAD as unborn when the current branch ref exists", async () => {
+      const runner: AdvisoryGitRunner = (_file, args) => {
+        if (args.includes("--show-toplevel")) return Promise.resolve("/repo\n");
+        if (args.includes("rev-parse") && args.includes("HEAD"))
+          return Promise.reject(ambiguousHeadError());
+        if (args.includes("symbolic-ref")) return Promise.resolve("refs/heads/main\n");
+        if (args.includes("show-ref")) return Promise.resolve("");
+        return Promise.resolve("");
+      };
+      expect(await shot(runner)).toEqual({ state: "UNAVAILABLE" });
+    });
+
+    it("does not classify ambiguous HEAD as unborn when branch-ref verification fails", async () => {
+      const runner: AdvisoryGitRunner = (_file, args) => {
+        if (args.includes("--show-toplevel")) return Promise.resolve("/repo\n");
+        if (args.includes("rev-parse") && args.includes("HEAD"))
+          return Promise.reject(ambiguousHeadError());
+        if (args.includes("symbolic-ref")) return Promise.reject(new Error("unexpected failure"));
+        return Promise.resolve("");
+      };
+      expect(await shot(runner)).toEqual({ state: "UNAVAILABLE" });
     });
 
     it("does not leak stderr or paths in the snapshot", async () => {
