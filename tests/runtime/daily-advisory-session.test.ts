@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ADVISORY_BUFFER_CAP,
   createAdvisorySessions,
@@ -590,5 +590,142 @@ describe("plan reference observation", () => {
     s.observe({ ...read("r1", PLAN), status: undefined }, "BEFORE");
     s.observe(read("r1", PLAN), "AFTER");
     expect(s.snapshot("b")?.planReads).toEqual([]);
+  });
+});
+
+describe("bounded runner state and plan observation completeness (F-003/F-004)", () => {
+  const PLAN = "docs/superpowers/plans/2026-11-29-x.md";
+  const readCall = (id: string, path: unknown, phase: "BEFORE" | "AFTER") => ({
+    tool: "read",
+    sessionID: "a",
+    messageID: "m1",
+    id,
+    input: { path },
+    ...(phase === "AFTER" ? { status: "completed", result: {} } : {}),
+  });
+  const testCmd = { input: { command: "python3 -m unittest -v test_example" } };
+
+  it("runner bookkeeping never grows past the event buffer (no extra per-call Map)", () => {
+    const sets = vi.spyOn(Map.prototype, "set");
+    try {
+      const s = createAdvisorySessions();
+      s.turnOn("a", null);
+      sets.mockClear();
+      for (let i = 0; i < ADVISORY_BUFFER_CAP + 300; i += 1) {
+        s.observe(hook("a", `c${i}`, testCmd), "BEFORE");
+      }
+      expect(sets.mock.calls.length).toBeLessThanOrEqual(ADVISORY_BUFFER_CAP);
+      expect(s.snapshot("a")?.events.length).toBe(ADVISORY_BUFFER_CAP);
+      expect(s.snapshot("a")?.truncated).toBe(true);
+    } finally {
+      sets.mockRestore();
+    }
+  });
+
+  it("a call dropped by the buffer limit is never revived by its AFTER", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`, testCmd), "BEFORE");
+    s.observe(hook("a", "dropped", testCmd), "BEFORE");
+    s.observe(
+      {
+        tool: "shell",
+        sessionID: "a",
+        messageID: "m1",
+        id: "dropped",
+        status: "completed",
+        result: { output: { exitCode: 0, output: "Ran 1 test in 0.1s\n\nOK\n" }, metadata: { exit: 0 } },
+      },
+      "AFTER",
+    );
+    expect(s.snapshot("a")?.events.some((e) => e.callId === "dropped")).toBe(false);
+    expect(s.snapshot("a")?.events.length).toBe(ADVISORY_BUFFER_CAP);
+  });
+
+  it("exactly 512 calls are all kept; a stored call still resolves normally", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`, testCmd), "BEFORE");
+    expect(s.snapshot("a")?.truncated).toBe(false);
+    s.observe(
+      hook("a", "c7", {
+        ...testCmd,
+        status: "completed",
+        result: {
+          output: { exitCode: 0, output: "Ran 2 tests in 0.1s\n\nOK\n" },
+          metadata: { exit: 0 },
+        },
+      }),
+      "AFTER",
+    );
+    expect(s.snapshot("a")?.events[7]?.outcome).toBe("GREEN");
+  });
+
+  it("OFF/ON releases and reinitializes per-call state", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.observe(hook("a", "t1", testCmd), "BEFORE");
+    s.turnOff("a");
+    s.turnOn("a", null);
+    s.observe(
+      hook("a", "t1", {
+        ...testCmd,
+        status: "completed",
+        result: { output: { exitCode: 0, output: "Ran 1 test in 0.1s\n\nOK\n" }, metadata: { exit: 0 } },
+      }),
+      "AFTER",
+    );
+    expect(s.snapshot("a")?.events).toEqual([]);
+  });
+
+  it("plan observation is complete by default and stays complete for duplicate reads", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+    for (const id of ["r1", "r2"]) {
+      s.observe(readCall(id, PLAN, "BEFORE"), "BEFORE");
+      s.observe(readCall(id, PLAN, "AFTER"), "AFTER");
+    }
+    expect(s.snapshot("a")?.planReads).toEqual([PLAN]);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+  });
+
+  it("exactly 8 distinct plan reads are complete; the 9th marks the observation incomplete", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < 8; i += 1) {
+      const p = `docs/superpowers/plans/p${i}.md`;
+      s.observe(readCall(`r${i}`, p, "BEFORE"), "BEFORE");
+      s.observe(readCall(`r${i}`, p, "AFTER"), "AFTER");
+    }
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+    s.observe(readCall("r9", "docs/superpowers/plans/p9.md", "BEFORE"), "BEFORE");
+    s.observe(readCall("r9", "docs/superpowers/plans/p9.md", "AFTER"), "AFTER");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+    expect(s.snapshot("a")?.planReads.length).toBe(8);
+  });
+
+  it("a plan read that cannot be recorded because the event buffer is full marks it incomplete", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(readCall("rx", "src/a.ts", "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
+    s.observe(readCall("rp", PLAN, "BEFORE"), "BEFORE");
+    s.observe(readCall("rp", PLAN, "AFTER"), "AFTER");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+    expect(s.snapshot("a")?.planReads).toEqual([]);
+  });
+
+  it("incompleteness is per epoch and per session", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    s.turnOn("b", null);
+    for (let i = 0; i < ADVISORY_BUFFER_CAP; i += 1) s.observe(hook("a", `c${i}`), "BEFORE");
+    s.observe(readCall("rp", PLAN, "BEFORE"), "BEFORE");
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(true);
+    expect(s.snapshot("b")?.planObservationIncomplete).toBe(false);
+    s.turnOn("a", null);
+    expect(s.snapshot("a")?.planObservationIncomplete).toBe(false);
   });
 });

@@ -46,6 +46,11 @@ export interface AdvisoryGitPort {
   snapshot(signal: AbortSignal): Promise<GitSnapshot>;
   /** Read-only. Returns null for any invalid path, non-regular file, oversize file or failure. */
   readPlanFile(relPath: string, signal: AbortSignal): Promise<string | null>;
+  /**
+   * Absolute Git worktree root that `readPlanFile` resolves against, or null when unknown. Native
+   * `read` paths are mapped through it so Scope never rests on a different file than the agent read.
+   */
+  worktreeRoot?(signal: AbortSignal): Promise<string | null>;
 }
 
 export const ADVISORY_REASONS = [
@@ -68,6 +73,7 @@ export const ADVISORY_REASONS = [
   "UNSAFE_PATH_DROPPED",
   "PLAN_SCOPE_UNAVAILABLE",
   "PLAN_SCOPE_AMBIGUOUS",
+  "PLAN_OBSERVATION_INCOMPLETE",
   "TEST_OUTCOME_UNKNOWN",
   "TEST_EXECUTION_ERROR",
   "TEST_COLLECTION_ERROR",
@@ -204,7 +210,14 @@ export function buildAdvisoryReport(
   snapshot: EpochSnapshot | null,
   nowGit: GitSnapshot,
   planScope: ReadonlyArray<string> | null,
-  planOptions: Readonly<{ planPath?: string; planAmbiguous?: boolean }> = {},
+  planOptions: Readonly<{
+    planPath?: string;
+    planAmbiguous?: boolean;
+    /** A plan read may be missing (cap / full buffer / changed during the read): uniqueness unprovable. */
+    planIncomplete?: boolean;
+    /** A plan read could not be mapped to the Git worktree: its file cannot be proven. */
+    planUnresolved?: boolean;
+  }> = {},
 ): AdvisoryReport {
   const fixed = {
     schemaVersion: "justice-daily-advisory-report-v2",
@@ -320,7 +333,9 @@ export function buildAdvisoryReport(
     if (touched.length === 0) add("NO_CHANGES_OBSERVED");
     // The plan file is the scope declaration itself, so it is never an out-of-scope change.
     const compared = touched.filter((path) => path !== planOptions.planPath);
-    if (planOptions.planAmbiguous === true) add("PLAN_SCOPE_AMBIGUOUS");
+    if (planOptions.planIncomplete === true) add("PLAN_OBSERVATION_INCOMPLETE");
+    else if (planOptions.planAmbiguous === true) add("PLAN_SCOPE_AMBIGUOUS");
+    else if (planOptions.planUnresolved === true) add("PLAN_SCOPE_UNAVAILABLE");
     else if (planScope === null || planScope.length === 0) add("PLAN_SCOPE_UNAVAILABLE");
     else if (compared.length > 0) {
       scope =
@@ -670,6 +685,13 @@ export function createAdvisoryGitPort(
     return out.startsWith("/") && !out.includes("\0") ? out : null;
   };
   return {
+    async worktreeRoot(signal: AbortSignal): Promise<string | null> {
+      try {
+        return signal.aborted ? null : await resolveToplevel(signal);
+      } catch {
+        return null;
+      }
+    },
     async readPlanFile(relPath: string, signal: AbortSignal): Promise<string | null> {
       try {
         if (typeof relPath !== "string" || !PLAN_PATH_REGEX.test(relPath)) return null;

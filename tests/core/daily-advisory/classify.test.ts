@@ -303,3 +303,77 @@ describe("extractPlanScope (Superpowers writing-plans format)", () => {
     expect(extractPlanScope("# just prose")).toBeNull();
   });
 });
+
+describe("unittest summary: only genuinely passed tests make GREEN (F-001)", () => {
+  const ran = (n: number, tail: string): string =>
+    `----------------------------------------------------------------------\nRan ${n} test${n === 1 ? "" : "s"} in 0.001s\n\n${tail}\n`;
+  const summarize = (text: string) => summarizeRunnerOutput("UNITTEST", text);
+
+  it.each([
+    [ran(3, "OK"), "PASSED"],
+    [ran(1, "OK"), "PASSED"],
+    [ran(3, "OK (skipped=1)"), "PASSED"],
+    [ran(3, "OK (skipped=1, expected failures=1)"), "PASSED"],
+    [ran(3, "OK (expected failures=1)"), "PASSED"],
+  ])("passed: %#", (text, expected) => {
+    expect(summarize(text)).toBe(expected);
+  });
+
+  it.each([
+    ran(3, "OK (skipped=3)"),
+    ran(2, "OK (skipped=1, expected failures=1)"),
+    ran(2, "OK (expected failures=2)"),
+    ran(0, "NO TESTS RAN"),
+    ran(0, "OK"),
+  ])("no test actually passed is NO_TESTS: %#", (text) => {
+    expect(summarize(text)).toBe("NO_TESTS");
+  });
+
+  it.each([
+    ran(3, "OK (skipped=4)"),
+    ran(2, "OK (skipped=2, expected failures=1)"),
+    ran(3, "OK (skipped=x)"),
+    ran(3, "OK (mystery=1)"),
+    ran(3, "OK (skipped=1, skipped=1)"),
+    ran(3, "OK ()"),
+    ran(3, "OK (skipped=1"),
+    ran(3, "OK\nFAILED (failures=1)"),
+    ran(3, "FAILED (failures=1)\nOK"),
+    ran(3, "OK (skipped=1) trailing"),
+    `${ran(3, "OK")}${ran(3, "FAILED (failures=1)")}`,
+    `${ran(3, "OK")}${ran(2, "OK")}`,
+    "Ran 3 tests in 0.001s\n",
+  ])("contradictory or malformed is UNRECOGNIZED: %#", (text) => {
+    expect(summarize(text)).toBe("UNRECOGNIZED");
+  });
+
+  it("failures are FAILED, including mixed attributes", () => {
+    expect(summarize(ran(3, "FAILED (failures=1)"))).toBe("FAILED");
+    expect(summarize(ran(3, "FAILED (failures=1, errors=1, skipped=1)"))).toBe("FAILED");
+    expect(summarize(ran(3, "FAILED (errors=1)"))).toBe("FAILED");
+    expect(summarize(ran(3, "FAILED (failures=1, mystery=1)"))).toBe("UNRECOGNIZED");
+    expect(summarize(ran(3, "FAILED (skipped=1)"))).toBe("UNRECOGNIZED");
+    expect(summarize(ran(3, "FAILED (unexpected successes=1)"))).toBe("UNRECOGNIZED");
+    expect(summarize(ran(3, "FAILED (failures=0)"))).toBe("UNRECOGNIZED");
+  });
+
+  it("collection errors stay COLLECTION_ERROR and never GREEN or RED", () => {
+    const text = `ERROR: t (unittest.loader._FailedTest.t)\n${ran(1, "FAILED (errors=1)")}`;
+    expect(summarize(text)).toBe("COLLECTION_ERROR");
+  });
+
+  it("exit code and summary must agree (outcome level)", () => {
+    expect(
+      deriveExecutionOutcome("UNITTEST", { status: "completed", exitCode: 0 }, summarize(ran(3, "OK (skipped=3)"))),
+    ).toEqual({ outcome: "UNKNOWN", reason: "TEST_NO_TESTS_RAN" });
+    expect(
+      deriveExecutionOutcome("UNITTEST", { status: "completed", exitCode: 1 }, summarize(ran(3, "OK"))).outcome,
+    ).toBe("UNKNOWN");
+    expect(
+      deriveExecutionOutcome("UNITTEST", { status: "completed", exitCode: 0 }, summarize(ran(3, "FAILED (failures=1)"))).outcome,
+    ).toBe("UNKNOWN");
+    expect(
+      deriveExecutionOutcome("UNITTEST", { status: "completed", exitCode: 1 }, summarize(ran(3, "FAILED (failures=1)"))),
+    ).toEqual({ outcome: "RED" });
+  });
+});

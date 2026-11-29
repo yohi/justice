@@ -75,7 +75,10 @@ native_evidence_capability:
    （`PLAN_SCOPE_AMBIGUOUS`）。存在・更新日時・ファイル名・最新 Commit では選ばない。計画ファイル自体はスコープ比較から除く。
 8. **計画のパーサは緩めない。** 宣言行に注釈・複数パスが付く計画は全体が `UNKNOWN`（既存の方針。実際の Superpowers 計画にも
    注釈付きの行が多く、この場合は Plan Scope が成立しない）。
-9. **Report Schema v2**: `testObservation`、`redGreen.{executionErrors,unknown,sequence}` を追加。未観測のときは件数を表示しない。
+9. **unittest の GREEN** は「実行件数 − Skip − expected failures ≥ 1」かつ結果行がちょうど 1 つで属性が既知・非矛盾のときだけ。
+10. **Plan の一意性**: read パスは Git worktree root 基準へ対応付け（相対は Location 基準）、対応付け不能・観測欠落（上限超過、バッファ満杯、
+    レポート生成中の変化）は `UNKNOWN`。Runner 情報はイベントと同じ添字で保持し、バッファ上限を超えて増えない。
+11. **Report Schema v2**: `testObservation`、`redGreen.{executionErrors,unknown,sequence}` を追加。未観測のときは件数を表示しない。
 
 ## 6. 検証状況
 

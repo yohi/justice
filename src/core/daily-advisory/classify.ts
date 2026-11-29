@@ -72,15 +72,56 @@ export type RunnerSummary =
 
 const NO_MODULE_REGEX = /^.*: No module named '?(?:unittest|pytest)'?\s*$/mu;
 
+const UNITTEST_RAN_REGEX = /^Ran (\d+) tests? in [\d.]+s$/u;
+const UNITTEST_RESULT_REGEX = /^(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$/u;
+const UNITTEST_ATTRIBUTE_REGEX =
+  /^(failures|errors|skipped|expected failures|unexpected successes)=(\d+)$/u;
+
+/** Parses `(failures=1, skipped=2)`; duplicates, unknown or malformed attributes are rejected. */
+function parseUnittestAttributes(raw: string | undefined): ReadonlyMap<string, number> | null {
+  const attrs = new Map<string, number>();
+  if (raw === undefined) return attrs;
+  for (const part of raw.split(", ")) {
+    const m = UNITTEST_ATTRIBUTE_REGEX.exec(part);
+    if (m === null || attrs.has(m[1] as string)) return null;
+    attrs.set(m[1] as string, Number(m[2]));
+  }
+  return attrs;
+}
+
+/**
+ * GREEN is only reachable when the single result line proves at least one test actually passed:
+ * `Ran N` minus skipped and expected failures must be >= 1. Several Ran/result lines, unknown or
+ * duplicated attributes, or inconsistent counts are UNRECOGNIZED (never a convenient pick).
+ */
 function summarizeUnittest(text: string): RunnerSummary {
   if (NO_MODULE_REGEX.test(text)) return "RUNNER_MISSING";
-  const ran = /^Ran (\d+) tests? in [\d.]+s\s*$/mu.exec(text);
-  if (ran === null) return "UNRECOGNIZED";
+  const lines = text.split(/\r?\n/u);
+  const ran = lines.flatMap((line) => {
+    const m = UNITTEST_RAN_REGEX.exec(line);
+    return m === null ? [] : [Number(m[1])];
+  });
+  if (ran.length !== 1) return "UNRECOGNIZED";
+  const total = ran[0] as number;
   if (text.includes("unittest.loader._FailedTest")) return "COLLECTION_ERROR";
-  if (Number(ran[1]) === 0) return "NO_TESTS";
-  if (/^OK(?: \([^)]*\))?\s*$/mu.test(text)) return "PASSED";
-  if (/^FAILED \((?:failures|errors)=\d+(?:, [a-z ]+=\d+)*\)\s*$/mu.test(text)) return "FAILED";
-  return "UNRECOGNIZED";
+  const results = lines.filter((line) => /^(?:OK|FAILED|NO TESTS RAN)\b/u.test(line));
+  if (results.length !== 1) return "UNRECOGNIZED";
+  const result = UNITTEST_RESULT_REGEX.exec(results[0] as string);
+  if (result === null) return "UNRECOGNIZED";
+  const attrs = parseUnittestAttributes(result[2]);
+  if (attrs === null || (result[2] !== undefined && attrs.size === 0)) return "UNRECOGNIZED";
+  const count = (key: string): number => attrs.get(key) ?? 0;
+  const verdict = result[1];
+  if (verdict === "FAILED") {
+    return count("failures") + count("errors") > 0 ? "FAILED" : "UNRECOGNIZED";
+  }
+  if (attrs.has("failures") || attrs.has("errors") || attrs.has("unexpected successes")) {
+    return "UNRECOGNIZED";
+  }
+  if (verdict === "NO TESTS RAN") return total === 0 && attrs.size === 0 ? "NO_TESTS" : "UNRECOGNIZED";
+  const notPassed = count("skipped") + count("expected failures");
+  if (notPassed > total) return "UNRECOGNIZED";
+  return total - notPassed >= 1 ? "PASSED" : "NO_TESTS";
 }
 
 function summarizePytest(text: string): RunnerSummary {

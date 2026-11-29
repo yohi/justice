@@ -36,6 +36,8 @@ export type EpochSnapshot = Readonly<{
   otherOnSessions: boolean;
   /** Plan paths (as given to the Native `read` tool) completed in this epoch; bounded and deduplicated. */
   planReads: ReadonlyArray<string>;
+  /** A plan read may be missing from `planReads`; "exactly one candidate" can no longer be asserted. */
+  planObservationIncomplete: boolean;
   baseline: unknown;
 }>;
 
@@ -54,12 +56,14 @@ type SessionState = {
   baseline: unknown;
   readonly events: AdvisoryEvent[];
   readonly indexByCallId: Map<string, number>;
-  /** Runner identified at BEFORE, kept so an AFTER without `input` still resolves (never the command text). */
-  readonly runnerByCallId: Map<string, TestRunner>;
+  /** Runner per event index (parallel to `events`), so storage can never outgrow the event buffer. */
+  readonly runners: Array<TestRunner | undefined>;
   truncated: boolean;
   foreignActivity: boolean;
   otherOnSessions: boolean;
   readonly planReads: string[];
+  /** True once a plan read may have gone unrecorded (cap or full event buffer): uniqueness is unprovable. */
+  planObservationIncomplete: boolean;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,6 +132,33 @@ function cloneFrozen(value: unknown, seen: WeakMap<object, unknown> = new WeakMa
 
 const OUTPUT_TAIL_CHARS = 16_384;
 
+function planPathOf(rawInput: unknown): string | undefined {
+  const path = isRecord(rawInput) ? rawInput["path"] : undefined;
+  if (
+    typeof path !== "string" ||
+    path.length === 0 ||
+    path.length > PLAN_READ_PATH_MAX ||
+    path.includes("\0") ||
+    !path.endsWith(".md") ||
+    !path.includes("docs/superpowers/plans/")
+  )
+    return undefined;
+  return path;
+}
+
+/** A plan-looking read arrives while the event buffer is full: it cannot be recorded at all. */
+function noteUnrecordablePlanRead(
+  state: SessionState,
+  callId: string,
+  tool: string,
+  rawInput: unknown,
+): void {
+  if (tool !== "read" || state.indexByCallId.has(callId)) return;
+  if (state.events.length >= ADVISORY_BUFFER_CAP && planPathOf(rawInput) !== undefined) {
+    state.planObservationIncomplete = true;
+  }
+}
+
 /** Remembers a plan path the agent actually read (Native `read`, completed, BEFORE seen in this epoch). */
 function noteCompletedPlanRead(
   state: SessionState,
@@ -139,17 +170,12 @@ function noteCompletedPlanRead(
   if (tool !== "read" || status !== "completed") return;
   const index = state.indexByCallId.get(callId);
   if (index === undefined || state.events[index]?.outcome !== null) return;
-  const path = isRecord(rawInput) ? rawInput["path"] : undefined;
-  if (
-    typeof path !== "string" ||
-    path.length === 0 ||
-    path.length > PLAN_READ_PATH_MAX ||
-    path.includes("\0") ||
-    !path.endsWith(".md") ||
-    !path.includes("docs/superpowers/plans/")
-  )
+  const path = planPathOf(rawInput);
+  if (path === undefined || state.planReads.includes(path)) return;
+  if (state.planReads.length >= ADVISORY_PLAN_READ_CAP) {
+    state.planObservationIncomplete = true;
     return;
-  if (state.planReads.includes(path) || state.planReads.length >= ADVISORY_PLAN_READ_CAP) return;
+  }
   state.planReads.push(path);
 }
 
@@ -212,7 +238,12 @@ export function createAdvisorySessions(): AdvisorySessions {
    * BEFORE creates an event (a duplicate BEFORE is ignored). AFTER finalizes it exactly once:
    * an AFTER without a current-epoch BEFORE, or a second AFTER for a finalized call, is ignored.
    */
-  function record(state: SessionState, event: AdvisoryEvent, phase: "BEFORE" | "AFTER"): void {
+  function record(
+    state: SessionState,
+    event: AdvisoryEvent,
+    phase: "BEFORE" | "AFTER",
+    runner?: TestRunner,
+  ): void {
     const existing = state.indexByCallId.get(event.callId);
     if (existing !== undefined) {
       if (phase === "AFTER" && state.events[existing]?.outcome === null) {
@@ -227,6 +258,7 @@ export function createAdvisorySessions(): AdvisorySessions {
     }
     state.indexByCallId.set(event.callId, state.events.length);
     state.events.push(event);
+    state.runners.push(runner);
   }
 
   return {
@@ -251,11 +283,12 @@ export function createAdvisorySessions(): AdvisorySessions {
         baseline: cloneFrozen(safeBaseline),
         events: [],
         indexByCallId: new Map(),
-        runnerByCallId: new Map(),
+        runners: [],
         truncated: false,
         foreignActivity: false,
         otherOnSessions: overlapsAnotherSession,
         planReads: [],
+        planObservationIncomplete: false,
       });
     },
 
@@ -291,17 +324,16 @@ export function createAdvisorySessions(): AdvisorySessions {
         const rawInput = input["input"];
         const command = isRecord(rawInput) ? rawInput["command"] : undefined;
         const commandRunner = tool === "shell" ? identifyTestRunner(command) : null;
-        const knownRunner = state.runnerByCallId.get(callId);
+        const knownIndex = state.indexByCallId.get(callId);
+        const knownRunner = knownIndex === undefined ? undefined : state.runners[knownIndex];
         const runner =
           commandRunner ??
           (phase === "AFTER" && tool === "shell" && command === undefined ? knownRunner : undefined);
-        if (phase === "BEFORE" && commandRunner !== null && !state.indexByCallId.has(callId)) {
-          state.runnerByCallId.set(callId, commandRunner);
-        }
+        if (phase === "BEFORE") noteUnrecordablePlanRead(state, callId, tool, rawInput);
         if (phase === "AFTER") noteCompletedPlanRead(state, callId, tool, rawInput, input["status"]);
         const kind = runner === undefined || runner === null ? "OTHER" : "TEST";
         if (phase === "BEFORE") {
-          record(state, { callId, tool, kind, outcome: null }, phase);
+          record(state, { callId, tool, kind, outcome: null }, phase, commandRunner ?? undefined);
         } else if (kind === "TEST" && runner !== undefined && runner !== null) {
           record(state, { callId, tool, kind, ...resolveOutcome(runner, input) }, phase);
         } else {
@@ -323,6 +355,7 @@ export function createAdvisorySessions(): AdvisorySessions {
         foreignActivity: state.foreignActivity,
         otherOnSessions: state.otherOnSessions || [...states.keys()].some((id) => id !== sessionId),
         planReads: Object.freeze([...state.planReads]),
+        planObservationIncomplete: state.planObservationIncomplete,
         baseline: state.baseline,
       });
     },

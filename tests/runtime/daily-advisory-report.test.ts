@@ -48,6 +48,7 @@ function snap(over: Partial<EpochSnapshot> & { baseline?: unknown } = {}): Epoch
     foreignActivity: false,
     otherOnSessions: false,
     planReads: [],
+    planObservationIncomplete: false,
     baseline: git("h1", {}),
     ...over,
   };
@@ -441,6 +442,35 @@ describe("test observation (RC4)", () => {
   });
 });
 
+describe("plan observation options (F-003)", () => {
+  const changed = git("h1", { "src/a.ts": "x" });
+  it("incomplete observation keeps scope UNKNOWN with its own reason, without touching other data", () => {
+    const r = buildAdvisoryReport(
+      snap({ events: [testEv("GREEN", "1")] }),
+      changed,
+      ["src/a.ts"],
+      { planIncomplete: true },
+    );
+    expect(r.scope).toBe("UNKNOWN");
+    expect(r.reasons).toContain("PLAN_OBSERVATION_INCOMPLETE");
+    expect(r.changeSet.attribution).toBe("ATTRIBUTED");
+    expect(r.redGreen.green).toBe(1);
+  });
+  it("unresolved plan reads map to PLAN_SCOPE_UNAVAILABLE", () => {
+    const r = buildAdvisoryReport(snap(), changed, ["src/a.ts"], { planUnresolved: true });
+    expect(r.scope).toBe("UNKNOWN");
+    expect(r.reasons).toContain("PLAN_SCOPE_UNAVAILABLE");
+  });
+  it("the plan file itself is the only path excluded from the comparison", () => {
+    const now = git("h1", { "docs/superpowers/plans/p.md": "h", "src/a.ts": "x", "src/other.ts": "y" });
+    const r = buildAdvisoryReport(snap(), now, ["src/a.ts"], {
+      planPath: "docs/superpowers/plans/p.md",
+    });
+    expect(r.scope).toBe("OUTSIDE_SCOPE");
+    expect(r.changeSet.touchedCount).toBe(3);
+  });
+});
+
 describe("formatAdvisoryReport", () => {
   it("renders boundary fields, wording and no paths", () => {
     const r = buildAdvisoryReport(
@@ -831,6 +861,26 @@ describe("createAdvisoryGitPort", () => {
       reader: reader({ "staged.ts": "worktree" }),
     });
     expect(await port.snapshot(signal)).toEqual({ state: "UNAVAILABLE", reason: "STAGED_CHANGES_PRESENT" });
+  });
+
+  describe("worktreeRoot", () => {
+    it("reports the toplevel that readPlanFile resolves against, or null on failure", async () => {
+      const reader: AdvisoryFileReader = {
+        stat: () => Promise.resolve({ kind: "FILE", size: 1, mtimeMs: 1, mode: 0o644 }),
+        readlink: () => Promise.resolve("t"),
+        read: () => Promise.resolve(Buffer.from("")),
+      };
+      const ok = createAdvisoryGitPort("/repo/sub", { runner: runnerFor(""), reader });
+      expect(await ok.worktreeRoot?.(signal)).toBe("/repo");
+      const failing = createAdvisoryGitPort("/repo/sub", {
+        runner: () => Promise.reject(new Error("git failed")),
+        reader,
+      });
+      expect(await failing.worktreeRoot?.(signal)).toBeNull();
+      const aborted = new AbortController();
+      aborted.abort();
+      expect(await ok.worktreeRoot?.(aborted.signal)).toBeNull();
+    });
   });
 
   describe("readPlanFile", () => {
