@@ -1,3 +1,4 @@
+import { extractPlanStructure } from "../../src/core/daily-advisory/classify";
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -77,7 +78,7 @@ describe("buildAdvisoryReport", () => {
   it("carries fixed boundary fields", () => {
     const r = buildAdvisoryReport(snap(), git("h1", {}), null);
     expect(r).toMatchObject({
-      schemaVersion: "justice-daily-advisory-report-v2",
+      schemaVersion: "justice-daily-advisory-report-v3",
       advisoryOnly: true,
       trustLevel: "OBSERVED",
       formalVerdict: "UNKNOWN",
@@ -1231,5 +1232,77 @@ describe("createAdvisoryGitPort", () => {
         expect.arrayContaining(["GIT_UNAVAILABLE", "UNBORN_HEAD", "STAGED_CHANGES_PRESENT"]),
       );
     });
+  });
+});
+
+describe("advisory report v3 GAP section", () => {
+  const plan = ["- Create: src/new.ts", "- Modify: src/old.ts", "## Acceptance Criteria", "- [ ] works"].join("\n");
+  it("surfaces scope deviation and missing Create: evidence together", () => {
+    const base = git("h1", {});
+    const r = buildAdvisoryReport(
+      snap({ baseline: base }),
+      git("h1", { "src/other.ts": "x" }),
+      ["src/new.ts", "src/old.ts"],
+      { planPath: "docs/superpowers/plans/p.md", planStructure: extractPlanStructure(plan) },
+    );
+    const byId = Object.fromEntries(r.gap.map((e) => [e.id, e]));
+    expect(byId["GAP-01"]?.classification).toBe("OBSERVED_GAP");
+    expect(byId["GAP-02"]?.classification).toBe("EVIDENCE_MISSING");
+    // The plan declares no Test: requirement, so an unobserved test run is not missing evidence.
+    expect(byId["GAP-03"]?.classification).toBe("NOT_EVALUATED");
+    expect(byId["GAP-03"]?.reasonCode).toBe("NO_TEST_REQUIREMENT_DECLARED");
+    const text = formatAdvisoryReport(r);
+    expect(text).toContain("GAP Analysis");
+    expect(text).toContain("[GAP-01] OBSERVED_GAP");
+    expect(text).toContain("src/other.ts");
+    expect(text).not.toMatch(/\/home\/|\/tmp\//u);
+    expect(r.formalVerdict).toBe("UNKNOWN");
+  });
+  it("lists GAP entries by priority, before the observation lines, without dropping the limits", () => {
+    // Only the Modify: file changed: GAP-01 is OBSERVED_CONSISTENT while GAP-02 is EVIDENCE_MISSING,
+    // so the display order differs from the ID order and a missing sort would be caught.
+    const r = buildAdvisoryReport(
+      snap({ baseline: git("h1", {}) }),
+      git("h1", { "src/old.ts": "x" }),
+      ["src/new.ts", "src/old.ts"],
+      { planPath: "docs/superpowers/plans/p.md", planStructure: extractPlanStructure(plan) },
+    );
+    const text = formatAdvisoryReport(r);
+    const at = (needle: string): number => text.indexOf(needle);
+    expect(at("[GAP-01] OBSERVED_CONSISTENT")).toBeGreaterThan(-1);
+    expect(at("[GAP-02] EVIDENCE_MISSING")).toBeGreaterThan(-1);
+    expect(at("[GAP-02] EVIDENCE_MISSING")).toBeLessThan(at("[GAP-01] OBSERVED_CONSISTENT"));
+    expect(at("[GAP-01] OBSERVED_CONSISTENT")).toBeLessThan(at("[GAP-04] NOT_EVALUATED"));
+    expect(at("[GAP-05] NOT_EVALUATED")).toBeLessThan(at("testObservation="));
+    expect(text).toContain("formalVerdict=UNKNOWN");
+    expect(text).toContain("no observed gap does not mean conformance");
+    expect(text).toContain("reason: DETERMINISTIC_EVIDENCE_INSUFFICIENT");
+  });
+  it("renders each GAP detail item on its own line, keeping every item and the fixed order", () => {
+    const r = buildAdvisoryReport(
+      snap({ baseline: git("h1", {}) }),
+      git("h1", { "src/other.ts": "x" }),
+      ["src/new.ts", "src/old.ts"],
+      { planPath: "docs/superpowers/plans/p.md", planStructure: extractPlanStructure(plan) },
+    );
+    const lines = formatAdvisoryReport(r).split("\n");
+    const start = lines.findIndex((l) => l.startsWith("[GAP-01] OBSERVED_GAP"));
+    const block = lines.slice(start + 1, lines.findIndex((l, i) => i > start && l.startsWith("[GAP-")));
+    expect(block.every((l) => l.startsWith("  "))).toBe(true);
+    const keys = block.map((l) => l.trim().split(":")[0]);
+    expect(keys).toEqual(["expected", "observed", "paths", "reference", "advisory"]);
+    expect(block.find((l) => l.trim().startsWith("paths:"))).toContain("src/other.ts");
+  });
+  it("without a plan every entry is NOT_EVALUATED and the report keeps its limits", () => {
+    const r = buildAdvisoryReport(snap({ baseline: git("h1", {}) }), git("h1", { "a.ts": "x" }), null);
+    expect(r.gap.every((e) => e.classification === "NOT_EVALUATED")).toBe(true);
+    expect(formatAdvisoryReport(r)).toContain("no observed gap does not mean conformance");
+  });
+  it("NOT_OBSERVED report still carries a gap section", () => {
+    expect(buildAdvisoryReport(null, git("h1", {}), null).gap).toHaveLength(5);
+  });
+  it("ambiguous plan makes scope and deliverables UNKNOWN, never a gap", () => {
+    const r = buildAdvisoryReport(snap({ baseline: git("h1", {}) }), git("h1", { "a.ts": "x" }), null, { planAmbiguous: true });
+    expect(r.gap.some((e) => e.classification === "OBSERVED_GAP" || e.classification === "EVIDENCE_MISSING")).toBe(false);
   });
 });

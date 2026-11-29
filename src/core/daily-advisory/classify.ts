@@ -252,10 +252,11 @@ function candidatePath(entry: string): string | null {
   return stripLineSuffix(entry.slice(1, close));
 }
 
-export function extractPlanScope(planText: unknown): readonly string[] | null {
-  if (typeof planText !== "string") return null;
+type ScopeEntry = Readonly<{ prefix: (typeof SCOPE_LINE_PREFIXES)[number]; path: string }>;
 
-  const paths: string[] = [];
+/** Shared scope-line parser. Any malformed scope line makes the whole plan unusable (null). */
+function parseScopeEntries(planText: string): ScopeEntry[] | null {
+  const entries: ScopeEntry[] = [];
   for (const line of planText.split(/\r?\n/u)) {
     const scopeLine = stripBullet(line);
     const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
@@ -266,7 +267,69 @@ export function extractPlanScope(planText: unknown): readonly string[] | null {
     if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;
     const safe = normalizeSafeRelativePath(raw);
     if (safe === null || !SAFE_PATH_REGEX.test(safe)) return null;
-    if (!paths.includes(safe)) paths.push(safe);
+    entries.push({ prefix, path: safe });
   }
+  return entries;
+}
+
+export function extractPlanScope(planText: unknown): readonly string[] | null {
+  if (typeof planText !== "string") return null;
+  const entries = parseScopeEntries(planText);
+  if (entries === null) return null;
+  const paths: string[] = [];
+  for (const entry of entries) if (!paths.includes(entry.path)) paths.push(entry.path);
   return paths.length > 0 ? paths : null;
+}
+
+export type PlanStructure = Readonly<{
+  /** `Create:` paths only: the sole "declared deliverable candidates". */
+  create: readonly string[];
+  modify: readonly string[];
+  test: readonly string[];
+  /** Number of explicit acceptance-criteria lines (existence only; never evidence of satisfaction). */
+  acCount: number;
+}>;
+
+const AC_COUNT_CAP = 200;
+const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu;
+const AC_ITEM = /^(?:[-*]\s+\[[ xX]\]\s+\S|[-*]\s+AC[- ]?\d+\b|AC[- ]?\d+\s*[:.)])/u;
+
+/**
+ * Structured view of a Superpowers plan. Create:/Modify:/Test: stay separate; acceptance criteria
+ * are only counted inside an acceptance heading section. Returns null when the scope lines are
+ * malformed or no scope line exists (nothing can be declared).
+ */
+export function extractPlanStructure(planText: unknown): PlanStructure | null {
+  if (typeof planText !== "string") return null;
+  const entries = parseScopeEntries(planText);
+  if (entries === null || entries.length === 0) return null;
+  const pick = (prefix: ScopeEntry["prefix"]): readonly string[] => {
+    const out: string[] = [];
+    for (const entry of entries) if (entry.prefix === prefix && !out.includes(entry.path)) out.push(entry.path);
+    return out;
+  };
+  let inAc = false;
+  let acDepth = 0;
+  let acCount = 0;
+  for (const line of planText.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (/^#{1,6}\s/u.test(trimmed)) {
+      const depth = trimmed.indexOf(" ");
+      if (AC_HEADING.test(trimmed)) {
+        inAc = true;
+        acDepth = depth;
+      } else if (!(inAc && depth > acDepth)) {
+        // A same-depth or shallower heading ends the section; a deeper child heading continues it.
+        inAc = false;
+      }
+      continue;
+    }
+    if (inAc && AC_ITEM.test(trimmed) && acCount < AC_COUNT_CAP) acCount += 1;
+  }
+  return Object.freeze({
+    create: pick("Create:"),
+    modify: pick("Modify:"),
+    test: pick("Test:"),
+    acCount,
+  });
 }

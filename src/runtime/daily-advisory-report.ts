@@ -10,6 +10,8 @@ import * as fsPromises from "node:fs/promises";
 import { join } from "node:path";
 import { inspectChangeSet, compareCandidatePaths } from "../core/s1c/path-rules";
 import { normalizeSafeRelativePath } from "../core/trigger-detector";
+import { buildGapAnalysis, type GapEntry } from "../core/daily-advisory/gap";
+import type { PlanStructure } from "../core/daily-advisory/classify";
 import type { EpochSnapshot } from "./daily-advisory-session";
 
 export type GitSnapshot =
@@ -85,7 +87,7 @@ export const ADVISORY_REASONS = [
 export type AdvisoryReason = (typeof ADVISORY_REASONS)[number];
 
 export type AdvisoryReport = Readonly<{
-  schemaVersion: "justice-daily-advisory-report-v2";
+  schemaVersion: "justice-daily-advisory-report-v3";
   state: "NOT_OBSERVED" | "LIMITED";
   advisoryOnly: true;
   trustLevel: "OBSERVED";
@@ -114,6 +116,8 @@ export type AdvisoryReport = Readonly<{
     preOnDirtyCount: number;
   }>;
   reasons: ReadonlyArray<AdvisoryReason>;
+  /** Advisory GAP diagnostics (always five entries); observation-only, never a verdict. */
+  gap: ReadonlyArray<GapEntry>;
 }>;
 
 // ---------------------------------------------------------------------------
@@ -217,10 +221,12 @@ export function buildAdvisoryReport(
     planIncomplete?: boolean;
     /** A plan read could not be mapped to the Git worktree: its file cannot be proven. */
     planUnresolved?: boolean;
+    /** Structured view of the selected plan text (Create:/Modify:/Test: and AC counts), if any. */
+    planStructure?: PlanStructure | null;
   }> = {},
 ): AdvisoryReport {
   const fixed = {
-    schemaVersion: "justice-daily-advisory-report-v2",
+    schemaVersion: "justice-daily-advisory-report-v3",
     advisoryOnly: true,
     trustLevel: "OBSERVED",
     formalVerdict: "UNKNOWN",
@@ -245,6 +251,15 @@ export function buildAdvisoryReport(
       scope: "UNKNOWN",
       changeSet: Object.freeze({ attribution: "UNKNOWN", touchedCount: 0, preOnDirtyCount: 0 }),
       reasons: Object.freeze(["NOT_ENABLED_OR_NO_EPOCH"] as const),
+      gap: buildGapAnalysis({
+        planStatus: "NONE",
+        structure: null,
+        scope: "UNKNOWN",
+        outsidePaths: [],
+        attribution: "UNKNOWN",
+        touched: [],
+        testObservation: "NOT_OBSERVED",
+      }),
     });
   }
 
@@ -329,6 +344,7 @@ export function buildAdvisoryReport(
   }
 
   let scope: AdvisoryReport["scope"] = "UNKNOWN";
+  let outsidePaths: readonly string[] = [];
   if (attributable) {
     if (touched.length === 0) add("NO_CHANGES_OBSERVED");
     // The plan file is the scope declaration itself, so it is never an out-of-scope change.
@@ -338,12 +354,32 @@ export function buildAdvisoryReport(
     else if (planOptions.planUnresolved === true) add("PLAN_SCOPE_UNAVAILABLE");
     else if (planScope === null || planScope.length === 0) add("PLAN_SCOPE_UNAVAILABLE");
     else if (compared.length > 0) {
-      scope =
-        compareCandidatePaths(planScope, compared).comparison === "WITHIN_CANDIDATE_SCOPE"
-          ? "WITHIN_SCOPE"
-          : "OUTSIDE_SCOPE";
+      const comparison = compareCandidatePaths(planScope, compared);
+      scope = comparison.comparison === "WITHIN_CANDIDATE_SCOPE" ? "WITHIN_SCOPE" : "OUTSIDE_SCOPE";
+      outsidePaths = comparison.outsidePaths;
     }
   }
+
+  const planStatus: "SINGLE" | "NONE" | "AMBIGUOUS" | "INCOMPLETE" =
+    planOptions.planIncomplete === true || planOptions.planUnresolved === true
+      ? "INCOMPLETE"
+      : planOptions.planAmbiguous === true
+        ? "AMBIGUOUS"
+        : planOptions.planPath !== undefined && planScope !== null && planScope.length > 0
+          ? "SINGLE"
+          : "NONE";
+  const gap = buildGapAnalysis({
+    planStatus,
+    ...(planStatus === "SINGLE" && planOptions.planPath !== undefined
+      ? { planPath: planOptions.planPath }
+      : {}),
+    structure: planStatus === "SINGLE" ? (planOptions.planStructure ?? null) : null,
+    scope,
+    outsidePaths,
+    attribution: attributable ? "ATTRIBUTED" : "UNKNOWN",
+    touched,
+    testObservation: tests.length === 0 ? "NOT_OBSERVED" : "OBSERVED",
+  });
 
   return Object.freeze({
     ...fixed,
@@ -364,6 +400,7 @@ export function buildAdvisoryReport(
       preOnDirtyCount,
     }),
     reasons: Object.freeze(reasons),
+    gap,
   });
 }
 
@@ -372,28 +409,47 @@ function sequencePrefix(report: AdvisoryReport): string {
   return sequence.length < red + green + executionErrors + unknown ? "..>" : "";
 }
 
+/** Display order: observed gaps first, then missing evidence, unknown, observed matches, not evaluated. */
+const GAP_DISPLAY_ORDER: Readonly<Record<GapEntry["classification"], number>> = {
+  OBSERVED_GAP: 0,
+  EVIDENCE_MISSING: 1,
+  UNKNOWN: 2,
+  OBSERVED_CONSISTENT: 3,
+  NOT_EVALUATED: 4,
+};
+
+/** One detail item per line (two-space continuation), so the Dialog pager can split between items. */
+function gapDetailLines(entry: GapEntry): string[] {
+  const lines: string[] = [];
+  if (entry.classification !== "NOT_EVALUATED") lines.push(`  expected: ${entry.expected}`);
+  lines.push(`  observed: ${entry.observed}`);
+  if (entry.paths !== undefined)
+    lines.push(`  paths: ${entry.paths.join(", ")}${entry.pathsOmitted ? ` (+${entry.pathsOmitted} more)` : ""}`);
+  if (entry.reasonCode !== undefined) lines.push(`  reason: ${entry.reasonCode}`);
+  if (entry.reference !== undefined) lines.push(`  reference: ${entry.reference}`);
+  lines.push(`  advisory: ${entry.advisory}`);
+  return lines;
+}
+
+function formatGap(entry: GapEntry): string[] {
+  return [`[${entry.id}] ${entry.classification} - ${entry.category}`, ...gapDetailLines(entry)];
+}
+
 export function formatAdvisoryReport(report: AdvisoryReport): string {
+  const gaps = [...report.gap].sort(
+    (left, right) => GAP_DISPLAY_ORDER[left.classification] - GAP_DISPLAY_ORDER[right.classification],
+  );
   return [
     "Justice Daily Advisory report (Advisory only; not a formal verdict)",
-    `state=${report.state}`,
-    `formalVerdict=${report.formalVerdict}`,
-    `ownerAuthorityStatus=${report.ownerAuthorityStatus}`,
-    `coverageCompleteness=${report.coverageCompleteness}`,
-    `trustLevel=${report.trustLevel}`,
-    `taskBoundary=${report.taskBoundary}`,
-    `testObservation=${report.testObservation}`,
-    `redGreen=${report.redGreen.state}`,
-    ...(report.testObservation === "OBSERVED"
-      ? [
-          `red=${report.redGreen.red}`,
-          `green=${report.redGreen.green}`,
-          `executionErrors=${report.redGreen.executionErrors}`,
-          `unknown=${report.redGreen.unknown}`,
-          `testSequence=${sequencePrefix(report)}${report.redGreen.sequence.join(">")}`,
-        ]
-      : []),
-    `scope=${report.scope}`,
-    `changeSet=${report.changeSet.attribution} (touched=${report.changeSet.touchedCount}, preOnDirty=${report.changeSet.preOnDirtyCount})`,
+    `state=${report.state} formalVerdict=${report.formalVerdict} ownerAuthorityStatus=${report.ownerAuthorityStatus}`,
+    `coverageCompleteness=${report.coverageCompleteness} trustLevel=${report.trustLevel} taskBoundary=${report.taskBoundary}`,
+    "GAP Analysis (OBSERVED_CONSISTENT is an observed match, not a pass; no observed gap does not mean conformance; missing evidence is not a defect)",
+    ...gaps.flatMap(formatGap),
+    `testObservation=${report.testObservation} redGreen=${report.redGreen.state}` +
+      (report.testObservation === "OBSERVED"
+        ? ` red=${report.redGreen.red} green=${report.redGreen.green} executionErrors=${report.redGreen.executionErrors} unknown=${report.redGreen.unknown} testSequence=${sequencePrefix(report)}${report.redGreen.sequence.join(">")}`
+        : ""),
+    `scope=${report.scope} changeSet=${report.changeSet.attribution} (touched=${report.changeSet.touchedCount}, preOnDirty=${report.changeSet.preOnDirtyCount})`,
     `reasons=${report.reasons.length === 0 ? "NONE" : report.reasons.join(",")}`,
   ].join("\n");
 }
