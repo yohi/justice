@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## [6.0.0-rc.5](https://github.com/yohi/justice/compare/v6.0.0-rc.4...v6.0.0-rc.5) (2026-11-29)
+
+
+### Features
+
+* **advisory:** 初回プロンプト前のOpt-inとGAP Analysisを追加 (RC5) ([c62ce6c](https://github.com/yohi/justice/commit/c62ce6c583971d1f4655cd671ac23dd370d29021))
+* **advisory:** 初回プロンプト前のOpt-inとGAP Analysisを追加 (RC5) ([f7e163c](https://github.com/yohi/justice/commit/f7e163c18c67ec9896592ff011e5a5d742eea97f)), closes [#426](https://github.com/yohi/justice/issues/426)
+
+
+### Bug Fixes
+
+* **advisory:** Session作成待機中の画面・Location変更時に遷移とONを行わない ([ba378f4](https://github.com/yohi/justice/commit/ba378f48f5f583af8cedd02f776fd61c828230c8)), closes [#426](https://github.com/yohi/justice/issues/426)
+* **advisory:** ホームON後のSession排他とGAP表示のページ分割を是正 ([8eee323](https://github.com/yohi/justice/commit/8eee3238d89d04c7a2fb47ffb12023c30a6bbc71)), closes [#426](https://github.com/yohi/justice/issues/426)
+* **advisory:** レビュー指摘の是正 (AC子見出し・create失敗文言・ページ予算・README) ([c40b9e7](https://github.com/yohi/justice/commit/c40b9e79dabbe3f3291d249be28406f1a8a44383)), closes [#426](https://github.com/yohi/justice/issues/426)
+
 ## [6.0.0-rc.4](https://github.com/yohi/justice/compare/v6.0.0-rc.3...v6.0.0-rc.4) (2026-11-29)
 
 
