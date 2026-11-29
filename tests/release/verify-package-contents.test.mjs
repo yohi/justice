@@ -34,6 +34,18 @@ test("rejects a package missing V2 plugin or server types", () => {
   assert.match(problems.join("\n"), /opencode-v2-server\.d\.ts/);
 });
 
+test("rejects a package missing the TUI plugin artifacts or export", () => {
+  const withoutTui = findPackageProblems(
+    complete.filter((path) => !path.startsWith("dist/opencode-v2-tui")),
+    packageJson,
+  ).join("\n");
+  assert.match(withoutTui, /opencode-v2-tui\.js/);
+  assert.match(withoutTui, /opencode-v2-tui\.d\.ts/);
+  const rest = { ...packageJson.exports };
+  delete rest["./tui"];
+  assert.match(findPackageProblems(complete, { exports: rest }).join("\n"), /Missing export: \.\/tui/);
+});
+
 test("rejects a package.json that drops a required export", () => {
   const rest = { ...packageJson.exports };
   delete rest["./server"];
@@ -47,6 +59,7 @@ test("checks nested conditional export targets and array targets", () => {
       ".": { import: { types: "./dist/missing-nested.d.ts", default: "./dist/opencode-plugin.js" } },
       "./opencode": [{ import: "./dist/missing-array.js" }],
       "./server": "./dist/opencode-v2-plugin.js",
+      "./tui": "./dist/opencode-v2-tui.js",
       "./core": "./dist/index.js",
       "./runtime": "./dist/runtime/node-file-system.js",
     },

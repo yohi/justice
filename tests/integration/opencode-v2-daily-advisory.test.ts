@@ -872,102 +872,73 @@ async function hook(sdk:Sdk,name:'execute.before'|'execute.after',input:Rec):Pro
 const sdkEvent=(f:CoordinatorFixture,messageID:string,id:string,tool:string,input:unknown,status?:string):Rec=>({
   tool,sessionID:f.SID,agent:'build',messageID,id,input,...(status===undefined?{}:{status,result:{content:'secret-output'}})});
 
+/** Installs the Native RPC + session lookup the Advisory service needs; results come back as text, never via the session. */
+function installRpc(sdk:Sdk){
+  const handlers:{execute?:(input:unknown)=>Promise<{outcome:string;text:string}>}={};
+  const disposed:string[]=[];
+  const registered:string[]=[];
+  Object.assign(sdk.context,{
+    rpc:{register:async(d:{id:string},h:{execute:(input:unknown)=>Promise<{outcome:string;text:string}>})=>{
+      registered.push(d.id);handlers.execute=h.execute;return {dispose:async()=>{disposed.push('advisory-rpc');sdk.log.push('dispose:advisory-rpc');}};
+    }},
+  });
+  Object.assign(sdk.context.session,{get:async(i:{sessionID:string})=>({id:i.sessionID}),synthetic:vi.fn(async()=>undefined),prompt:vi.fn(async()=>undefined)});
+  const call=async(command:string,sessionID:string):Promise<string>=>{
+    const r=await handlers.execute?.({command,sessionID,directory:'/nonexistent/justice-v2-daily'});
+    if(r===undefined)throw Error('advisory rpc not registered');
+    return r.text;
+  };
+  return {call,registered,disposed};
+}
+
 describe('V2 wiring: opt-in Daily registration',()=>{
   it('reports Strict Assurance READY after successful Daily registration',async()=>{
     const f=await makeCoordinatorFixture();
     const sdk=makeSdk();
-    const commands:unknown[]=[];
-    Object.assign(sdk.context.command,{
-      list:async()=>[],
-      transform:async(cb:(editor:{add(command:unknown):void})=>void)=>{
-        cb({add:(command)=>commands.push(command)});
-        return {dispose:async()=>undefined};
-      },
-    });
-    const synthetic=vi.fn(async()=>undefined);
-    Object.assign(sdk.context.session,{synthetic});
+    const rpc=installRpc(sdk);
 
     const cleanup=await createJusticeV2Plugin({
       createAdapter:fakeAdapter,
       createDailyRuntime:async()=>runtimeOf(f),
     }).setup(sdk.context as never);
 
-    const statusCommand=commands.find((command)=>{
-      return (command as {name:string}).name==='justice-status';
-    });
-    const status=statusCommand as {execute(input:{sessionID:string}):Promise<void>}|undefined;
-    if(status===undefined)throw Error('justice-status not registered');
-    await status.execute({sessionID:f.SID});
-    expect(synthetic).toHaveBeenCalledWith(expect.objectContaining({
-      text:expect.stringContaining('Strict Assurance=READY'),
-    }));
+    expect(await rpc.call('justice-status',f.SID)).toContain('Strict Assurance=READY');
     if(typeof cleanup!=='function')throw Error('cleanup missing');
     await cleanup();
   });
 
-  it('registers Advisory commands even when Daily Assurance is OFF without adding tools',async()=>{
+  it('serves Advisory over RPC even when Daily Assurance is OFF, without adding tools, commands or synthetic output',async()=>{
     const sdk=makeSdk();
-    const commands:unknown[]=[];
-    const commandTransform=vi.fn(async(cb:(editor:{add(command:unknown):void})=>void)=>{
-      cb({add:(command)=>commands.push(command)});
-      return {dispose:async()=>{sdk.log.push('dispose:advisory-commands');}};
-    });
-    const synthetic=vi.fn(async()=>undefined);
-    Object.assign(sdk.context.command,{list:async()=>[],transform:commandTransform});
-    Object.assign(sdk.context.session,{synthetic});
+    const rpc=installRpc(sdk);
 
     const cleanup=await createJusticeV2Plugin({
       createAdapter:fakeAdapter,
       createDailyRuntime:async()=>({state:'OFF',reason:'NOT_OPTED_IN'}),
     }).setup(sdk.context as never);
 
-    expect(commandTransform).toHaveBeenCalledTimes(1);
-    expect(commands.map((command)=>((command as {name:string}).name))).toEqual([
-      'justice-on','justice-off','justice-status','justice-report','justice-review',
-    ]);
+    expect(rpc.registered).toEqual(['justice-daily-advisory']);
+    expect(sdk.traps.commandTransform).not.toHaveBeenCalled();
     expect(sdk.added.map(t=>t.name)).toEqual(['justice_review']);
-    await (commands[2] as {execute(input:{sessionID:string}):Promise<void>}).execute({sessionID:'session-advisory'});
-    expect(synthetic).toHaveBeenCalledWith({
-      sessionID:'session-advisory',
-      text:expect.stringContaining('Daily Advisory: OFF'),
-      description:'Justice Daily Advisory',
-      metadata:{source:'justice-daily-advisory'},
-      delivery:'queue',
-      resume:false,
-    });
+    expect(await rpc.call('justice-status','session-advisory')).toContain('Daily Advisory: OFF');
+    expect((sdk.context.session as unknown as {synthetic:ReturnType<typeof vi.fn>}).synthetic).not.toHaveBeenCalled();
+    expect((sdk.context.session as unknown as {prompt:ReturnType<typeof vi.fn>}).prompt).not.toHaveBeenCalled();
     if(typeof cleanup!=='function')throw Error('cleanup missing');
     await cleanup();
-    expect(sdk.log).toContain('dispose:advisory-commands');
+    expect(sdk.log).toContain('dispose:advisory-rpc');
   });
 
   it.each(['APPROVAL_INVALID','TIMEOUT'] as const)(
     'reports Strict Assurance UNAVAILABLE when Daily initialization ends with %s',
     async(reason)=>{
       const sdk=makeSdk();
-      const commands:unknown[]=[];
-      Object.assign(sdk.context.command,{
-        list:async()=>[],
-        transform:async(cb:(editor:{add(command:unknown):void})=>void)=>{
-          cb({add:(command)=>commands.push(command)});
-          return {dispose:async()=>undefined};
-        },
-      });
-      const synthetic=vi.fn(async()=>undefined);
-      Object.assign(sdk.context.session,{synthetic});
+      const rpc=installRpc(sdk);
 
       const cleanup=await createJusticeV2Plugin({
         createAdapter:fakeAdapter,
         createDailyRuntime:async()=>({state:'OFF',reason}),
       }).setup(sdk.context as never);
 
-      const status=commands.find((command)=>(command as {name:string}).name==='justice-status') as
-        {execute(input:{sessionID:string}):Promise<void>}|undefined;
-      if(status===undefined)throw Error('justice-status not registered');
-      await status.execute({sessionID:'session-advisory'});
-
-      expect(synthetic).toHaveBeenCalledWith(expect.objectContaining({
-        text:expect.stringContaining('Strict Assurance=UNAVAILABLE'),
-      }));
+      expect(await rpc.call('justice-status','session-advisory')).toContain('Strict Assurance=UNAVAILABLE');
       if(typeof cleanup!=='function')throw Error('cleanup missing');
       await cleanup();
     },
@@ -975,16 +946,7 @@ describe('V2 wiring: opt-in Daily registration',()=>{
 
   it('does not forward a review-read error as the session review summary',async()=>{
     const sdk=makeSdk();
-    const commands:unknown[]=[];
-    Object.assign(sdk.context.command,{
-      list:async()=>[],
-      transform:async(cb:(editor:{add(command:unknown):void})=>void)=>{
-        cb({add:(command)=>commands.push(command)});
-        return {dispose:async()=>undefined};
-      },
-    });
-    const synthetic=vi.fn(async()=>undefined);
-    Object.assign(sdk.context.session,{synthetic});
+    const rpc=installRpc(sdk);
     const adapter={
       ensureInitialized:async()=>undefined,
       getJustice:()=>({
@@ -996,12 +958,7 @@ describe('V2 wiring: opt-in Daily registration',()=>{
     } as unknown as JusticeV2AdapterPort;
     const cleanup=await createJusticeV2Plugin({createAdapter:()=>adapter}).setup(sdk.context as never);
 
-    const review=commands.find((command)=>(command as {name:string}).name==='justice-review') as
-      {execute(input:{sessionID:string}):Promise<void>}|undefined;
-    if(review===undefined)throw Error('justice-review not registered');
-    await review.execute({sessionID:'session-advisory'});
-
-    const shown=String((synthetic.mock.calls[0]?.[0] as {text?:unknown}|undefined)?.text);
+    const shown=await rpc.call('justice-review','session-advisory');
     expect(shown).toBe('Review summary unavailable.');
     expect(shown).not.toContain('/private/worktree');
     if(typeof cleanup!=='function')throw Error('cleanup missing');

@@ -194,7 +194,7 @@ OpenCode V2 SDK (`@opencode/plugin@2.3.2`) 向けのエントリは `@yohi/justi
 - NodeNext で型チェック (`skipLibCheck: false`) する場合は `@types/json-schema@7.0.15` も追加してください。SDK の依存 `@ai-sdk/provider@3.0.8` がこの型依存を宣言していないためです (TS7016)。
 - V1 利用者 (`@yohi/justice` / `@yohi/justice/opencode`) には影響しません。
 - 既知の制限:
-  - V2 エントリが公開する **ツール** は `justice_review` のみです (スラッシュコマンドは後述の Daily Advisory 用に 5 つ登録されます)。本 README 中の V1 の機能説明 (`/justice-start`、`/justice-implement`、各種フック、Gate 評価の自動発火など) は V2 には当てはまりません。
+  - V2 エントリが公開する **ツール** は `justice_review` のみです (Daily Advisory の 5 つのスラッシュコマンドは Server Plugin ではなく TUI Plugin `@yohi/justice/tui` が提供します。後述)。本 README 中の V1 の機能説明 (`/justice-start`、`/justice-implement`、各種フック、Gate 評価の自動発火など) は V2 には当てはまりません。
   - V2 の Context には承認チャネルがないため、`justice_review` の `resolve` による解決要求は常に拒否されます (fail-closed)。利用できるのはレビュー要約の閲覧のみです。
   - V1 の `/justice-start` / `/justice-implement` と、`task()` 実行前の制御 (implementation arm など) は利用できません。実行前強制は提供していません。
   - 実際の OpenCode ホスト (v2.3.2) でのプラグインロードは未検証です。ロード可否や実行時の互換性は保証されません。
@@ -207,15 +207,50 @@ npm install --save-dev @types/json-schema@7.0.15
 
 #### Daily Advisory (Opt-in)
 
-V2 プラグインは、日常作業向けの助言専用モード Daily Advisory を提供します。導入は上記の V2 プラグインと同じ手順です (`@yohi/justice/server` と `@opencode/plugin@2.3.2`)。既定は OFF で、セッションごとに明示的にオン・オフします。
+V2 プラグインは、日常作業向けの助言専用モード Daily Advisory を提供します。既定は OFF で、セッションごとに明示的にオン・オフします。
 
-| コマンド | 意味 |
+##### 構成: Server Plugin と TUI Plugin
+
+同一パッケージ `@yohi/justice` が、OpenCode V2 の 2 つのエントリを公開します。Host (2.3.2) はパッケージの `exports` から `./server` と `./tui` を解決してそれぞれロードします (独立した設定は不要です)。
+
+| エントリ | 役割 |
 | --- | --- |
-| `/justice-status` | 現在のセッションの状態を表示 (Strict Assurance の状態も別掲) |
-| `/justice-on` | このセッションで観測を開始し、Git 作業ツリーのベースラインを取得 |
-| `/justice-off` | このセッションの観測を停止 |
-| `/justice-review` | レビュー要約を表示 (`justice_review` と同じ情報源) |
-| `/justice-report` | 診断レポートを生成 (読み取り専用・冪等) |
+| `@yohi/justice/server` | 状態の唯一の保持者。観測フック、Git スナップショット、診断レポート、レビュー要約、Strict Assurance。Native RPC (`justice-daily-advisory`) でコマンドを受け付けます |
+| `@yohi/justice/tui` | 人間向け画面のみ。スラッシュコマンド、コマンドパレット、Native RPC 呼び出し、Toast / Dialog。観測・診断・ON/OFF 状態は持ちません |
+
+| コマンド | 意味 | 表示 |
+| --- | --- | --- |
+| `/justice-status` | 現在のセッションの状態・バージョン・理由コードを表示 (Strict Assurance の状態も別掲) | Dialog |
+| `/justice-on` | このセッションで観測を開始し、Git 作業ツリーのベースラインを取得 | Toast |
+| `/justice-off` | このセッションの観測を停止 | Toast |
+| `/justice-review` | レビュー要約を表示 (`justice_review` と同じ情報源) | Dialog |
+| `/justice-report` | 診断レポートを生成 (読み取り専用・冪等) | Dialog |
+
+- **LLM を介さない直接表示**: 結果は Server が作った文字列を TUI がそのまま Toast / Dialog に出します。`session.prompt`・`session.synthetic`・Session Inbox は使わず、モデルによる要約や再構成も行いません。Toast / Dialog は Session の transcript に残りません (モデルのコンテキストにも入りません)。
+- **コマンドの所有者は TUI のみ**: Server Plugin はスラッシュコマンドを登録しません (Server/TUI で同名登録すると、候補が二重に並ぶことを Host 2.3.2 で確認したため)。同名の利用者定義コマンドを上書きすることもありません。
+- **TUI が使えない環境の制約**: TUI Plugin が読み込まれない環境 (TUI を使わない利用や TUI 非対応のクライアントなど) では、5 つのコマンドは提供されません。Synthetic 出力などへの暗黙の代替 (fallback) は行いません。Server 側の観測と `justice_review` ツールはそのまま動作します。
+- **Native RPC の境界**: TUI は現在の Session ID と作業ディレクトリを送ります。Server は、入力の厳格な検証 (固定のコマンド名のみ・追加項目なし・長さ制限)、作業ディレクトリが自身のものと一致すること、Host がその Session を認識していること、を毎回確認し、満たさない要求は何も変更せず拒否します。RPC の呼び出しや UI 操作は Human Owner の承認の証明としては扱いません。RPC の失敗・切断・タイムアウトでは固定文言の UNAVAILABLE を Dialog に表示します。
+- **Git 取得不能の理由コード**: ベースライン / レポートの Git スナップショットが取れない場合、`/justice-on`・`/justice-status`・`/justice-report` は同じ固定コードを表示します。
+
+| 理由コード | 意味 |
+| --- | --- |
+| `NOT_GIT_REPOSITORY` | 作業ディレクトリが Git リポジトリではない |
+| `UNBORN_HEAD` | 初回 Commit がまだない |
+| `STAGED_CHANGES_PRESENT` | ステージ済み (index) の変更がある (観測の対象外としています) |
+| `GIT_TIMEOUT` | Git の取得が時間切れになった |
+| `SNAPSHOT_UNSTABLE` | 取得中に作業ツリーが変化し、安定した状態が得られなかった |
+| `TOO_MANY_CHANGES` | 変更ファイル数が上限を超えた |
+| `GIT_UNAVAILABLE` | 上記のいずれにも分類できない (原因を推測しません) |
+
+  生の stderr、絶対パス、秘密値は表示しません。Git は読み取り専用で操作し、自動の Commit / stage / reset / clean や Git 設定の変更はしません。ステージ済み変更や初回 Commit なしのリポジトリを扱えるようにする拡張は、現時点では行っていません。
+
+##### インストール・更新
+
+1. `@yohi/justice` と `@opencode/plugin@2.3.2` を用意します (V2 利用者は SDK を明示的にインストールします。前述)。
+2. OpenCode V2 の設定の `plugin` に `@yohi/justice` を登録します。Server と TUI の両方が `exports` から自動的に解決されます。TUI を使わない構成でも Server 側の観測と `justice_review` は機能する設計ですが、Server 単独での実 Host 動作は今回確認していません。
+3. 更新は、パッケージを新しいバージョンに置き換えて OpenCode を再起動します。
+
+実機で確認した範囲は、`npm pack` で作成した tarball を展開したディレクトリを `plugin` に指定する方式です (隔離環境・Mock Provider)。レジストリ (GitHub Packages) からの `opencode plugin add` による導入と更新は未検証です。
 
 - 観測 (ON 中のツールフック) と診断は分離されています。診断は `/justice-report` の実行時のみ行い、状態を変更しません。
 - 観察対象:
@@ -230,7 +265,7 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 | 観測 | `UNKNOWN` / `NOT_OBSERVED` | 判定不能 / 観測されていない |
 | 帰属 | `UNKNOWN` | 他セッションの活動、複数セッションが ON、HEAD の変更、読めない・多すぎるファイル。観測バッファ上限に達してテストイベントが保存されなかった場合は `redGreen=NOT_OBSERVED`、保存済みのテストイベントがある場合は `redGreen=UNKNOWN` になります。いずれもレポートは `LIMITED` です |
 
-手動確認の手順:
+手動確認の手順 (TUI):
 
 1. `/justice-on` を実行し、ON になったことを確認します。
 2. 小さなファイル変更を行い、必要ならテストを実行します。
@@ -239,8 +274,9 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 
 保証の限界 / 未検証事項:
 
-- 実際の OpenCode 2.3.2 ホストでの `command.transform` / `session.synthetic` / `tool.hook` の挙動は未検証です。
-- コマンド出力は `session.synthetic` (`resume:false`) で注入されるため、セッションの transcript に残り、モデルが次のターンで目にする可能性があります。
+- 実 Host (OpenCode 2.3.2) での確認は、隔離環境と Mock Provider による次の範囲に限ります: `./server` / `./tui` のロード、5 コマンドの登録 (候補の重複なし)、Native RPC、Toast / Dialog への直接表示、ON/OFF の遷移、`UNBORN_HEAD` と `baseline=OK` の表示、終了時の登録解除。この間、Mock Provider への新規リクエスト、Session の message 追加、Session Inbox への投入、synthetic イベントは増えませんでした (Host の SQLite と Mock のアクセスログで確認)。`tool.hook` による観測の実 Host 動作 (RED/GREEN の観測など) と、実 LLM を使った利用は未検証です。
+- Toast の表示領域が足りない場合に全文が切れる可能性があります。理由コードは `/justice-status` (Dialog) で確認できます。
+- Server が停止している、または Native RPC が利用できない場合、コマンドは固定文言の UNAVAILABLE を表示するだけで、代替の出力経路はありません。
 - フックは終了コードを公開しないため、RED/GREEN の結果は通常 UNKNOWN になります。
 - 書き込みツールはフックから分類しないため、変更は Git からのみ得られます。`.gitignore` 対象のファイルは見えません。
 - S1-d は使用していません。

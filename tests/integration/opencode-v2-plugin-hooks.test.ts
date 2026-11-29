@@ -302,7 +302,7 @@ describe("V2 entry: setup/cleanup fail-open", () => {
 });
 
 describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
-  it("keeps justice_review and does not throw when command/session are missing", async () => {
+  it("keeps justice_review and does not throw when rpc/session are missing", async () => {
     const handles = createMockContext();
     const bare = {
       location: { directory: "/nonexistent/justice-v2-test" },
@@ -316,18 +316,17 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
     if (typeof cleanup === "function") await expect(cleanup()).resolves.toBeUndefined();
   });
 
-  it("registers the five advisory commands (no new tool) and disposes them in cleanup", async () => {
+  it("serves the advisory commands over RPC (no new tool, no command or synthetic) and disposes in cleanup", async () => {
     const handles = createMockContext();
-    const commands: string[] = [];
+    const registered: string[] = [];
     const advisoryDispose = vi.fn(async (): Promise<void> => undefined);
     const full = {
       location: { directory: "/nonexistent/justice-v2-test" },
       tool: { transform: handles.toolTransform, hook: vi.fn(async () => ({ dispose: advisoryDispose })) },
-      session: { synthetic: vi.fn(async () => undefined) },
-      command: {
-        list: vi.fn(async () => ({ data: [] })),
-        transform: vi.fn(async (cb: (e: { add(d: { name: string }): void }) => void) => {
-          cb({ add: (d) => void commands.push(d.name) });
+      session: { get: vi.fn(async (i: { sessionID: string }) => ({ id: i.sessionID })) },
+      rpc: {
+        register: vi.fn(async (d: { id: string; methods: Record<string, unknown> }) => {
+          registered.push(d.id, ...Object.keys(d.methods));
           return { dispose: advisoryDispose };
         }),
       },
@@ -335,9 +334,7 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
 
     const cleanup = await createJusticeV2Plugin({ createAdapter: () => fakeAdapter(null) }).setup(full);
 
-    expect(commands.sort()).toEqual(
-      ["justice-off", "justice-on", "justice-report", "justice-review", "justice-status"],
-    );
+    expect(registered).toEqual(["justice-daily-advisory", "execute"]);
     expect(handles.added.map((t) => t.name)).toEqual(["justice_review"]);
     expect(typeof cleanup).toBe("function");
     if (typeof cleanup !== "function") throw new Error("setup did not return cleanup");
@@ -345,4 +342,5 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
     expect(advisoryDispose).toHaveBeenCalledTimes(3);
     expect(handles.dispose).toHaveBeenCalledTimes(1);
   });
+
 });

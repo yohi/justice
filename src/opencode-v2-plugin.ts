@@ -13,8 +13,8 @@ import {
 } from "./runtime/daily-superpowers";
 import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-adapter";
 import {
-  registerAdvisoryCommands,
-  type AdvisoryPluginContext,
+  registerAdvisoryService,
+  type AdvisoryServiceContext,
   type AdvisoryStrictState,
 } from "./runtime/daily-advisory-commands";
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
@@ -44,9 +44,11 @@ import { createAdvisorySessions } from "./runtime/daily-advisory-session";
  * `justice_review` registration only. Cleanup disposes Daily first, then the review handle.
  *
  * Daily Advisory (always available, advisory only; not Strict Assurance): after the Daily block, setup
- * registers `justice-status|on|off|review|report` and read-only `execute.before/after` observers in its
- * own fail-open step. Skipped when the context lacks `command`/`session`/`tool.hook`. Output goes through
- * `session.synthetic` (queued, no resume); the text enters the transcript.
+ * serves the five commands over Native RPC (`justice-daily-advisory`) and registers read-only
+ * `execute.before/after` observers in its own fail-open step. Skipped when the context lacks
+ * `rpc.register`/`session.get`/`tool.hook`. The slash commands and their Toast/Dialog display belong to the
+ * TUI plugin (`@yohi/justice/tui`); this entry never writes results into the session (no prompt, no
+ * synthetic message), and there is no fallback when the TUI plugin is absent.
  *
  * Importing this module has no side effects; `setup` is only invoked by a host.
  * This entry makes no Host-enforcement claim.
@@ -176,15 +178,18 @@ function fn(value: unknown): boolean {
   return typeof value === "function";
 }
 
-function advisoryContextOf(context: Plugin.Context): AdvisoryPluginContext | undefined {
+type AdvisoryHostContext = AdvisoryServiceContext & {
+  readonly session: { get(input: { sessionID: string }): Promise<unknown> };
+};
+
+function advisoryContextOf(context: Plugin.Context): AdvisoryHostContext | undefined {
   const c = context as unknown as {
-    command?: { transform?: unknown; list?: unknown };
-    session?: { synthetic?: unknown };
+    rpc?: { register?: unknown };
+    session?: { get?: unknown };
     tool?: { hook?: unknown };
   };
-  if (!fn(c.command?.transform) || !fn(c.command?.list)) return undefined;
-  if (!fn(c.session?.synthetic) || !fn(c.tool?.hook)) return undefined;
-  return context as unknown as AdvisoryPluginContext;
+  if (!fn(c.rpc?.register) || !fn(c.session?.get) || !fn(c.tool?.hook)) return undefined;
+  return context as unknown as AdvisoryHostContext;
 }
 
 async function registerDailyAdvisory(
@@ -196,20 +201,19 @@ async function registerDailyAdvisory(
   if (advisory === undefined) return undefined;
   const directory: unknown = context.location?.directory;
   const root = typeof directory === "string" && directory.length > 0 ? directory : process.cwd();
-  return registerAdvisoryCommands(advisory, {
+  return registerAdvisoryService(advisory, {
     sessions: createAdvisorySessions(),
     git: createAdvisoryGitPort(root),
     version: JUSTICE_PLUGIN_VERSION,
     strictState,
-    show: async (sessionId, text): Promise<void> => {
-      await advisory.session.synthetic({
-        sessionID: sessionId,
-        text,
-        description: "Justice Daily Advisory",
-        metadata: { source: "justice-daily-advisory" },
-        delivery: "queue",
-        resume: false,
-      });
+    directory: root,
+    sessionExists: async (sessionId: string): Promise<boolean> => {
+      try {
+        const found = await advisory.session.get({ sessionID: sessionId });
+        return found !== undefined && found !== null;
+      } catch {
+        return false;
+      }
     },
     reviewSummary: async (): Promise<string> => {
       await adapter.ensureInitialized();

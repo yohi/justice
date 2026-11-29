@@ -8,7 +8,9 @@ vi.mock("../../src/runtime/daily-superpowers", async (importOriginal) => {
   return { ...actual, registerDailyAssurance: mocks.register };
 });
 
-type Cmd = { name: string; execute: (i: { sessionID: string; prompt: unknown; delivery: unknown }) => Promise<void> };
+type Cmd = { name: string; execute: (i: { sessionID: string }) => Promise<void> };
+type RpcHandler = (input: unknown) => Promise<{ outcome: string; text: string }>;
+const DIR = "/nonexistent/justice-wiring";
 
 function harness(): {
   context: never;
@@ -20,17 +22,24 @@ function harness(): {
   const shown: string[] = [];
   const commands = new Map<string, Cmd>();
   const context = {
-    location: { directory: "/nonexistent/justice-wiring" },
+    location: { directory: DIR },
     tool: {
       transform: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => void order.push("review") }),
       hook: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => void order.push("advisory-hook") }),
     },
-    session: { synthetic: async (i: { text: string }): Promise<void> => void shown.push(i.text) },
-    command: {
-      list: async (): Promise<{ data: never[] }> => ({ data: [] }),
-      transform: async (cb: (e: { add(d: Cmd): void }) => void): Promise<{ dispose: () => Promise<void> }> => {
-        cb({ add: (d) => void commands.set(d.name, d) });
-        return { dispose: async (): Promise<void> => void order.push("advisory-command") };
+    session: { get: async (i: { sessionID: string }): Promise<unknown> => ({ id: i.sessionID }) },
+    rpc: {
+      register: async (_d: unknown, handlers: { execute: RpcHandler }): Promise<{ dispose: () => Promise<void> }> => {
+        for (const name of ["justice-on", "justice-off", "justice-status", "justice-report", "justice-review"]) {
+          commands.set(name, {
+            name,
+            execute: async ({ sessionID }): Promise<void> => {
+              const r = await handlers.execute({ command: name, sessionID, directory: DIR });
+              shown.push(r.text);
+            },
+          });
+        }
+        return { dispose: async (): Promise<void> => void order.push("advisory-rpc") };
       },
     },
   };
@@ -46,7 +55,7 @@ async function strictStatus(runtime: unknown, registered: unknown): Promise<stri
   else mocks.register.mockResolvedValue(registered);
   const h = harness();
   await createJusticeV2Plugin({ createAdapter: adapter, createDailyRuntime: async () => runtime as never }).setup(h.context);
-  await h.commands.get("justice-status")?.execute({ sessionID: "S", prompt: "", delivery: "queue" });
+  await h.commands.get("justice-status")?.execute({ sessionID: "S" });
   return h.shown.join("\n");
 }
 
@@ -62,7 +71,7 @@ describe("V2 Daily Advisory wiring", () => {
     if (typeof cleanup !== "function") throw new Error("cleanup");
     await cleanup();
     expect(h.order.indexOf("review")).toBe(h.order.length - 1);
-    expect(h.order).toContain("advisory-command");
+    expect(h.order).toContain("advisory-rpc");
     expect(h.order).toContain("advisory-hook");
   });
 
