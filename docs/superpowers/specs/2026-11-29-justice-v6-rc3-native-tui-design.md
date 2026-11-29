@@ -8,7 +8,7 @@ Daily Advisory の 5 コマンド（`/justice-on|off|status|review|report`）の
 
 | 項目 | 結果 | 根拠 |
 | --- | --- | --- |
-| 同一 npm パッケージからの Server/TUI ロード | 成立 | Host は `exports` の `./server`・`./tui`・`./rpc` を解決する（`@opencode/plugin` `host.js`）。実機で両方の `setup` が呼ばれた |
+| 同一 npm パッケージからの Server/TUI ロード | 成立 | Host は `exports` の `./server`・`./tui` を解決する（`@opencode/plugin` `host.js`）。実機で両方の `setup` が呼ばれた |
 | TUI の slash 登録 | 成立。ただし `keymap.layer` に `mode: "global"` が必須 | `mode` 省略時は候補に出なかった（実機） |
 | Session ID | `ui.router.current()`（`type: "session"` の `sessionID`） | 実機 |
 | Location | TUI `context.location.directory`、Server `context.location.directory` | 実機 |
@@ -20,9 +20,9 @@ Daily Advisory の 5 コマンド（`/justice-on|off|status|review|report`）の
 
 ## アーキテクチャ
 
-- Server Plugin（既存）: Daily Advisory 状態の唯一の保持者。`command.transform` による 5 コマンド登録と `session.synthetic` 表示を撤去し、`rpc.register` で単一メソッド `justice.advisory.execute` を公開する。
+- Server Plugin（既存）: Daily Advisory 状態の唯一の保持者。`command.transform` による 5 コマンド登録と `session.synthetic` 表示を撤去し、RPC ID `justice-daily-advisory` のメソッド `execute` を `rpc.register` で公開する。
 - TUI Plugin（新規 `./tui`）: slash 5 つ・Command Palette・RPC 呼び出し・Toast/Dialog のみ。状態・診断ロジックを持たない。
-- RPC 契約（`./rpc` と共有）: 入力 `{ command, sessionID, directory }`、出力 `{ outcome: OK|REJECTED|UNAVAILABLE, text }`。
+- RPC 契約（内部モジュール `src/runtime/advisory-rpc.ts`）: 入力 `{ command, sessionID, directory }`、出力 `{ outcome: OK|REJECTED|UNAVAILABLE, text }`。契約モジュールは Server/TUI の各バンドルに含め、`./rpc` サブパス export は追加しない。
 
 ## RPC 検証（Server 側、省略不可）
 
@@ -37,10 +37,10 @@ UI 操作や RPC 呼び出しは Human Owner 権限の証明として扱わな�
 
 | コマンド | 表示 |
 | --- | --- |
-| on / off | Toast（本文は短いが、Toast で切れる場合に備え、TUI は常に Dialog も出さない。短文のみ） |
+| on / off の `OK` 応答 | Toast（`info`）。セッション未選択・実行中などのローカル警告は `warning` Toast |
 | status / review / report | Dialog（全文） |
 
-RPC 失敗・タイムアウト時は TUI が固定文言の Toast（error）を出す。Synthetic/prompt への fallback はしない。
+場所情報の欠落、非 `OK` 応答（`REJECTED` / `UNAVAILABLE` を含む）、RPC 失敗・切断・タイムアウト時は Dialog に表示する。RPC 失敗・タイムアウト時は固定文言を使い、生のエラーは表示しない。`on` / `off` でも失敗理由を欠落させない。Synthetic/prompt への fallback はしない。
 
 ## Git 理由コード
 
