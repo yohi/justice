@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [6.0.0-rc.4](https://github.com/yohi/justice/compare/v6.0.0-rc.3...v6.0.0-rc.4) (2026-11-29)
+
+
+### Features
+
+* **advisory:** Native証拠によるテスト実行判定とPlan Scope認識を追加 ([8868c6d](https://github.com/yohi/justice/commit/8868c6d966baf007e086fbe335b5a3d92b39d81d)), closes [#423](https://github.com/yohi/justice/issues/423)
+* **advisory:** RC4 Native Evidence Observation（テスト実行判定とPlan Scope） ([03399c4](https://github.com/yohi/justice/commit/03399c4c1f5a4238b1e81b6275b7f3f4a3287fa4))
+
+
+### Bug Fixes
+
+* **advisory:** pytest結果行の一意性・計画readの相対パス解決・出力完全性を是正 ([0626ca9](https://github.com/yohi/justice/commit/0626ca9a1c38f64f3304df1af1ab261075e67ff9)), closes [#423](https://github.com/yohi/justice/issues/423)
+* **advisory:** unittestのGREEN判定・Plan候補の一意性・Runner状態の有界化を是正 ([66bba56](https://github.com/yohi/justice/commit/66bba56d065f95edc5af29ec488588eff69da455)), closes [#423](https://github.com/yohi/justice/issues/423)
+* **advisory:** 絶対パスの正規化と計画取得中のroot遅延解決を是正 ([f4fa533](https://github.com/yohi/justice/commit/f4fa533ca10b5f95267fbed6533d39c0882bacbf)), closes [#423](https://github.com/yohi/justice/issues/423)
+* **advisory:** 記録できない長い計画readを観測不完全として扱う ([ecfaa66](https://github.com/yohi/justice/commit/ecfaa66884b6733a16c1281c93c949f2328a4039)), closes [#423](https://github.com/yohi/justice/issues/423)
+
 ## [6.0.0-rc.3](https://github.com/yohi/justice/compare/v6.0.0-rc.2...v6.0.0-rc.3) (2026-11-29)
 
 
