@@ -266,6 +266,97 @@ describe("registerAdvisoryCommands", () => {
     expect(t.last()).toContain("changeSet=UNKNOWN");
   });
 
+  it.each([
+    "NOT_GIT_REPOSITORY",
+    "UNBORN_HEAD",
+    "STAGED_CHANGES_PRESENT",
+    "GIT_TIMEOUT",
+    "SNAPSHOT_UNSTABLE",
+    "TOO_MANY_CHANGES",
+  ] as const)("shows the same fixed reason %s in on, status and report", async (reason) => {
+    const t = setup({ git: async () => ({ state: "UNAVAILABLE", reason }) });
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain(`baseline=UNAVAILABLE (reason=${reason};`);
+    await t.run("justice-status", "A");
+    expect(t.last()).toContain(`reason=${reason}`);
+    await t.run("justice-report", "A");
+    expect(t.last()).toContain("GIT_UNAVAILABLE");
+    expect(t.last()).toContain(reason);
+    expect(t.last()).toContain("changeSet=UNKNOWN");
+  });
+
+  it("an unclassified git failure stays GIT_UNAVAILABLE in on and status", async () => {
+    const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
+  });
+
+  it("uses the generic reason for a non-string baseline reason in status", async () => {
+    const t = setup();
+    t.sessions.turnOn(
+      "A",
+      { state: "UNAVAILABLE", reason: { secret: "untrusted" } } as unknown as GitSnapshot,
+    );
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-status", "A");
+
+    expect(t.last()).toContain("reason=GIT_UNAVAILABLE");
+    expect(t.last()).not.toContain("untrusted");
+  });
+
+  it("uses the generic reason for an unknown confirmation reason", async () => {
+    const t = setup();
+    t.gitSnapshot
+      .mockResolvedValueOnce(okGit())
+      .mockResolvedValueOnce(
+        { state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" } as unknown as GitSnapshot,
+      );
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-on", "A");
+
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
+    expect(t.last()).not.toContain("UNTRUSTED_REASON");
+  });
+
+  it("uses a generic reason for an unknown current snapshot reason in report", async () => {
+    const t = setup({
+      git: async () =>
+        ({ state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" }) as unknown as GitSnapshot,
+    });
+    t.sessions.turnOn("A", okGit());
+    await registerAdvisoryCommands(t.context, t.deps);
+
+    await t.run("justice-report", "A");
+
+    expect(t.last()).toContain("reasons=GIT_UNAVAILABLE");
+    expect(t.last()).not.toContain("UNTRUSTED_REASON");
+  });
+
+  it("uses the generic reason when the stored baseline is malformed", async () => {
+    const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
+    vi.spyOn(t.sessions, "snapshot").mockReturnValue({
+      epoch: 1,
+      baseline: { state: "INVALID" },
+    } as never);
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=GIT_UNAVAILABLE;");
+  });
+
+  it("falls back to the initial baseline when ON has no session snapshot", async () => {
+    const t = setup({
+      git: async () => ({ state: "UNAVAILABLE", reason: "UNBORN_HEAD" }),
+    });
+    vi.spyOn(t.sessions, "snapshot").mockReturnValue(null);
+    await registerAdvisoryCommands(t.context, t.deps);
+    await t.run("justice-on", "A");
+    expect(t.last()).toContain("baseline=UNAVAILABLE (reason=UNBORN_HEAD;");
+  });
+
   it("reports a Git-unavailable baseline with a specific safe reason", async () => {
     const t = setup({ git: async () => ({ state: "UNAVAILABLE" }) });
     await registerAdvisoryCommands(t.context, t.deps);
@@ -287,7 +378,7 @@ describe("registerAdvisoryCommands", () => {
     await t.run("justice-status", "A");
 
     expect(t.last()).toContain("advisoryState=UNAVAILABLE");
-    expect(t.last()).toContain("reason=GIT_UNAVAILABLE");
+    expect(t.last()).toContain("reason=SNAPSHOT_UNSTABLE");
   });
 
   it("uses an independent timeout signal for the activation confirmation snapshot", async () => {

@@ -48,6 +48,23 @@ describe("createAdvisorySessions", () => {
     expect(snap?.events).toEqual([]);
   });
 
+  it("omits an invalidated baseline reason that is not allowlisted", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", { state: "OK" });
+
+    s.invalidateBaseline("a", 1, "UNTRUSTED_REASON" as never);
+
+    expect(s.snapshot("a")?.baseline).toEqual({ state: "UNAVAILABLE" });
+  });
+
+  it("omits an invalid initial baseline reason that is not allowlisted", () => {
+    const s = createAdvisorySessions();
+
+    s.turnOn("a", { state: "UNAVAILABLE", reason: "UNTRUSTED_REASON" });
+
+    expect(s.snapshot("a")?.baseline).toEqual({ state: "UNAVAILABLE" });
+  });
+
   it("caps the buffer and sets truncated", () => {
     const s = createAdvisorySessions();
     s.turnOn("a", null);

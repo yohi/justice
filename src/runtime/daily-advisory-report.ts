@@ -19,7 +19,25 @@ export type GitSnapshot =
       files: ReadonlyMap<string, string>;
       unsafeDropped: number;
     }>
-  | Readonly<{ state: "UNAVAILABLE"; reason?: "TOO_MANY_CHANGES" }>;
+  | Readonly<{ state: "UNAVAILABLE"; reason?: GitUnavailableReason }>;
+
+/**
+ * Fixed, user-actionable causes of an unavailable git snapshot. A snapshot without a `reason`
+ * means the cause could not be classified (reported as GIT_UNAVAILABLE); never guess a cause.
+ */
+export const GIT_UNAVAILABLE_REASONS = [
+  "NOT_GIT_REPOSITORY",
+  "UNBORN_HEAD",
+  "STAGED_CHANGES_PRESENT",
+  "GIT_TIMEOUT",
+  "SNAPSHOT_UNSTABLE",
+  "TOO_MANY_CHANGES",
+] as const;
+export type GitUnavailableReason = (typeof GIT_UNAVAILABLE_REASONS)[number];
+
+export function isGitUnavailableReason(value: unknown): value is GitUnavailableReason {
+  return (GIT_UNAVAILABLE_REASONS as ReadonlyArray<unknown>).includes(value);
+}
 
 /** The only path shape `readPlanFile` accepts (no `m` flag; `$` cannot match before a trailing newline here). */
 export const PLAN_PATH_REGEX = /^docs\/superpowers\/plans\/[^/]+\.md$/u;
@@ -37,6 +55,11 @@ export const ADVISORY_REASONS = [
   "OTHER_SESSION_ON",
   "GIT_UNAVAILABLE",
   "TOO_MANY_CHANGES",
+  "NOT_GIT_REPOSITORY",
+  "UNBORN_HEAD",
+  "STAGED_CHANGES_PRESENT",
+  "GIT_TIMEOUT",
+  "SNAPSHOT_UNSTABLE",
   "UNHASHABLE_PATH",
   "NO_CHANGES_OBSERVED",
   "BASELINE_UNAVAILABLE",
@@ -84,7 +107,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Narrows an unknown baseline using only the read methods the session's frozen map view exposes. */
 function narrowBaseline(value: unknown): GitSnapshot | null {
   if (!isRecord(value)) return null;
-  if (value["state"] === "UNAVAILABLE") return { state: "UNAVAILABLE" };
+  if (value["state"] === "UNAVAILABLE") {
+    return isGitUnavailableReason(value["reason"])
+      ? { state: "UNAVAILABLE", reason: value["reason"] }
+      : { state: "UNAVAILABLE" };
+  }
   if (value["state"] !== "OK") return null;
   const { head, files, unsafeDropped } = value;
   if (typeof head !== "string" || typeof unsafeDropped !== "number") return null;
@@ -203,8 +230,9 @@ export function buildAdvisoryReport(
     attributable = false;
   } else if (baseline.state === "UNAVAILABLE" || nowGit.state === "UNAVAILABLE") {
     add("GIT_UNAVAILABLE");
-    if (nowGit.state === "UNAVAILABLE" && nowGit.reason === "TOO_MANY_CHANGES")
-      add("TOO_MANY_CHANGES");
+    for (const side of [baseline, nowGit]) {
+      if (side.state === "UNAVAILABLE" && isGitUnavailableReason(side.reason)) add(side.reason);
+    }
     attributable = false;
   } else {
     if (baseline.head !== nowGit.head) {
@@ -365,8 +393,10 @@ const defaultRunner: AdvisoryGitRunner = (file, args, options) =>
         encoding: "utf8",
         windowsHide: true,
       },
-      (error, stdout) => {
-        if (error !== null) reject(error instanceof Error ? error : new Error(String(error)));
+      (error, stdout, stderr) => {
+        // stderr stays attached to the rejection for internal classification only; it is never surfaced.
+        if (error !== null)
+          reject(Object.assign(error instanceof Error ? error : new Error(String(error)), { gitStderr: stderr }));
         else resolve(stdout);
       },
     );
@@ -512,6 +542,28 @@ async function hashFile(
   }
 }
 
+class SnapshotFailure extends Error {
+  constructor(readonly reason: GitUnavailableReason) {
+    super(reason);
+  }
+}
+
+function isTimeoutError(error: unknown): boolean {
+  // execFile kills the child on its own timeout and flags the error.
+  return isRecord(error) && error["killed"] === true;
+}
+
+/** GIT_TIMEOUT only for a timeout-caused abort; a manual abort stays unclassified. */
+function timeoutReason(signal: AbortSignal): GitUnavailableReason | undefined {
+  const reason: unknown = signal.aborted ? signal.reason : undefined;
+  return isRecord(reason) && reason["name"] === "TimeoutError" ? "GIT_TIMEOUT" : undefined;
+}
+
+function stderrOf(error: unknown): string {
+  const value = isRecord(error) ? error["gitStderr"] : undefined;
+  return typeof value === "string" ? value : "";
+}
+
 export function createAdvisoryGitPort(
   directory: string,
   seams: Readonly<{
@@ -557,69 +609,131 @@ export function createAdvisoryGitPort(
       }
     },
     async snapshot(signal: AbortSignal): Promise<GitSnapshot> {
+      const unavailable = (reason?: GitUnavailableReason): GitSnapshot =>
+        reason === undefined ? { state: "UNAVAILABLE" } : { state: "UNAVAILABLE", reason };
+      const startedAt = clock();
+      const deadlineExceeded = (): boolean => clock() - startedAt > SNAPSHOT_DEADLINE_MS;
       try {
-        if (signal.aborted) return { state: "UNAVAILABLE" };
-        const startedAt = clock();
+        if (signal.aborted) return unavailable(timeoutReason(signal));
         const options = optionsFor(signal);
-        const top = await resolveToplevel(signal);
-        if (top === null) return { state: "UNAVAILABLE" };
-        const head = (await runner("git", HEAD_ARGS, options)).trim();
+        const interrupted = (): boolean => signal.aborted || deadlineExceeded();
+        const interruptionReason = (): GitUnavailableReason | undefined =>
+          deadlineExceeded() ? "GIT_TIMEOUT" : timeoutReason(signal);
+        const guarded = async (
+          args: ReadonlyArray<string>,
+          causes: ReadonlyArray<readonly [string, GitUnavailableReason]>,
+        ): Promise<string> => {
+          try {
+            return await runner("git", args, options);
+          } catch (error) {
+            if (isTimeoutError(error) || timeoutReason(signal) !== undefined)
+              throw new SnapshotFailure("GIT_TIMEOUT");
+            const stderr = stderrOf(error);
+            for (const [needle, reason] of causes) {
+              if (stderr.includes(needle)) throw new SnapshotFailure(reason);
+            }
+            throw error;
+          }
+        };
+        const topOutput = (await guarded(TOPLEVEL_ARGS, [["not a git repository", "NOT_GIT_REPOSITORY"]]))
+          .replace(/\r?\n$/u, "");
+        const top = topOutput.startsWith("/") && !topOutput.includes("\0") ? topOutput : null;
+        if (top === null) return unavailable();
+        let headOutput: string;
+        try {
+          headOutput = await guarded(HEAD_ARGS, []);
+        } catch (error) {
+          if (!stderrOf(error).includes("ambiguous argument 'HEAD'")) throw error;
+          let branchRef: string;
+          try {
+            branchRef = (
+              await runner(
+                "git",
+                ["--no-optional-locks", "symbolic-ref", "--quiet", "HEAD"],
+                options,
+              )
+            ).replace(/\r?\n$/u, "");
+          } catch {
+            return unavailable();
+          }
+          if (!branchRef.startsWith("refs/heads/") || branchRef.includes("\0"))
+            return unavailable();
+          try {
+            await runner(
+              "git",
+              ["--no-optional-locks", "show-ref", "--verify", "--quiet", branchRef],
+              options,
+            );
+            return unavailable();
+          } catch (refError) {
+            if (isRecord(refError) && refError["code"] === 1) return unavailable("UNBORN_HEAD");
+            return unavailable();
+          }
+        }
+        const head = headOutput.trim();
         if (!/^[0-9a-f]{40,64}$/u.test(head)) {
-          return { state: "UNAVAILABLE" };
+          return unavailable();
         }
         const status = await runner("git", STATUS_ARGS, options);
         const parsedStatus = parseStatusPaths(status);
-        if (parsedStatus === null || parsedStatus.staged) return { state: "UNAVAILABLE" };
+        if (parsedStatus === null) return unavailable();
+        if (parsedStatus.staged) return unavailable("STAGED_CHANGES_PRESENT");
         const rawPaths = parsedStatus.paths;
-        if (rawPaths.length > MAX_FILES)
-          return { state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" };
+        if (rawPaths.length > MAX_FILES) return unavailable("TOO_MANY_CHANGES");
 
         const files = new Map<string, string>();
         let unsafeDropped = 0;
         for (const raw of rawPaths) {
-          if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
-            return { state: "UNAVAILABLE" };
+          if (interrupted()) return unavailable(interruptionReason());
           const safe = normalizeSafeRelativePath(raw);
           if (safe === null) {
             unsafeDropped += 1;
             continue;
           }
           const hash = await hashFile(reader, join(top, safe), signal);
-          if (hash === "UNSTABLE") return { state: "UNAVAILABLE" };
+          if (interrupted()) return unavailable(interruptionReason());
+          if (hash === "UNSTABLE") return unavailable("SNAPSHOT_UNSTABLE");
           if (hash === "ABSENT" && !parsedStatus.knownAbsentPaths.has(raw)) {
-            return { state: "UNAVAILABLE" };
+            return unavailable("SNAPSHOT_UNSTABLE");
           }
           files.set(safe, hash);
         }
         // Re-read the complete baseline before accepting it. Git status alone cannot
         // detect a second edit to a file that was already dirty during the first pass.
         for (const raw of rawPaths) {
-          if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
-            return { state: "UNAVAILABLE" };
+          if (interrupted()) return unavailable(interruptionReason());
           const safe = normalizeSafeRelativePath(raw);
           if (safe === null) continue;
           const firstHash = files.get(safe);
-          if (firstHash === undefined) return { state: "UNAVAILABLE" };
+          if (firstHash === undefined) return unavailable();
           const secondHash = await hashFile(reader, join(top, safe), signal);
+          if (interrupted()) return unavailable(interruptionReason());
           if (
             secondHash === "UNSTABLE" ||
             (secondHash === "ABSENT" && !parsedStatus.knownAbsentPaths.has(raw)) ||
             secondHash !== firstHash
           )
-            return { state: "UNAVAILABLE" };
+            return unavailable("SNAPSHOT_UNSTABLE");
         }
-        if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
-          return { state: "UNAVAILABLE" };
+        if (interrupted()) return unavailable(interruptionReason());
         const [statusAfter, headAfter] = await Promise.all([
           runner("git", STATUS_ARGS, options),
           runner("git", HEAD_ARGS, options),
         ]);
-        if (statusAfter !== status || headAfter.trim() !== head) return { state: "UNAVAILABLE" };
-        if (signal.aborted || clock() - startedAt > SNAPSHOT_DEADLINE_MS)
-          return { state: "UNAVAILABLE" };
+        if (interrupted()) return unavailable(interruptionReason());
+        if (statusAfter !== status || headAfter.trim() !== head)
+          return unavailable("SNAPSHOT_UNSTABLE");
+        if (interrupted()) return unavailable(interruptionReason());
         return Object.freeze({ state: "OK", head, files, unsafeDropped });
-      } catch {
-        return { state: "UNAVAILABLE" };
+      } catch (error) {
+        if (
+          isTimeoutError(error) ||
+          deadlineExceeded() ||
+          timeoutReason(signal) === "GIT_TIMEOUT"
+        )
+          return unavailable("GIT_TIMEOUT");
+        if (error instanceof SnapshotFailure) return unavailable(error.reason);
+        return unavailable();
       }
     },
   };
