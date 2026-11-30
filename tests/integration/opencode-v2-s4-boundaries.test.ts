@@ -25,6 +25,8 @@ async function harness(options: {
   modelList?: () => Promise<unknown>;
   sessionDirectory?: string;
   returnedSessionId?: string;
+  sessionProject?: string | null;
+  workspaceID?: string;
 } = {}): Promise<{
   commands: Map<string, Command>;
   guidance(id: string): Promise<string>;
@@ -36,7 +38,7 @@ async function harness(options: {
   let daily: ((input: unknown) => Promise<{ text: string }>) | undefined;
   const handle = { dispose: async (): Promise<void> => undefined };
   const context = {
-    location: { directory: "/fixture" },
+    location: { directory: "/fixture", project: { id: "project" }, ...(options.workspaceID ? { workspaceID: options.workspaceID } : {}) },
     options: { s4: options.config ?? config },
     tool: {
       transform: async (): Promise<typeof handle> => handle,
@@ -51,7 +53,7 @@ async function harness(options: {
       cb({ add: command => commands.set(command.name, command.execute) }); return handle;
     } },
     session: {
-      get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => ({ id: options.returnedSessionId ?? sessionID, location: { directory: options.sessionDirectory ?? "/fixture" } }),
+      get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => ({ id: options.returnedSessionId ?? sessionID, ...(options.sessionProject === null ? {} : { projectID: options.sessionProject ?? "project" }), location: { directory: options.sessionDirectory ?? "/fixture" } }),
       hook: async (_name: string, cb: typeof hook): Promise<typeof handle> => { hook = cb; return handle; },
     },
     agent: { list: options.agentList ?? (async (): Promise<unknown> => ({ location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] })) },
@@ -122,6 +124,20 @@ describe("S4 plugin request and lifecycle boundaries", () => {
 
   it("does not activate if the host returns a different session", async () => {
     const h = await harness({ returnedSessionId: "other" });
+    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    expect(await h.guidance("parent")).toBe("");
+    await h.dispose();
+  });
+
+  it.each(["other", null])("does not activate with different or missing project identity: %s", async project => {
+    const h = await harness({ sessionProject: project });
+    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    expect(await h.guidance("parent")).toBe("");
+    await h.dispose();
+  });
+
+  it("does not activate in a workspace whose identity is absent from the public session", async () => {
+    const h = await harness({ workspaceID: "workspace" });
     await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
     expect(await h.guidance("parent")).toBe("");
     await h.dispose();

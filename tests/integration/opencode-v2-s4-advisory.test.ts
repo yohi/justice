@@ -23,7 +23,7 @@ describe("S4 plugin vertical slice", () => {
     let hook: ((event: { sessionID: string; system: Array<{ type: string; text: string }> }) => Promise<void>) | undefined;
     const handle = { dispose: async (): Promise<void> => undefined };
     const context = {
-      location: { directory: "/fixture" },
+      location: { directory: "/fixture", project: { id: "project" } },
       options: { s4: config },
       tool: { transform: async (): Promise<typeof handle> => handle },
       command: { transform: async (cb: (editor: { add: (command: { name: string; execute: (input: { sessionID: string }) => Promise<void> }) => void }) => void): Promise<typeof handle> => {
@@ -31,7 +31,7 @@ describe("S4 plugin vertical slice", () => {
         return handle;
       } },
       session: {
-        get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => ({ id: sessionID, location: { directory: "/fixture" } }),
+        get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => ({ id: sessionID, projectID: "project", location: { directory: "/fixture" } }),
         hook: async (_name: string, cb: typeof hook): Promise<typeof handle> => { hook = cb; return handle; },
       },
       agent: { list: async (): Promise<unknown> => ({ location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] }) },

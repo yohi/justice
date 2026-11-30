@@ -25,7 +25,9 @@ export async function registerS4Plugin(context: Plugin.Context): Promise<{ dispo
   if (!parsed.success) return undefined;
   const config = parsed.data;
   const directory = context.location.directory;
-  const workspaceID = context.location.workspaceID;
+  const projectID = context.location.project.id;
+  // Public SessionInfo omits workspaceID, so a workspace-scoped location cannot be verified.
+  if (!directory || !projectID || context.location.workspaceID !== undefined) return undefined;
   const service = createS4Advisory();
   const generations = new Map<string, number>();
   const statusRequests = new Set<string>();
@@ -49,7 +51,7 @@ export async function registerS4Plugin(context: Plugin.Context): Promise<{ dispo
               context.session.get({ sessionID }), context.agent.list(), context.model.list(),
             ]);
             if (disposed || generations.get(sessionID) !== generation ||
-                session.id !== sessionID || session.location.directory !== directory || session.location.workspaceID !== workspaceID ||
+                session.id !== sessionID || session.projectID !== projectID || session.location.directory !== directory ||
                 agents.location.directory !== directory || models.location.directory !== directory) return;
             const nativeAgents = new Set(agents.data.filter(a => a.mode === "subagent" || a.mode === "all").map(a => a.id as string));
             const catalog = config.ownerAllowed.filter(c => models.data.some(m =>
@@ -81,7 +83,7 @@ export async function registerS4Plugin(context: Plugin.Context): Promise<{ dispo
         const generation = generations.get(event.sessionID);
         const session = await context.session.get({ sessionID: event.sessionID });
         if (disposed || generation !== generations.get(event.sessionID) ||
-            session.id !== event.sessionID || session.location.directory !== directory || session.location.workspaceID !== workspaceID) return;
+            session.id !== event.sessionID || session.projectID !== projectID || session.location.directory !== directory) return;
         if (statusRequested && statusRequests.delete(event.sessionID)) {
           event.system.push({ type: "text", text: `Justice S4 status: ${service.status(event.sessionID, directory).state}. Advisory only; not authenticated.` });
         }
