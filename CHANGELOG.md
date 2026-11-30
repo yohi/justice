@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [6.0.0](https://github.com/yohi/justice/compare/v6.0.0-rc.5...v6.0.0) (2026-11-30)
+
+
+### Miscellaneous Chores
+
+* release 6.0.0 ([15cd035](https://github.com/yohi/justice/commit/15cd035db3f5c0a304a5270f7119d28e94819013))
+
 ## [6.0.0-rc.5](https://github.com/yohi/justice/compare/v6.0.0-rc.4...v6.0.0-rc.5) (2026-11-29)
 
 
