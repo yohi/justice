@@ -239,6 +239,10 @@ Host単位は設定容易だが無関係なSessionへ波及する。Project単�
 
 Initial MVPはDefault OFF・Session限定の**Advisory-only**とする。Task 4はPARTIALのままOwner受入・終了し、D-S4-03/D-S4-04のProtected Authority ModeはBacklogへ延期する。Task 5はRegistry/Resolverに基づく決定的Guidanceに限り、Owner Policyは非権威の利用者選択条件、ON/OFFは認証済み承認ではない。Native Permission・Agent設定を変更せず、自動Dispatch、実行時Fallback、`justice_delegate`を追加しない。既存Strict Assuranceとは独立する。
 
+**D-S4-06 B — PUBLIC_API_BOUNDED:** Advisory Locationは公開APIで取得できるSession ID・Project ID・directoryの照合に限定して受け入れる。明示的にWorkspace付きのPlugin LocationではS4を登録せず、子Sessionへの自動ONとOFF後の新規Guidanceを禁止する。Workspace IDを取得できないことはWorkspaceが存在しない証拠ではなく、Workspace隔離はNOT_VERIFIED、正式サポートはHOLD。内部APIや独自Workspace管理は追加しない。
+
+**D-S4-07 B — MULTI_REQUEST_ADVISORY_GUIDANCE:** 利用者が定義する複数の名前付きRequest（Agent-only / Category-only / Agent+Category / Explicit Model）を、同一Session ON時のNative Snapshotに対し既存Resolverで個別に解決し、決定的な順序のGuidanceとして親Agent Contextへ同時供給する。Requestの選択は親Agentが行い、自動分類・独自Routing・自動Dispatch・Model Override・Runtime Fallback・公開Tool追加は行わない。単一Request設定は1件の名前付きRequestへ正規化し、`requests`との併用は設定不正とする。Request IDは利用者定義でProductionコードに役割名を固定しない。上限は16 Request・8192文字。共有設定の構造的不正・Session/Location不一致・Snapshot失敗は全体停止、個別Requestの解決不能はそのRequestのみUNAVAILABLE。推奨モデルとNative Agent設定モデルの整合は参考情報であり、実行認可・モデル上書き許可ではない。
+
 AC-01〜09を削除・PASS扱いしない。AC-01はNative従来動作の観測、AC-02/03/04/06は宣言・候補・案内の部分をAdvisoryで評価し、実dispatch・権限強制・課金境界は未実証のまま残す。AC-05はSDD接続と実モデル観測、AC-07はAdvisoryの分離に加えProtected Authorityの真正性・失効、AC-08は実行Identity観測、AC-09は別途承認された実用評価を引き続き必要とする。
 
 受入は初期目的に限定する。以下は未実行の期待値であり、現時点でPASSとしない。

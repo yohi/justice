@@ -54,10 +54,13 @@ role-prompt.md          →     task-feedback (PostToolUse)        ←   compact
 
 ### S4 model guidance（OpenCode V2、Advisory-only）
 
-> 開発中の機能です。以下は設定例であり、固定OpenCode v2.3.2での実行や実モデル分配は未検証です。
-> S4は認可、料金・利用枠の強制、Native実行の保証ではありません。Daily AdvisoryおよびStrict Assuranceとは独立しています。
+> 開発中の機能です。S4は認可、料金・利用枠の強制、Native実行の保証ではありません。Daily AdvisoryおよびStrict Assuranceとは独立しています。固定OpenCode v2.3.2での実測範囲は、隔離したMock Provider上のものに限られます（実LLMによる遵守や実際のモデル分配効果は未検証）。Workspace付きのLocationはサポート対象外で、Workspaceの隔離は未検証です。
 
-OpenCodeのプロジェクト設定 `opencode.jsonc` のJusticeプラグインの `options.s4` に指定します。下の名前は説明用であり、実際に存在するNative subagent、provider、modelに置き換えてください。既存のJustice登録を重複させず、そのoptionsに追加してください。
+S4は、利用者が定義した**複数の名前付きRequest**を、Agent・Category・モデル許可条件に照らして決定的に解決し、その結果をON中のSessionの親Agent Contextへまとめて供給します。どのRequestを使うか（例: ImplementerにはどのAgent、Reviewerにはどのモデル）は親Agent（Superpowers等）が現在のTaskに応じて選びます。Justiceは分類・委譲・実行・モデル上書きを行いません。
+
+#### 設定
+
+`opencode.jsonc` のJusticeプラグインの `options.s4` に指定します。下のAgent・provider・model名は説明用で、実在するNative subagentとモデルに置き換えてください。
 
 ```jsonc
 {
@@ -66,34 +69,108 @@ OpenCodeのプロジェクト設定 `opencode.jsonc` のJusticeプラグイン�
     "options": {
       "s4": {
         "registry": {
-          "categories": [{"id": "review", "profile": "review-profile", "enabled": true}],
-          "profiles": [{"id": "review-profile", "enabled": true, "candidates": [
-            {"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}
-          ]}],
-          "bindings": [{"agent": "example-worker", "category": "review", "nativeAgent": "example-worker"}],
-          "workers": [{"category": "review", "nativeAgent": "example-worker"}]
+          "categories": [
+            {"id": "implementation", "profile": "impl-profile", "enabled": true},
+            {"id": "review", "profile": "review-profile", "enabled": true}
+          ],
+          "profiles": [
+            {"id": "impl-profile", "enabled": true, "candidates": [{"provider": "example-a", "model": "model-a", "billingRef": "budget-a"}]},
+            {"id": "review-profile", "enabled": true, "candidates": [{"provider": "example-b", "model": "model-b", "billingRef": "budget-b"}]}
+          ],
+          "bindings": [
+            {"agent": "example-coder", "category": "implementation", "nativeAgent": "example-coder"},
+            {"agent": "example-reviewer", "category": "review", "nativeAgent": "example-reviewer"}
+          ],
+          "workers": [
+            {"category": "implementation", "nativeAgent": "example-coder"},
+            {"category": "review", "nativeAgent": "example-reviewer"}
+          ]
         },
-        "agents": [{
-          "agent": "example-worker", "profile": "review-profile", "categories": ["review"],
-          "allowed": [{"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}]
-        }],
-        "ownerAllowed": [{"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}],
-        "allowedAgentCategoryBindings": [{"agentId": "example-worker", "categoryId": "review", "profileId": "review-profile"}],
-        "allowedCategoryWorkerBindings": [{"categoryId": "review", "workerAgentId": "example-worker", "profileId": "review-profile"}],
-        "availability": [{"candidate": {"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}, "state": "AVAILABLE"}],
-        "category": "review",
-        "allowFallback": false
+        "agents": [
+          {"agent": "example-coder", "profile": "impl-profile", "categories": ["implementation"], "allowed": [{"provider": "example-a", "model": "model-a", "billingRef": "budget-a"}]},
+          {"agent": "example-reviewer", "profile": "review-profile", "categories": ["review"], "allowed": [{"provider": "example-b", "model": "model-b", "billingRef": "budget-b"}]}
+        ],
+        "ownerAllowed": [
+          {"provider": "example-a", "model": "model-a", "billingRef": "budget-a"},
+          {"provider": "example-b", "model": "model-b", "billingRef": "budget-b"}
+        ],
+        "allowedAgentCategoryBindings": [
+          {"agentId": "example-coder", "categoryId": "implementation", "profileId": "impl-profile"},
+          {"agentId": "example-reviewer", "categoryId": "review", "profileId": "review-profile"}
+        ],
+        "allowedCategoryWorkerBindings": [
+          {"categoryId": "implementation", "workerAgentId": "example-coder", "profileId": "impl-profile"},
+          {"categoryId": "review", "workerAgentId": "example-reviewer", "profileId": "review-profile"}
+        ],
+        "availability": [
+          {"candidate": {"provider": "example-a", "model": "model-a", "billingRef": "budget-a"}, "state": "AVAILABLE"},
+          {"candidate": {"provider": "example-b", "model": "model-b", "billingRef": "budget-b"}, "state": "AVAILABLE"}
+        ],
+        "requests": {
+          "implementer": {"agent": "example-coder", "category": "implementation"},
+          "reviewer": {"agent": "example-reviewer", "category": "review"}
+        }
       }
     }
   }]
 }
 ```
 
-- `profiles[].candidates` は優先順の候補チェーンです。`billingRef` は利用者の識別子で、契約や課金を検証するものではありません。`ownerAllowed` と `agents[].allowed` は独立した利用者設定の選択条件です。`availability` は利用者が与える根拠で、Hostが残量や追加料金を確認した結果ではありません。未確認なら `UNKNOWN` としてください。
-- この例は `category` のみでworker bindingを使います。Agentのみなら `category` を削除して `agent` を、両方なら両方を指定します。明示モデルは `explicit` にcandidate全体を指定します。Agent+Categoryには `bindings` と `allowedAgentCategoryBindings`、Categoryのみには `workers` と `allowedCategoryWorkerBindings` が必要です。
-- 要求は**Plugin設定内で固定**され、コマンド引数や自然言語から選択されません。ImplementerとReviewerに異なる案内が必要なら設定の要求を変更し、Plugin設定を再読込した後、それぞれのSessionでONにしてください。同時に異なる要求をSessionごとに指定する機能ではありません。
-- 通常OpenCodeでもSuperpowersの親Agentでも、対象Sessionで `/justice-s4-on` を実行し、次のAgent処理でContextに案内が入ります。`/justice-s4-off` はそのSessionの以後の案内を止めます。子SessionにONは伝播せず、再起動後はOFFです。`/justice-s4-status` は次のAgent Contextへ状態を渡すだけで、利用者への直接表示ではありません。
-- ON時にAgent/Model一覧のスナップショットを取得します。後の変更は反映されないため、必要に応じてOFF後にONし直してください。無効な設定や取得失敗では案内を供給せず、通常のOpenCode動作は継続します。論理候補はNative委譲可能性、Human Owner承認、モデル上書き許可を意味しません。S4は自動委譲・モデル変更を行いません。
+- `requests` のキー（`implementer`、`reviewer` など）は**利用者が自由に命名**します。Productionコードに役割名は固定されていません。各Requestは `agent` のみ、`category` のみ、両方、または `explicit`（候補全体を指定、置換されません）を指定できます。`allowFallback` もRequest単位で指定できます。
+- 上限は**16 Request**、親Contextへ供給するGuidanceは**8192文字**です。超過分のRequestは省略した旨が表示されます。Request IDは英数字で始まる `[A-Za-z0-9._:/-]`（最大256文字）に限られます。IDや設定値は命令文としてContextに入りません。
+- 単一Requestの従来形式（トップレベルの `agent` / `category` / `explicit` / `allowFallback`）も使えます。内部では `default` という名前の1件のRequestとして扱います。**`requests` と同時に指定するとS4は登録されません**（優先順位による解釈は行いません）。Requestが1件も無い設定、空の `requests`、`agent` も `category` も無いRequestも登録されません。
+- 設定が不正ならS4のGuidanceだけが停止し、通常のOpenCode動作は継続します。`ownerAllowed` 等の共有設定が構造的に不正な場合は全Requestが停止します。1件のRequestだけが解決できない場合（未許可モデル、利用可否不明など）は、そのRequestだけが `UNAVAILABLE`（理由付き）になり、他のRequestはそのまま案内されます。Request間で候補が混ざる・暗黙にFallbackされることはありません。
+- `billingRef` は利用者の識別子で、契約や課金を検証しません。`availability` は利用者が与える根拠で、Hostが残量や追加料金を確認した結果ではありません。未確認なら `UNKNOWN` としてください。
+
+#### 操作
+
+- 対象Sessionで `/justice-s4-on` を実行すると、その時点のNative Agent / Modelの一覧を取得し、次のAgent処理から全Requestの案内が親Agent Contextに入ります。`/justice-s4-off` でそのSessionの以後の案内が止まります（既に履歴へ入った案内は消えません）。`/justice-s4-status` は次のAgent Contextへ状態を渡します（利用者への直接表示ではありません）。
+- Default OFF・Session単位です。子Sessionへ自動でONにはならず、別Sessionへも伝播せず、再起動後はOFFです。ONは人間由来の認証操作ではありません。
+- Session ID・Project ID・Directoryが一致しない場合は供給しません。Workspace付きのPlugin LocationではS4は登録されません。
+- Snapshotは**ON時点**のものです。後の変更は反映されないため、必要ならOFF後にONし直してください。
+
+#### Guidanceの内容（例）
+
+```text
+Request: implementer
+  Category: implementation
+  Native Agent: example-coder
+  Profile: impl-profile
+  Status: CANDIDATE_ONLY
+  Recommended Model: example-a/model-a
+  Native Agent Model: example-a/model-a
+  Native Model Binding: MATCHING
+
+Request: reviewer
+  ...
+  Recommended Model: example-b/model-b
+```
+
+- Requestは名前順に決定的に並びます。`Native Model Binding` は、Native Agentに設定されたモデルと推奨の関係です（`MATCHING` / `DIFFERENT` / `NOT_CONFIGURED`）。`DIFFERENT` の場合は参考候補で、Native Agentは自身の設定モデルを使います。
+- 推奨はNativeで実行できること、モデル上書きの許可、利用枠・課金を意味しません。S4のONは任意のモデル指定の承認ではなく、OpenCode Nativeの明示モデル指定条件はそのまま適用されます。S4は自動委譲・モデル変更・Fallbackを行いません。
+
+#### 通常のOpenCodeとSuperpowersでの使い方
+
+- 通常のOpenCode: 対象Sessionで `/justice-s4-on` を実行し、親Agentに「`researcher` Requestの案内に従ってAgentを選ぶ」のように指示します。
+- Superpowers（Implementer / Reviewer）: Skillは変更しません。`requests` に役割に対応するRequest（例: `implementer`、`reviewer`）を定義しておくと、SDDの親Agentが両方の案内を同じContextで参照できます。Tier選択・Task分割・委譲判断はSuperpowers側の責務です。どのRequestを使うかは親Agentの判断であり、実LLMがGuidanceに従うことは未検証です。
+- 現時点では、Sessionごとに異なる設定へ動的に切り替える機能はありません。
+
+#### ローカルのBuild Artifactを使う場合（OpenCode v2.3.2）
+
+`plugins[].package` に**JSファイルの絶対パスを直接指定してはいけません**。固定v2.3.2は、設定された絶対パスがファイルの場合は警告して無視し、Pluginは読み込まれません（S4コマンドは未登録になります）。次の形のディレクトリを指定します。
+
+```text
+justice/
+  package.json            # {"name":"justice-local","type":"module","exports":{"./server":"./opencode-v2-plugin.js"}}
+  opencode-v2-plugin.js   # dist/opencode-v2-plugin.js のBuild成果物
+  node_modules/effect/    # 成果物が import する effect（確認時はここに配置）
+```
+
+```jsonc
+{ "plugins": [{ "package": "/absolute/path/to/justice", "options": { "s4": { /* 上記 */ } } }] }
+```
+
+この形は、隔離した固定OpenCode v2.3.2 + Mock Provider上で読み込みとS4コマンド登録を確認済みです。`@yohi/justice` のパッケージ名指定は、この実証では検証していません。
 
 ### For Humans (推奨)
 

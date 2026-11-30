@@ -206,6 +206,10 @@ it("does not claim execution without a native binding", () => {
 
 ### Task 6: Execution Identity & Evidence — CONDITIONAL / BLOCKED ADAPTER
 
+**D-S4-07 B:** Multi-Request Advisory Guidance（複数の名前付きRequestを既存Resolverで個別解決し親Contextへ同時供給。親Agentが選択、自動Dispatch/Override/Fallback/公開Toolなし、単一Request互換、上限16 Request・8192文字）。設計は設計書§9のD-S4-07を参照。
+
+**D-S4-06 B:** Advisory Locationは公開Session ID・Project ID・directoryの限定照合を維持し、明示的Workspace付きPlugin Locationは拒否する。Workspace不在や完全隔離は推定せず、WorkspaceサポートはHOLD。Task 6・7はAdvisory-onlyの観測・隔離Mock実証として認可され、Protected Authorityは引き続き延期する。
+
 **Goal:** report only independently observable metadata without promoting Assurance. **Depends:** T5 for B; Host evidence source and correlation proof from T1. **Consumes:** configured, selected and trusted observations; **produces:** bounded immutable status; exact adapter signature remains BLOCKED pending observed payloads.
 
 State vocabulary: `CONFIGURED`, `RESOLVED`, `DISPATCHED`, `RUNNING`, `COMPLETED`, `CANCELLED`, `FAILED`, `UNKNOWN`. Keep configured/selected/actual provider-model-variant separately; track Agent, Category, parent/child Session, call ID, status and pre-dispatch fallback reason where proven. Actual is UNKNOWN absent independently correlated Host/provider evidence; model text or config is not proof. A cancellation request is not cancellation completion.
