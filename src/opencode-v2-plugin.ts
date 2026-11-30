@@ -19,6 +19,7 @@ import {
 } from "./runtime/daily-advisory-commands";
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
+import { registerS4Plugin } from "./runtime/s4-plugin";
 
 /**
  * OpenCode V2 (Promise API, `@opencode/plugin@2.3.2`) entry.
@@ -335,7 +336,18 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         } catch {
           // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
         }
+        let s4: { dispose(): Promise<void> } | undefined;
+        try {
+          s4 = await registerS4Plugin(context);
+        } catch {
+          // S4 is independent and fail-open.
+        }
         return async (): Promise<void> => {
+          try {
+            await s4?.dispose();
+          } catch {
+            /* fail-open */
+          }
           try {
             await advisory?.dispose();
           } catch {

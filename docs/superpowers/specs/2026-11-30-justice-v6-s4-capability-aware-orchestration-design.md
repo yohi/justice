@@ -235,6 +235,12 @@ Host単位は設定容易だが無関係なSessionへ波及する。Project単�
 
 ## 9. MVP受入候補と技術的停止条件
 
+### Owner decision D-S4-05: Initial MVP
+
+Initial MVPはDefault OFF・Session限定の**Advisory-only**とする。Task 4はPARTIALのままOwner受入・終了し、D-S4-03/D-S4-04のProtected Authority ModeはBacklogへ延期する。Task 5はRegistry/Resolverに基づく決定的Guidanceに限り、Owner Policyは非権威の利用者選択条件、ON/OFFは認証済み承認ではない。Native Permission・Agent設定を変更せず、自動Dispatch、実行時Fallback、`justice_delegate`を追加しない。既存Strict Assuranceとは独立する。
+
+AC-01〜09を削除・PASS扱いしない。AC-01はNative従来動作の観測、AC-02/03/04/06は宣言・候補・案内の部分をAdvisoryで評価し、実dispatch・権限強制・課金境界は未実証のまま残す。AC-05はSDD接続と実モデル観測、AC-07はAdvisoryの分離に加えProtected Authorityの真正性・失効、AC-08は実行Identity観測、AC-09は別途承認された実用評価を引き続き必要とする。
+
 受入は初期目的に限定する。以下は未実行の期待値であり、現時点でPASSとしない。
 
 | ID | 受入候補 | 確認する証拠 |

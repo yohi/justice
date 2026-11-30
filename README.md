@@ -52,6 +52,49 @@ role-prompt.md          →     task-feedback (PostToolUse)        ←   compact
 
 ## クイックスタート
 
+### S4 model guidance（OpenCode V2、Advisory-only）
+
+> 開発中の機能です。以下は設定例であり、固定OpenCode v2.3.2での実行や実モデル分配は未検証です。
+> S4は認可、料金・利用枠の強制、Native実行の保証ではありません。Daily AdvisoryおよびStrict Assuranceとは独立しています。
+
+OpenCodeのプロジェクト設定 `opencode.jsonc` のJusticeプラグインの `options.s4` に指定します。下の名前は説明用であり、実際に存在するNative subagent、provider、modelに置き換えてください。既存のJustice登録を重複させず、そのoptionsに追加してください。
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@yohi/justice",
+    "options": {
+      "s4": {
+        "registry": {
+          "categories": [{"id": "review", "profile": "review-profile", "enabled": true}],
+          "profiles": [{"id": "review-profile", "enabled": true, "candidates": [
+            {"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}
+          ]}],
+          "bindings": [{"agent": "example-worker", "category": "review", "nativeAgent": "example-worker"}],
+          "workers": [{"category": "review", "nativeAgent": "example-worker"}]
+        },
+        "agents": [{
+          "agent": "example-worker", "profile": "review-profile", "categories": ["review"],
+          "allowed": [{"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}]
+        }],
+        "ownerAllowed": [{"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}],
+        "allowedAgentCategoryBindings": [{"agentId": "example-worker", "categoryId": "review", "profileId": "review-profile"}],
+        "allowedCategoryWorkerBindings": [{"categoryId": "review", "workerAgentId": "example-worker", "profileId": "review-profile"}],
+        "availability": [{"candidate": {"provider": "example-provider", "model": "example-model", "billingRef": "example-budget"}, "state": "AVAILABLE"}],
+        "category": "review",
+        "allowFallback": false
+      }
+    }
+  }]
+}
+```
+
+- `profiles[].candidates` は優先順の候補チェーンです。`billingRef` は利用者の識別子で、契約や課金を検証するものではありません。`ownerAllowed` と `agents[].allowed` は独立した利用者設定の選択条件です。`availability` は利用者が与える根拠で、Hostが残量や追加料金を確認した結果ではありません。未確認なら `UNKNOWN` としてください。
+- この例は `category` のみでworker bindingを使います。Agentのみなら `category` を削除して `agent` を、両方なら両方を指定します。明示モデルは `explicit` にcandidate全体を指定します。Agent+Categoryには `bindings` と `allowedAgentCategoryBindings`、Categoryのみには `workers` と `allowedCategoryWorkerBindings` が必要です。
+- 要求は**Plugin設定内で固定**され、コマンド引数や自然言語から選択されません。ImplementerとReviewerに異なる案内が必要なら設定の要求を変更し、Plugin設定を再読込した後、それぞれのSessionでONにしてください。同時に異なる要求をSessionごとに指定する機能ではありません。
+- 通常OpenCodeでもSuperpowersの親Agentでも、対象Sessionで `/justice-s4-on` を実行し、次のAgent処理でContextに案内が入ります。`/justice-s4-off` はそのSessionの以後の案内を止めます。子SessionにONは伝播せず、再起動後はOFFです。`/justice-s4-status` は次のAgent Contextへ状態を渡すだけで、利用者への直接表示ではありません。
+- ON時にAgent/Model一覧のスナップショットを取得します。後の変更は反映されないため、必要に応じてOFF後にONし直してください。無効な設定や取得失敗では案内を供給せず、通常のOpenCode動作は継続します。論理候補はNative委譲可能性、Human Owner承認、モデル上書き許可を意味しません。S4は自動委譲・モデル変更を行いません。
+
 ### For Humans (推奨)
 
 > [!TIP]

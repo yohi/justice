@@ -196,6 +196,8 @@ it("does not claim execution without a native binding", () => {
 
 ### Task 5: Native Agent Integration & Guidance — BLOCKED
 
+**D-S4-05 Owner decision:** Initial MVPはAdvisory-onlyとして本Taskの決定的Guidanceを認可する。Task 4はPARTIAL受入・終了、D-S4-03/D-S4-04とProtected Authority ModeはBacklog。Owner Policyは非権威の利用者選択条件でありSession ON/OFFは人間認証ではない。Default OFF、Session分離、Native Permission維持、自動Dispatch・自動Model上書き禁止、Strict Assurance分離を必須とする。以下の旧Task 4依存・BLOCKED記載はProtected Authorityと実行経路の条件として残り、Advisory Guidance認可を取り消さない。AC-01〜09は設計書D-S4-05の限定を適用し、未成立部分をPASSにしない。
+
 **Goal:** connect only the proven Native route and give deterministic, non-executing guidance. **Depends:** T1 proof, Owner acceptance of SDD vs Native instruction conflict, T3 where needed, T4 authorization and session isolation. **Consumes:** approved resolution and scoped authority; **produces:** short session-specific guidance, never an instruction to rewrite explicit model. Exact hook/type/signature and files are unresolved until T1 identifies a public supported surface.
 
 - [ ] Under a separately approved amendment, write RED tests at the proven hook seam for Superpowers tier-to-approved-agent mapping, normal OpenCode usage, hidden/reasoned invalid profiles, OFF/no child propagation, and untouched Native subagent dispatch. Verify failure with the exact focused command recorded in that amendment.
