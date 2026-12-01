@@ -65,12 +65,13 @@ const clip = (line: string): string =>
   line.length > GAP_DETAIL_LINE_MAX ? `${line.slice(0, GAP_DETAIL_LINE_MAX - 3)}...` : line;
 
 function activeTasks(input: GapInput): PlanTasks | null {
-  return input.planStatus === "SINGLE" && input.tasks != null ? input.tasks : null;
+  if (input.planStatus !== "SINGLE" || input.tasks === undefined || input.tasks === null) return null;
+  return input.tasks;
 }
 
 /** True only when a change comparison against the ChangeSet is meaningful. */
 function changeComparable(input: GapInput): boolean {
-  return input.attribution === "ATTRIBUTED" && input.touched.length > 0;
+  return input.attribution === "ATTRIBUTED";
 }
 
 function taskDetails(input: GapInput): readonly string[] {
@@ -115,7 +116,10 @@ function acViews(input: GapInput): readonly AcView[] {
         line: clip(`${ac.id} (${owner}): link=NONE candidates=${candidates.length > 0 ? candidates.join(", ") : "none"}`),
       };
     }
-    const changed = !comparable ? "UNKNOWN" : ac.linkedTests.some((path) => touched.has(path)) ? "YES" : "NO";
+    let changed: "UNKNOWN" | "YES" | "NO";
+    if (!comparable) changed = "UNKNOWN";
+    else if (ac.linkedTests.some((path) => touched.has(path))) changed = "YES";
+    else changed = "NO";
     return {
       ac,
       ambiguous: false,
@@ -268,13 +272,11 @@ function acEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEn
   if (views.length === 0) return base;
   const details = acDetails(views);
   const refinable = base.classification === "NOT_EVALUATED" && base.reasonCode === "AC_TEST_LINK_NOT_ESTABLISHED";
-  const reasonCode = !refinable
-    ? base.reasonCode
-    : views.some((view) => view.ambiguous)
-      ? "AC_ID_AMBIGUOUS"
-      : views.some((view) => view.rank === 1)
-        ? "AC_TEST_LINK_UNKNOWN"
-        : base.reasonCode;
+  let reasonCode = base.reasonCode;
+  if (refinable) {
+    if (views.some((view) => view.ambiguous)) reasonCode = "AC_ID_AMBIGUOUS";
+    else if (views.some((view) => view.rank === 1)) reasonCode = "AC_TEST_LINK_UNKNOWN";
+  }
   return { ...base, ...(reasonCode !== undefined ? { reasonCode } : {}), details };
 }
 

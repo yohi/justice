@@ -180,11 +180,15 @@ describe("GAP-04 task details", () => {
     ]);
   });
 
-  it("prints changed=UNKNOWN when attribution is UNKNOWN or nothing is touched", () => {
-    for (const over of [{ attribution: "UNKNOWN" as const, touched: ["src/a.ts"] }, { touched: [] }]) {
-      const g = get(buildGapAnalysis(input({ tasks: tasksOf(...plan), ...over })), "GAP-04");
-      expect(g.details?.[0]).toBe('Task 1 "A": declared=2 (shared=0) changed=UNKNOWN steps(DECLARED)=1/2');
-    }
+  it("prints changed=UNKNOWN only when attribution is UNKNOWN", () => {
+    const unknown = get(
+      buildGapAnalysis(input({ tasks: tasksOf(...plan), attribution: "UNKNOWN", touched: ["src/a.ts"] })),
+      "GAP-04",
+    );
+    expect(unknown.details?.[0]).toBe('Task 1 "A": declared=2 (shared=0) changed=UNKNOWN steps(DECLARED)=1/2');
+
+    const unchanged = get(buildGapAnalysis(input({ tasks: tasksOf(...plan), touched: [] })), "GAP-04");
+    expect(unchanged.details?.[0]).toBe('Task 1 "A": declared=2 (shared=0) changed=0/2 steps(DECLARED)=1/2');
   });
 
   it("prints declared=UNKNOWN / declared=none for UNKNOWN / NONE scope tasks", () => {
@@ -279,6 +283,7 @@ describe("GAP-03 AC declarations", () => {
     expect(run({ attribution: "UNKNOWN", touched: ["tests/a.test.ts"] })).toBe(
       "AC-1 (Task 1): link=DECLARED tests/a.test.ts testFileChanged=UNKNOWN",
     );
+    expect(run({ touched: [] })).toBe("AC-1 (Task 1): link=DECLARED tests/a.test.ts testFileChanged=NO");
   });
 
   it("never emits AC_EVIDENCE_OBSERVED, and keeps EVIDENCE_MISSING when no test command was observed", () => {

@@ -148,7 +148,10 @@ export function extractPlanTasks(planText: unknown): PlanTasks | null {
     const create = pick("Create:");
     const modify = pick("Modify:");
     const test = pick("Test:");
-    const scope: PlanTaskScope = task.malformed ? "UNKNOWN" : task.entries.length === 0 ? "NONE" : "DECLARED";
+    let scope: PlanTaskScope;
+    if (task.malformed) scope = "UNKNOWN";
+    else if (task.entries.length === 0) scope = "NONE";
+    else scope = "DECLARED";
     return Object.freeze({
       number: task.number,
       title: task.title,

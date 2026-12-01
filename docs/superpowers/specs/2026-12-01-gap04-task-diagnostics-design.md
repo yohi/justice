@@ -49,7 +49,7 @@ Task 2 "title": declared=4 (shared=1) changed=2/3 steps(DECLARED)=2/5
 
 - `declared`: Task の宣言パス（重複除外）。`shared`: 他の Task も宣言しているパスの数。
 - `changed`: shared を除いた宣言パスのうち、ChangeSet に文字列一致したもの / shared を除いた宣言数。
-  ChangeSet の帰属が `UNKNOWN` のときは `changed=UNKNOWN`。
+  ChangeSet の帰属が `UNKNOWN` のときは `changed=UNKNOWN`。帰属が `ATTRIBUTED` で `touched` が空なら、比較可能な変更なしとして `0/N`。
 - `scope=UNKNOWN` の Task は `declared=UNKNOWN`、`scope=NONE` は `declared=none`。
 - 「変更なし」を未実施、「全変更」を完了、チェックボックスを実際の完了と解釈しない。変更を Task に帰属させない。
   これを fixed の advisory 文で示す。
@@ -63,6 +63,7 @@ Task 2 "title": declared=4 (shared=1) changed=2/3 steps(DECLARED)=2/5
   2. `AC_TEST_LINK_UNKNOWN`: 宣言上の関連付けが無い AC がある。
   3. 変更なし（全 AC に宣言上の関連付けがある場合）。
 - `details` の例（最大 8 AC、超過は `(+N more ACs)`。曖昧、関連付けなし、関連付けありの順）:
+- 宣言済み Test の `testFileChanged` は ChangeSet の帰属が `UNKNOWN` なら `UNKNOWN`、帰属済みで `touched` が空なら `NO`。
 
 ```text
 AC-2 (Task 2): link=DECLARED tests/a.test.ts testFileChanged=YES
