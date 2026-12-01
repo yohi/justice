@@ -3,7 +3,7 @@
 // Pure per-task view of a Superpowers plan (Task headings, Create:/Modify:/Test: scope lines,
 // checkboxes, optional AC ids). Everything extracted is a plan DECLARATION: no completion,
 // execution or satisfaction is implied. No host imports, no I/O.
-import { AC_HEADING, parseScopeLine, planFenceMarker } from "./classify";
+import { AC_HEADING, advancePlanFence, parseScopeLine } from "./classify";
 import { normalizeSafeRelativePath } from "../trigger-detector";
 
 export type PlanTaskScope = "DECLARED" | "NONE" | "UNKNOWN";
@@ -33,7 +33,6 @@ const TASK_HEADING = /^(#{2,4})\s+Task\s+(\d{1,9})\b(.*)$/u;
 const CHECKBOX = /^[-*]\s+\[([ xX])\]/u;
 const AC_ITEM_ID = /^AC[- ]?(\d{1,9})\b/u;
 const BARE_AC_ITEM_ID = /^AC[- ]?(\d{1,9})\s*[:.)]/u;
-const FENCE = /^(`{3,}|~{3,})/u;
 
 /** Display-safe label: restricted character set, collapsed whitespace, bounded length. */
 export function safeLabel(value: string, max: number): string {
@@ -74,22 +73,9 @@ export function extractPlanTasks(planText: unknown): PlanTasks | null {
 
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
-    const fenceMatch = FENCE.exec(trimmed);
-    const fenceMarker = planFenceMarker(trimmed);
-    if (fence !== null) {
-      if (
-        fenceMatch !== null &&
-        (fenceMatch[1] as string)[0] === fence[0] &&
-        (fenceMatch[1] as string).length >= fence.length &&
-        trimmed.slice((fenceMatch[1] as string).length).trim() === ""
-      )
-        fence = null;
-      continue;
-    }
-    if (fenceMarker !== null) {
-      fence = fenceMarker;
-      continue;
-    }
+    const fenceStep = advancePlanFence(fence, trimmed);
+    fence = fenceStep.fence;
+    if (fenceStep.isFenceLine) continue;
     if (/^#{1,6}\s/u.test(trimmed)) {
       const depth = trimmed.indexOf(" ");
       const taskHeading = TASK_HEADING.exec(trimmed);

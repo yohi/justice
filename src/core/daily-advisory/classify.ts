@@ -306,13 +306,28 @@ export const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu
 const AC_ITEM = /^(?:[-*]\s+\[[ xX]\]\s+\S|[-*]\s+AC[- ]?\d+\b|AC[- ]?\d+\s*[:.)])/u;
 const FENCE = /^(`{3,}|~{3,})/u;
 
-/** Returns a valid fence opener marker, rejecting backticks in a backtick fence's info string. */
-export function planFenceMarker(line: string): string | null {
-  const match = FENCE.exec(line);
-  if (match === null) return null;
-  const marker = match[1] as string;
-  if (marker[0] === "`" && line.slice(marker.length).includes("`")) return null;
-  return marker;
+/** Advances a Markdown fence state and reports whether the current line belongs to the fence. */
+export function advancePlanFence(
+  fence: string | null,
+  line: string,
+): Readonly<{ fence: string | null; isFenceLine: boolean }> {
+  const fenceMatch = FENCE.exec(line);
+  if (fence !== null) {
+    const marker = fenceMatch?.[1];
+    const closes =
+      marker !== undefined &&
+      marker[0] === fence[0] &&
+      marker.length >= fence.length &&
+      line.slice(marker.length).trim() === "";
+    return { fence: closes ? null : fence, isFenceLine: true };
+  }
+
+  if (fenceMatch === null) return { fence: null, isFenceLine: false };
+  const marker = fenceMatch[1] as string;
+  if (marker[0] === "`" && line.slice(marker.length).includes("`")) {
+    return { fence: null, isFenceLine: false };
+  }
+  return { fence: marker, isFenceLine: true };
 }
 
 /**
@@ -335,22 +350,9 @@ export function extractPlanStructure(planText: unknown): PlanStructure | null {
   let fence: string | null = null;
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
-    const fenceMatch = FENCE.exec(trimmed);
-    const fenceMarker = planFenceMarker(trimmed);
-    if (fence !== null) {
-      if (
-        fenceMatch !== null &&
-        (fenceMatch[1] as string)[0] === fence[0] &&
-        (fenceMatch[1] as string).length >= fence.length &&
-        trimmed.slice((fenceMatch[1] as string).length).trim() === ""
-      )
-        fence = null;
-      continue;
-    }
-    if (fenceMarker !== null) {
-      fence = fenceMarker;
-      continue;
-    }
+    const fenceStep = advancePlanFence(fence, trimmed);
+    fence = fenceStep.fence;
+    if (fenceStep.isFenceLine) continue;
     if (/^#{1,6}\s/u.test(trimmed)) {
       const depth = trimmed.indexOf(" ");
       if (AC_HEADING.test(trimmed)) {

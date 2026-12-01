@@ -4,7 +4,7 @@
 
 **Goal:** Keep plan structure and task extraction consistent around Markdown fences, including inline backtick runs.
 
-**Architecture:** Share one fence-opener parser between `extractPlanStructure` and `extractPlanTasks`. It rejects backtick openers whose info string contains a backtick, while preserving ordinary backtick and tilde fences. Verify both extraction paths and the resulting GAP-03 diagnostic.
+**Architecture:** Share one fence-state transition helper between `extractPlanStructure` and `extractPlanTasks`. It rejects invalid backtick openers, applies the same closing rule to both parsers, and reports whether a line belongs to a fence. Verify both extraction paths and the resulting GAP-03 diagnostic.
 
 **Tech Stack:** TypeScript, Vitest, Bun.
 
@@ -15,6 +15,7 @@
 - Do not change the existing AC item syntax, task parsing, or GAP schema.
 - Fenced code block contents must not alter AC section state or contribute AC lines.
 - A backtick run with additional backticks in its info string must not open a fence.
+- Both plan parsers must use the same opening and closing fence-state transition.
 
 ## Review Focus
 
@@ -87,3 +88,36 @@ Expected: all tests pass and both parsers observe the AC following the inline co
 - [x] **Step 5: Commit and push**
 
 Commit only the relevant design/plan, parser, and regression-test files with a conventional commit message, then push to `feat/gap04-task-diagnostics`.
+
+### Task 3: Share opening and closing fence-state transitions
+
+**Files:**
+- Modify: `src/core/daily-advisory/classify.ts`
+- Modify: `src/core/daily-advisory/plan-tasks.ts`
+- Test: `tests/core/daily-advisory/classify.test.ts`
+
+**Interfaces:**
+- Consumes: the duplicated opening/closing fence logic in both extraction loops.
+- Produces: exported `advancePlanFence(fence, line)` from `classify.ts`, returning `{ fence, isFenceLine }`; both parsers consume it and `plan-tasks.ts` no longer defines a local fence regex.
+
+- [x] **Step 1: Add a failing state-transition test**
+
+Test `advancePlanFence` on a valid opener, ordinary content, a matching closer, and the line after closing. Assert the exact fence state and `isFenceLine` result at each step.
+
+- [x] **Step 2: Run the focused test and confirm failure**
+
+Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/classify.test.ts`
+Expected: the new import/test fails because `advancePlanFence` is not exported yet.
+
+- [x] **Step 3: Centralize fence state advancement**
+
+Implement `advancePlanFence` in `classify.ts` using the existing valid-opener rule and current closer rule. Replace both parser loops' local transition logic with this helper and remove `FENCE` from `plan-tasks.ts`.
+
+- [x] **Step 4: Verify focused parser and GAP tests**
+
+Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/classify.test.ts tests/core/daily-advisory/plan-tasks.test.ts tests/core/daily-advisory/gap.test.ts`
+Expected: all tests pass, including existing fence cases and GAP-03 consistency coverage.
+
+- [ ] **Step 5: Commit and push**
+
+Commit the docs correction, shared fence-state helper, and its tests with a Japanese Conventional Commit message; push to `feat/gap04-task-diagnostics`.

@@ -17,6 +17,10 @@ Add fence-aware state handling to AC counting in `classify.ts`; do not change th
 
 Backtick runs embedded in a line such as `` ```example``` `` must not open a code fence. Apply the same opening-fence validation in both `extractPlanStructure` and `extractPlanTasks`, so subsequent real AC headings and items remain visible to both parsers. Tilde-fence behavior and the existing AC syntax remain unchanged.
 
+### Follow-up: shared fence state transitions
+
+Opening and closing fence handling must be centralized in one state-transition helper in `classify.ts`. Both extraction loops must use it and must not define their own fence regex or duplicate closing-fence conditions. The helper reports whether the current line is fence content so both parsers skip openers, contents, and closers consistently.
+
 ## Verification
 
 Run focused classification, plan-task, and GAP tests, then the repository's applicable full checks before committing and pushing.

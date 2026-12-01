@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  advancePlanFence,
   classifyTestCommand,
   deriveExecutionOutcome,
   deriveOutcome,
@@ -7,6 +8,36 @@ import {
   identifyTestRunner,
   summarizeRunnerOutput,
 } from "../../../src/core/daily-advisory/classify";
+
+describe("advancePlanFence", () => {
+  it("shares fence opening, content, closing, and post-fence transitions", () => {
+    const opened = advancePlanFence(null, "```ts");
+    expect(opened).toEqual({ fence: "```", isFenceLine: true });
+
+    const content = advancePlanFence(opened.fence, "## Acceptance Criteria");
+    expect(content).toEqual({ fence: "```", isFenceLine: true });
+
+    const closed = advancePlanFence(content.fence, "````");
+    expect(closed).toEqual({ fence: null, isFenceLine: true });
+
+    expect(advancePlanFence(closed.fence, "## Acceptance Criteria")).toEqual({
+      fence: null,
+      isFenceLine: false,
+    });
+  });
+
+  it("does not close a fence on a different marker or non-whitespace suffix", () => {
+    const opened = advancePlanFence(null, "~~~");
+    expect(advancePlanFence(opened.fence, "```")).toEqual({
+      fence: "~~~",
+      isFenceLine: true,
+    });
+    expect(advancePlanFence(opened.fence, "~~~ trailing")).toEqual({
+      fence: "~~~",
+      isFenceLine: true,
+    });
+  });
+});
 
 describe("classifyTestCommand", () => {
   it.each([

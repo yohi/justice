@@ -75,7 +75,7 @@ export function safeLabel(value: string, max: number): string;
   - `returns an empty task list for a plan without task headings`、`returns null for non-string input`。
   - `safeLabel strips control characters, backticks and quotes, collapses whitespace and truncates with "..."`（`safeLabel("a\u0000`b`\n  c", 40)` が制御文字・バッククォートを含まない。60 文字入力 → 長さ 40 以下で末尾 `...`）。
 - [ ] **Step 2: Run to verify failure**: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/plan-tasks.test.ts` → FAIL（モジュールなし）。
-- [ ] **Step 3: Implement** `parseScopeLine`（`parseScopeEntries` の 1 行分の処理をそのまま切り出し、`parseScopeEntries` から呼ぶ）と `plan-tasks.ts`。1 パスで行を走査し、フェンス状態・見出し深さ・AC 区間（`classify.ts` の AC 見出し規則と同じ判定。ただし Task 見出しは AC 区間を開始しない）を管理する。Task 見出しは `^#{2,4}\s+Task\s+(\d+)\b`。AC 項目は AC 区間内の `^(?:[-*]\s+(?:\[[ xX]\]\s+)?)?AC[- ]?(\d+)\b`。`safeLabel` は `\p{L}\p{N}` と空白・`_.,:/()+#-` 以外を `?` に置換し、空白を畳んで trim し、`max` 超過時は `max-3` 文字 + `...`。
+- [ ] **Step 3: Implement** `parseScopeLine`（`parseScopeEntries` の 1 行分の処理をそのまま切り出し、`parseScopeEntries` から呼ぶ）と `plan-tasks.ts`。1 パスで行を走査し、フェンス状態・見出し深さ・AC 区間（`classify.ts` の AC 見出し規則と同じ判定。ただし Task 見出しは AC 区間を開始しない）を管理する。Task 見出しは `^#{2,4}\s+Task\s+(\d+)\b`。AC 項目は AC 区間内で、リスト項目なら `^[-*]\s+(?:\[[ xX]\]\s+)?AC[- ]?\d+\b`、リスト外なら `^AC[- ]?\d+\s*[:.)]` に一致するもの（チェックボックスはリスト記号の後にのみ許可）。`safeLabel` は `\p{L}\p{N}` と空白・`_.,:/()+#-` 以外を `?` に置換し、空白を畳んで trim し、`max` 超過時は `max-3` 文字 + `...`。
 - [ ] **Step 4: Run** 同コマンドで PASS。続けて `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory` が全て PASS（`classify` の既存テストが無変更で通ることで `parseScopeLine` の挙動同一性を確認）。
 
 ---
