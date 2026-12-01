@@ -31,7 +31,8 @@ export type PlanTasks = Readonly<{ tasks: readonly PlanTask[]; acs: readonly Pla
 
 const TASK_HEADING = /^(#{2,4})\s+Task\s+(\d{1,9})\b(.*)$/u;
 const CHECKBOX = /^[-*]\s+\[([ xX])\]/u;
-const AC_ITEM_ID = /^(?:[-*]\s+(?:\[[ xX]\]\s+)?)?AC[- ]?(\d{1,9})\b/u;
+const AC_ITEM_ID = /^AC[- ]?(\d{1,9})\b/u;
+const BARE_AC_ITEM_ID = /^AC[- ]?(\d{1,9})\s*[:.)]/u;
 const FENCE = /^(`{3,}|~{3,})/u;
 
 /** Display-safe label: restricted character set, collapsed whitespace, bounded length. */
@@ -124,7 +125,12 @@ export function extractPlanTasks(planText: unknown): PlanTasks | null {
       continue;
     }
     if (inAc) {
-      const ac = AC_ITEM_ID.exec(trimmed);
+      const bullet = /^[-*]\s+/u.exec(trimmed);
+      const isBullet = bullet !== null;
+      let item = bullet === null ? trimmed : trimmed.slice(bullet[0].length);
+      const checkbox = /^\[[ xX]\]\s+/u.exec(item);
+      if (checkbox !== null) item = item.slice(checkbox[0].length);
+      const ac = (isBullet ? AC_ITEM_ID : BARE_AC_ITEM_ID).exec(item);
       if (ac !== null) {
         const backtickPaths = [...trimmed.matchAll(/`([^`]+)`/gu)].map((m) => m[1] as string);
         rawAcs.push({

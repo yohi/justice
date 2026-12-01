@@ -237,6 +237,25 @@ describe("GAP-03 AC declarations", () => {
       "### Task 2: B",
       "- Test: tests/b.test.ts",
     );
+  it("does not show AC details for a bare ID that the structure parser does not count", () => {
+    const plan = [
+      "### Task 1: A",
+      "- Test: tests/a.test.ts",
+      "#### Acceptance Criteria",
+      "AC-1 Users can log in",
+    ].join("\n");
+    const tasks = tasksOf(...plan.split("\n"));
+    const structure = extractPlanStructure(plan);
+    const entry = get(
+      buildGapAnalysis(input({ tasks, structure, testObservation: "OBSERVED" })),
+      "GAP-03",
+    );
+
+    expect(structure?.acCount).toBe(0);
+    expect(entry.reasonCode).toBe("NO_ACCEPTANCE_CRITERIA_IDENTIFIED");
+    expect(entry.details).toBeUndefined();
+  });
+
   const acStructure = (tasks: ReturnType<typeof tasksOf>) =>
     extractPlanStructure(
       ["- Create: src/a.ts", "- Test: tests/a.test.ts", "## Acceptance", ...(tasks?.acs ?? []).map((a) => `- ${a.id} x`)].join("\n"),
