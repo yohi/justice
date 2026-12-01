@@ -118,6 +118,6 @@ Implement `advancePlanFence` in `classify.ts` using the existing valid-opener ru
 Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/classify.test.ts tests/core/daily-advisory/plan-tasks.test.ts tests/core/daily-advisory/gap.test.ts`
 Expected: all tests pass, including existing fence cases and GAP-03 consistency coverage.
 
-- [ ] **Step 5: Commit and push**
+- [x] **Step 5: Commit and push**
 
 Commit the docs correction, shared fence-state helper, and its tests with a Japanese Conventional Commit message; push to `feat/gap04-task-diagnostics`.
