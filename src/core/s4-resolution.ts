@@ -4,7 +4,7 @@ import * as z from "zod/v4";
 
 export type Resolution = Readonly<{ state: "UNAVAILABLE"; reason:
   "UNAPPROVED" | "VARIANT_MISMATCH" | "UNKNOWN_AVAILABILITY" | "NO_CANDIDATE" |
-  "UNKNOWN_BINDING" | "UNAPPROVED_BINDING" | "INVALID" | "UNKNOWN_REFERENCE" | "CONFLICT" | "DISABLED" | "FALLBACK_DISABLED" }>
+  "UNKNOWN_BINDING" | "UNAPPROVED_BINDING" | "INVALID" | "UNKNOWN_REFERENCE" | "CONFLICT" | "DISABLED" | "AGENT_PROFILE_DISABLED" | "FALLBACK_DISABLED" }>
   | Readonly<{ state: "CANDIDATE_ONLY"; candidate: Candidate }>;
 
 export type ResolutionInput = Readonly<{
@@ -97,6 +97,13 @@ export type RequestInput = Readonly<{
   availability: ResolutionInput["availability"];
   explicit?: Candidate;
   allowFallback?: boolean;
+  /**
+   * How the Agent Profile participates when a Category is requested (Category-only / Agent+Category).
+   * RESTRICT (default, legacy): candidates are also limited to the Agent Profile, so existing permissions never widen.
+   * IGNORE: the Category Profile alone supplies candidates; still bounded by Agent.allowed, Owner allowed and the catalog.
+   * Agent-only requests always use the Agent Profile.
+   */
+  categoryAgentProfile?: "RESTRICT" | "IGNORE";
 }>;
 
 const requestSchema = z.strictObject({
@@ -117,6 +124,7 @@ const requestSchema = z.strictObject({
   availability: availabilitySchema,
   explicit: candidateSchema.optional(),
   allowFallback: z.boolean().optional(),
+  categoryAgentProfile: z.enum(["RESTRICT", "IGNORE"]).optional(),
 });
 
 type BaseCheck = Readonly<{ ok: true; registry: RegistryInput }> | Readonly<{ ok: false; resolution: Resolution }>;
@@ -187,10 +195,12 @@ function resolveRequestInner(input: RequestInput): Resolution {
   const profileId = category?.profile ?? agent[0]?.profile;
   const profile = registry.profiles.find(p => p.id === profileId);
   if (!profile) return { state: "UNAVAILABLE", reason: "UNKNOWN_REFERENCE" };
-  if (!profile.enabled) return { state: "UNAVAILABLE", reason: "DISABLED" };
-  const agentProfile = agent[0] ? registry.profiles.find(p => p.id === agent[0]?.profile) : undefined;
-  if (agent[0] && !agentProfile) return { state: "UNAVAILABLE", reason: "UNKNOWN_REFERENCE" };
-  if (agentProfile && !agentProfile.enabled) return { state: "UNAVAILABLE", reason: "DISABLED" };
+  // The Agent Profile is the candidate source for Agent-only requests; for Category requests it is a restriction only in RESTRICT mode.
+  const agentProfile = agent[0] && (!category || input.categoryAgentProfile !== "IGNORE")
+    ? registry.profiles.find(p => p.id === agent[0]?.profile) : undefined;
+  if (agent[0] && (!category || input.categoryAgentProfile !== "IGNORE") && !agentProfile) return { state: "UNAVAILABLE", reason: "UNKNOWN_REFERENCE" };
+  if (!profile.enabled) return { state: "UNAVAILABLE", reason: category ? "DISABLED" : "AGENT_PROFILE_DISABLED" };
+  if (agentProfile && !agentProfile.enabled) return { state: "UNAVAILABLE", reason: "AGENT_PROFILE_DISABLED" };
   const allowed = input.ownerAllowed.filter(c => c.enabled !== false && input.catalog.some(x => x.enabled !== false && same(x, c)) &&
     (!agent[0] || agent[0].allowed.some(x => x.enabled !== false && same(x, c))) &&
     (!agentProfile || agentProfile.candidates.some(x => x.enabled !== false && same(x, c))));

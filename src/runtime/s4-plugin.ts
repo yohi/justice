@@ -21,6 +21,8 @@ const configSchema = z.strictObject({
   allowedAgentCategoryBindings: z.array(binding),
   allowedCategoryWorkerBindings: z.array(workerBinding),
   availability: z.array(z.strictObject({ candidate: candidateSchema, state: z.enum(["AVAILABLE", "UNAVAILABLE", "UNKNOWN"]) })),
+  /** Optional; RESTRICT (default) keeps the Agent Profile as a restriction for Category requests, IGNORE uses the Category Profile alone. */
+  categoryAgentProfile: z.enum(["RESTRICT", "IGNORE"]).optional(),
   ...requestFields,
   /** Named requests chosen by the user; mutually exclusive with the single-request fields above. */
   requests: z.record(s4IdSchema, namedRequest).optional(),
@@ -104,6 +106,7 @@ export async function registerS4Plugin(context: Plugin.Context): Promise<{ dispo
                 agents: config.agents, ownerAllowed: config.ownerAllowed, availability: config.availability,
                 allowedAgentCategoryBindings: config.allowedAgentCategoryBindings,
                 allowedCategoryWorkerBindings: config.allowedCategoryWorkerBindings,
+                ...(config.categoryAgentProfile === undefined ? {} : { categoryAgentProfile: config.categoryAgentProfile }),
               },
               requests, nativeModels,
             };
