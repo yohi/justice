@@ -54,7 +54,9 @@ role-prompt.md          →     task-feedback (PostToolUse)        ←   compact
 
 ### S4 model guidance（OpenCode V2、Advisory-only）
 
-> 開発中の機能です。S4は認可、料金・利用枠の強制、Native実行の保証ではありません。Daily AdvisoryおよびStrict Assuranceとは独立しています。固定OpenCode v2.3.2での実測範囲は、隔離したMock Provider上のものに限られます（実LLMによる遵守や実際のモデル分配効果は未検証）。Workspace付きのLocationはサポート対象外で、Workspaceの隔離は未検証です。
+> 開発中の機能です。S4は実行認可、料金・利用枠の強制、Native実行の保証ではありません。Daily AdvisoryおよびStrict Assuranceとは独立しています。Workspace付きのLocationはサポート対象外で、Workspaceの完全隔離は保証されません。
+
+固定OpenCode v2.3.2・Superpowers v7.0.2でのMock Runtimeは限定的に成立しています。Task 8では、実ControllerによるGuidance参照とImplementerの選択、Native Message上のモデル一致、実装および18/18テスト成功が限定的に観測されたと報告されています（[Issue #357](https://github.com/yohi/justice/issues/357)、Evidence原本・テストは独立再検証されていません）。Reviewerは未起動、S4 OFF対照は不成立、Provider Request単位の直接相関はUNKNOWNです。S4による因果的な改善や品質・速度・費用の改善効果は未確立です。Task 8は `PRACTICAL_PILOT_PARTIAL / CLOSED_WITH_LIMITATIONS`、Merge・Release・Production Opt-inはHOLDです。
 
 S4は、利用者が定義した**複数の名前付きRequest**を、Agent・Category・モデル許可条件に照らして決定的に解決し、その結果をON中のSessionの親Agent Contextへまとめて供給します。どのRequestを使うか（例: ImplementerにはどのAgent、Reviewerにはどのモデル）は親Agent（Superpowers等）が現在のTaskに応じて選びます。Justiceは分類・委譲・実行・モデル上書きを行いません。
 
@@ -152,7 +154,7 @@ Request: reviewer
 #### 通常のOpenCodeとSuperpowersでの使い方
 
 - 通常のOpenCode: 対象Sessionで `/justice-s4-on` を実行し、親Agentに「`researcher` Requestの案内に従ってAgentを選ぶ」のように指示します。
-- Superpowers（Implementer / Reviewer）: Skillは変更しません。`requests` に役割に対応するRequest（例: `implementer`、`reviewer`）を定義しておくと、SDDの親Agentが両方の案内を同じContextで参照できます。Tier選択・Task分割・委譲判断はSuperpowers側の責務です。どのRequestを使うかは親Agentの判断であり、実LLMがGuidanceに従うことは未検証です。
+- Superpowers（Implementer / Reviewer）: Skillは変更しません。`requests` に役割に対応するRequest（例: `implementer`、`reviewer`）を定義しておくと、SDDの親Agentが両方の案内を同じContextで参照できます。Tier選択・Task分割・委譲判断はSuperpowers側の責務です。どのRequestを使うかは親Agentの判断です。Task 8の実ControllerによるImplementer選択は限定的な報告であり、一般的なGuidance遵守やReviewerの動作を保証しません。
 - 現時点では、Sessionごとに異なる設定へ動的に切り替える機能はありません。
 
 #### ローカルのBuild Artifactを使う場合（OpenCode v2.3.2）
