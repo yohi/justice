@@ -18,7 +18,7 @@
 
 ## Review Focus
 
-- Expiry at the 24-hour boundary and beyond must be rejected; test both activation and resolution.
+- An expiry exactly 24 hours from the injected clock is permitted; expiry beyond it is rejected. Test the exact limit at activation and over-limit rejection at resolution.
 - A far-future expiry must not activate; test with a policy expiry beyond the cap.
 - Revocation, expiration, read failure, and digest mismatch must latch the current activation; test that restoring the prior policy does not restore resolution.
 - A stale in-flight resolution must not remove a newer activation; test with a deferred read and a generation change.
