@@ -1,4 +1,5 @@
 import { extractPlanStructure } from "../../src/core/daily-advisory/classify";
+import { extractPlanTasks } from "../../src/core/daily-advisory/plan-tasks";
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -1304,5 +1305,59 @@ describe("advisory report v3 GAP section", () => {
   it("ambiguous plan makes scope and deliverables UNKNOWN, never a gap", () => {
     const r = buildAdvisoryReport(snap({ baseline: git("h1", {}) }), git("h1", { "a.ts": "x" }), null, { planAmbiguous: true });
     expect(r.gap.some((e) => e.classification === "OBSERVED_GAP" || e.classification === "EVIDENCE_MISSING")).toBe(false);
+  });
+});
+
+describe("advisory report GAP-04 task details", () => {
+  const plan = [
+    "### Task 1: Alpha",
+    "- Create: `src/new.ts`",
+    "- [x] **Step 1**",
+    "### Task 2: Beta",
+    "- Modify: src/old.ts",
+    "- [ ] **Step 1**",
+  ].join("\n");
+  const options = {
+    planPath: "docs/superpowers/plans/p.md",
+    planStructure: extractPlanStructure(plan),
+    planTasks: extractPlanTasks(plan),
+  };
+
+  it("renders task detail lines under GAP-04 for a selected standard plan", () => {
+    const r = buildAdvisoryReport(
+      snap({ baseline: git("h1", {}) }),
+      git("h1", { "src/new.ts": "x" }),
+      ["src/new.ts", "src/old.ts"],
+      options,
+    );
+    const lines = formatAdvisoryReport(r).split("\n");
+    const start = lines.findIndex((l) => l.startsWith("[GAP-04] NOT_EVALUATED"));
+    const block = lines.slice(start + 1, lines.findIndex((l, i) => i > start && l.startsWith("[GAP-")));
+    expect(block.filter((l) => l.startsWith("  detail: "))).toEqual([
+      '  detail: Task 1 "Alpha": declared=1 (shared=0) changed=1/1 steps(DECLARED)=1/1',
+      '  detail: Task 2 "Beta": declared=1 (shared=0) changed=0/1 steps(DECLARED)=0/1',
+    ]);
+    const keys = block.map((l) => l.trim().split(":")[0]);
+    expect(keys.indexOf("detail")).toBeGreaterThan(keys.indexOf("observed"));
+    expect(keys.lastIndexOf("detail")).toBeLessThan(keys.indexOf("reason"));
+    expect(block).toContain("  reason: TASK_BOUNDARY_UNKNOWN");
+  });
+
+  it("shows no task detail when the plan gate does not hold", () => {
+    const r = buildAdvisoryReport(snap({ baseline: git("h1", {}) }), git("h1", { "src/new.ts": "x" }), null, {
+      planTasks: options.planTasks,
+      planStructure: null,
+    });
+    expect(formatAdvisoryReport(r)).not.toContain("detail:");
+  });
+
+  it("keeps the four guarantee-boundary values and the five GAP entries", () => {
+    const r = buildAdvisoryReport(snap({ baseline: git("h1", {}) }), git("h1", {}), ["src/new.ts"], options);
+    expect(r.formalVerdict).toBe("UNKNOWN");
+    expect(r.ownerAuthorityStatus).toBe("NOT_PROVEN");
+    expect(r.coverageCompleteness).toBe("NOT_ESTABLISHED");
+    expect(r.trustLevel).toBe("OBSERVED");
+    expect(r.gap.length).toBe(5);
+    expect(r.schemaVersion).toBe("justice-daily-advisory-report-v3");
   });
 });

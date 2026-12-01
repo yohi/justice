@@ -5,6 +5,7 @@
 // violation; "observed consistent" is an observed match, never a pass; missing evidence is not a
 // defect. Only fixed vocabulary and plan-declared safe relative paths (bounded) are emitted.
 import type { PlanStructure } from "./classify";
+import type { PlanAc, PlanTask, PlanTasks } from "./plan-tasks";
 
 export type GapClassification =
   | "OBSERVED_GAP"
@@ -27,6 +28,8 @@ export type GapEntry = Readonly<{
   paths?: readonly string[];
   pathsOmitted?: number;
   advisory: string;
+  /** Bounded, fixed-vocabulary detail lines (per-task / per-AC declarations); omitted when empty. */
+  details?: readonly string[];
 }>;
 
 export type GapInput = Readonly<{
@@ -39,9 +42,14 @@ export type GapInput = Readonly<{
   attribution: "ATTRIBUTED" | "UNKNOWN";
   touched: readonly string[];
   testObservation: "NOT_OBSERVED" | "OBSERVED";
+  /** Per-task plan declarations; only used when planStatus is SINGLE. Omitted is the same as null. */
+  tasks?: PlanTasks | null;
 }>;
 
 export const GAP_PATH_LIMIT = 5;
+export const GAP_TASK_LIMIT = 8;
+export const GAP_AC_LIMIT = 8;
+export const GAP_DETAIL_LINE_MAX = 200;
 
 function bounded(paths: readonly string[]): Pick<GapEntry, "paths" | "pathsOmitted"> {
   if (paths.length === 0) return {};
@@ -52,6 +60,81 @@ function bounded(paths: readonly string[]): Pick<GapEntry, "paths" | "pathsOmitt
 }
 
 const IN_PROGRESS_NOTE = "Task boundary is not observed; a missing item may simply be unfinished work.";
+
+const clip = (line: string): string =>
+  line.length > GAP_DETAIL_LINE_MAX ? `${line.slice(0, GAP_DETAIL_LINE_MAX - 3)}...` : line;
+
+function activeTasks(input: GapInput): PlanTasks | null {
+  if (input.planStatus !== "SINGLE" || input.tasks === undefined || input.tasks === null) return null;
+  return input.tasks;
+}
+
+/** True only when a change comparison against the ChangeSet is meaningful. */
+function changeComparable(input: GapInput): boolean {
+  return input.attribution === "ATTRIBUTED";
+}
+
+function taskDetails(input: GapInput): readonly string[] {
+  const plan = activeTasks(input);
+  if (plan === null || plan.tasks.length === 0) return [];
+  const touched = new Set(input.touched);
+  const comparable = changeComparable(input);
+  const lines = plan.tasks.slice(0, GAP_TASK_LIMIT).map((task: PlanTask, index: number) => {
+    const head = `Task ${task.number} "${task.title}":`;
+    const steps = `steps(DECLARED)=${task.stepsChecked}/${task.stepsTotal}`;
+    if (task.scope === "UNKNOWN") return clip(`${head} declared=UNKNOWN ${steps}`);
+    if (task.scope === "NONE") return clip(`${head} declared=none ${steps}`);
+    const others = new Set(plan.tasks.flatMap((other, i) => (i === index ? [] : other.declared)));
+    const exclusive = task.declared.filter((path) => !others.has(path));
+    const shared = task.declared.length - exclusive.length;
+    const changed = comparable ? `${exclusive.filter((path) => touched.has(path)).length}/${exclusive.length}` : "UNKNOWN";
+    return clip(`${head} declared=${task.declared.length} (shared=${shared}) changed=${changed} ${steps}`);
+  });
+  if (plan.tasks.length > GAP_TASK_LIMIT) lines.push(`(+${plan.tasks.length - GAP_TASK_LIMIT} more tasks)`);
+  return lines;
+}
+
+type AcView = Readonly<{ ac: PlanAc; ambiguous: boolean; line: string; rank: number }>;
+
+function acViews(input: GapInput): readonly AcView[] {
+  const plan = activeTasks(input);
+  if (plan === null) return [];
+  const touched = new Set(input.touched);
+  const comparable = changeComparable(input);
+  return plan.acs.map((ac): AcView => {
+    const task = ac.taskIndex === null ? undefined : plan.tasks[ac.taskIndex];
+    const owner = task === undefined ? "Task unknown" : `Task ${task.number}`;
+    const reasons = [...(ac.duplicate ? ["DUPLICATE_ID"] : []), ...(task === undefined ? ["TASK_UNKNOWN"] : [])];
+    if (reasons.length > 0)
+      return { ac, ambiguous: true, rank: 0, line: clip(`${ac.id} (${owner}): ambiguous=${reasons.join(",")}`) };
+    if (ac.linkedTests.length === 0) {
+      const candidates = (task?.test ?? []).slice(0, GAP_PATH_LIMIT);
+      return {
+        ac,
+        ambiguous: false,
+        rank: 1,
+        line: clip(`${ac.id} (${owner}): link=NONE candidates=${candidates.length > 0 ? candidates.join(", ") : "none"}`),
+      };
+    }
+    let changed: "UNKNOWN" | "YES" | "NO";
+    if (!comparable) changed = "UNKNOWN";
+    else if (ac.linkedTests.some((path) => touched.has(path))) changed = "YES";
+    else changed = "NO";
+    return {
+      ac,
+      ambiguous: false,
+      rank: 2,
+      line: clip(`${ac.id} (${owner}): link=DECLARED ${ac.linkedTests.join(", ")} testFileChanged=${changed}`),
+    };
+  });
+}
+
+function acDetails(views: readonly AcView[]): readonly string[] {
+  const ordered = [...views].sort((a, b) => a.rank - b.rank);
+  const lines = ordered.slice(0, GAP_AC_LIMIT).map((view) => view.line);
+  if (ordered.length > GAP_AC_LIMIT) lines.push(`(+${ordered.length - GAP_AC_LIMIT} more ACs)`);
+  return lines;
+}
 
 function scopeEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEntry {
   const base = { id: "GAP-01", category: "Scope deviation", ...reference } as const;
@@ -136,7 +219,7 @@ function deliverableEntry(input: GapInput, reference: Pick<GapEntry, "reference"
   };
 }
 
-function acEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEntry {
+function baseAcEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEntry {
   const base = { id: "GAP-03", category: "Acceptance criteria evidence", ...reference } as const;
   const expected = "Evidence that each explicit acceptance criterion is satisfied";
   const acCount = input.planStatus === "SINGLE" ? (input.structure?.acCount ?? 0) : 0;
@@ -183,6 +266,20 @@ function acEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEn
   };
 }
 
+function acEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEntry {
+  const base = baseAcEntry(input, reference);
+  const views = acViews(input);
+  if (views.length === 0) return base;
+  const details = acDetails(views);
+  const refinable = base.classification === "NOT_EVALUATED" && base.reasonCode === "AC_TEST_LINK_NOT_ESTABLISHED";
+  let reasonCode = base.reasonCode;
+  if (refinable) {
+    if (views.some((view) => view.ambiguous)) reasonCode = "AC_ID_AMBIGUOUS";
+    else if (views.some((view) => view.rank === 1)) reasonCode = "AC_TEST_LINK_UNKNOWN";
+  }
+  return { ...base, ...(reasonCode !== undefined ? { reasonCode } : {}), details };
+}
+
 /** Builds the fixed five-entry GAP analysis. Never throws; total over its input. */
 export function buildGapAnalysis(input: GapInput): ReadonlyArray<GapEntry> {
   const reference: Pick<GapEntry, "reference"> =
@@ -193,6 +290,7 @@ export function buildGapAnalysis(input: GapInput): ReadonlyArray<GapEntry> {
           (path) => !input.touched.includes(path),
         ).length
       : null;
+  const gap04Details = taskDetails(input);
   return Object.freeze([
     Object.freeze(scopeEntry(input, reference)),
     Object.freeze(deliverableEntry(input, reference)),
@@ -209,7 +307,12 @@ export function buildGapAnalysis(input: GapInput): ReadonlyArray<GapEntry> {
           : `Task boundary and completion claim are not observed (reference only: ${unchanged} plan paths show no change)`,
       evidenceStatus: "NOT_AVAILABLE",
       reasonCode: "TASK_BOUNDARY_UNKNOWN",
-      advisory: "Unchanged plan paths may be unstarted, in progress or unnecessary; no defect is implied.",
+      advisory:
+        "Unchanged plan paths may be unstarted, in progress or unnecessary; no defect is implied." +
+        (gap04Details.length > 0
+          ? " Checkboxes are declared, not observed; changes are not attributed to a Task."
+          : ""),
+      ...(gap04Details.length > 0 ? { details: gap04Details } : {}),
     }),
     Object.freeze<GapEntry>({
       id: "GAP-05",

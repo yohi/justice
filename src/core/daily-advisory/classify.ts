@@ -252,22 +252,33 @@ function candidatePath(entry: string): string | null {
   return stripLineSuffix(entry.slice(1, close));
 }
 
-type ScopeEntry = Readonly<{ prefix: (typeof SCOPE_LINE_PREFIXES)[number]; path: string }>;
+export type ScopeEntry = Readonly<{ prefix: (typeof SCOPE_LINE_PREFIXES)[number]; path: string }>;
+
+/**
+ * Parses one plan line. Returns null when it is not a scope line, "MALFORMED" when it is a scope
+ * line whose declaration is unusable, otherwise the entry.
+ */
+export function parseScopeLine(line: string): ScopeEntry | "MALFORMED" | null {
+  const scopeLine = stripBullet(line);
+  const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
+  if (prefix === undefined) return null;
+  const declaration = scopeLine.slice(prefix.length).trim();
+  if (declaration === "") return "MALFORMED";
+  const raw = candidatePath(declaration);
+  if (raw === null || !SAFE_PATH_REGEX.test(raw)) return "MALFORMED";
+  const safe = normalizeSafeRelativePath(raw);
+  if (safe === null || !SAFE_PATH_REGEX.test(safe)) return "MALFORMED";
+  return { prefix, path: safe };
+}
 
 /** Shared scope-line parser. Any malformed scope line makes the whole plan unusable (null). */
 function parseScopeEntries(planText: string): ScopeEntry[] | null {
   const entries: ScopeEntry[] = [];
   for (const line of planText.split(/\r?\n/u)) {
-    const scopeLine = stripBullet(line);
-    const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
-    if (prefix === undefined) continue;
-    const declaration = scopeLine.slice(prefix.length).trim();
-    if (declaration === "") return null;
-    const raw = candidatePath(declaration);
-    if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;
-    const safe = normalizeSafeRelativePath(raw);
-    if (safe === null || !SAFE_PATH_REGEX.test(safe)) return null;
-    entries.push({ prefix, path: safe });
+    const entry = parseScopeLine(line);
+    if (entry === null) continue;
+    if (entry === "MALFORMED") return null;
+    entries.push(entry);
   }
   return entries;
 }
@@ -291,8 +302,33 @@ export type PlanStructure = Readonly<{
 }>;
 
 const AC_COUNT_CAP = 200;
-const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu;
+export const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu;
 const AC_ITEM = /^(?:[-*]\s+\[[ xX]\]\s+\S|[-*]\s+AC[- ]?\d+\b|AC[- ]?\d+\s*[:.)])/u;
+const FENCE = /^(`{3,}|~{3,})/u;
+
+/** Advances a Markdown fence state and reports whether the current line belongs to the fence. */
+export function advancePlanFence(
+  fence: string | null,
+  line: string,
+): Readonly<{ fence: string | null; isFenceLine: boolean }> {
+  const fenceMatch = FENCE.exec(line);
+  if (fence !== null) {
+    const marker = fenceMatch?.[1];
+    const closes =
+      marker !== undefined &&
+      marker[0] === fence[0] &&
+      marker.length >= fence.length &&
+      line.slice(marker.length).trim() === "";
+    return { fence: closes ? null : fence, isFenceLine: true };
+  }
+
+  if (fenceMatch === null) return { fence: null, isFenceLine: false };
+  const marker = fenceMatch[1] as string;
+  if (marker[0] === "`" && line.slice(marker.length).includes("`")) {
+    return { fence: null, isFenceLine: false };
+  }
+  return { fence: marker, isFenceLine: true };
+}
 
 /**
  * Structured view of a Superpowers plan. Create:/Modify:/Test: stay separate; acceptance criteria
@@ -311,8 +347,12 @@ export function extractPlanStructure(planText: unknown): PlanStructure | null {
   let inAc = false;
   let acDepth = 0;
   let acCount = 0;
+  let fence: string | null = null;
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
+    const fenceStep = advancePlanFence(fence, trimmed);
+    fence = fenceStep.fence;
+    if (fenceStep.isFenceLine) continue;
     if (/^#{1,6}\s/u.test(trimmed)) {
       const depth = trimmed.indexOf(" ");
       if (AC_HEADING.test(trimmed)) {
