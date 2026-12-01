@@ -622,6 +622,27 @@ describe("registerAdvisoryService", () => {
       t.sessions.observe({ ...base, status: "completed", result: {} }, "AFTER");
     };
 
+    it("passes per-task details of the selected plan to the report, and fails open on read errors", async () => {
+      const TASK_PLAN = "### Task 1: Alpha\n- Create: `fibonacci.py`\n- [ ] **Step 1**\n";
+      const t = setup({ readPlan: async () => TASK_PLAN });
+      await registerAdvisoryService(t.context, t.deps);
+      await t.run("justice-on", "A");
+      t.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+      await t.run("justice-report", "A");
+      expect(t.last()).toContain('detail: Task 1 "Alpha": declared=1 (shared=0)');
+
+      const u = setup({
+        readPlan: async () => {
+          throw new Error("boom");
+        },
+      });
+      await registerAdvisoryService(u.context, u.deps);
+      await u.run("justice-on", "A");
+      u.gitSnapshot.mockResolvedValue(okGit({ [PLAN]: "h", "fibonacci.py": "x" }));
+      await u.run("justice-report", "A");
+      expect(u.last()).not.toContain("detail:");
+    });
+
     it("plan created after ON: in-epoch plan is the scope and is not itself an out-of-scope change", async () => {
       const t = setup({ readPlan: async () => PLAN_TEXT });
       await registerAdvisoryService(t.context, t.deps);

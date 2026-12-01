@@ -252,22 +252,33 @@ function candidatePath(entry: string): string | null {
   return stripLineSuffix(entry.slice(1, close));
 }
 
-type ScopeEntry = Readonly<{ prefix: (typeof SCOPE_LINE_PREFIXES)[number]; path: string }>;
+export type ScopeEntry = Readonly<{ prefix: (typeof SCOPE_LINE_PREFIXES)[number]; path: string }>;
+
+/**
+ * Parses one plan line. Returns null when it is not a scope line, "MALFORMED" when it is a scope
+ * line whose declaration is unusable, otherwise the entry.
+ */
+export function parseScopeLine(line: string): ScopeEntry | "MALFORMED" | null {
+  const scopeLine = stripBullet(line);
+  const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
+  if (prefix === undefined) return null;
+  const declaration = scopeLine.slice(prefix.length).trim();
+  if (declaration === "") return "MALFORMED";
+  const raw = candidatePath(declaration);
+  if (raw === null || !SAFE_PATH_REGEX.test(raw)) return "MALFORMED";
+  const safe = normalizeSafeRelativePath(raw);
+  if (safe === null || !SAFE_PATH_REGEX.test(safe)) return "MALFORMED";
+  return { prefix, path: safe };
+}
 
 /** Shared scope-line parser. Any malformed scope line makes the whole plan unusable (null). */
 function parseScopeEntries(planText: string): ScopeEntry[] | null {
   const entries: ScopeEntry[] = [];
   for (const line of planText.split(/\r?\n/u)) {
-    const scopeLine = stripBullet(line);
-    const prefix = SCOPE_LINE_PREFIXES.find((candidate) => scopeLine.startsWith(candidate));
-    if (prefix === undefined) continue;
-    const declaration = scopeLine.slice(prefix.length).trim();
-    if (declaration === "") return null;
-    const raw = candidatePath(declaration);
-    if (raw === null || !SAFE_PATH_REGEX.test(raw)) return null;
-    const safe = normalizeSafeRelativePath(raw);
-    if (safe === null || !SAFE_PATH_REGEX.test(safe)) return null;
-    entries.push({ prefix, path: safe });
+    const entry = parseScopeLine(line);
+    if (entry === null) continue;
+    if (entry === "MALFORMED") return null;
+    entries.push(entry);
   }
   return entries;
 }
@@ -291,7 +302,7 @@ export type PlanStructure = Readonly<{
 }>;
 
 const AC_COUNT_CAP = 200;
-const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu;
+export const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu;
 const AC_ITEM = /^(?:[-*]\s+\[[ xX]\]\s+\S|[-*]\s+AC[- ]?\d+\b|AC[- ]?\d+\s*[:.)])/u;
 
 /**

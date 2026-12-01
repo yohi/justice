@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { inspectChangeSet, compareCandidatePaths } from "../core/s1c/path-rules";
 import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import { buildGapAnalysis, type GapEntry } from "../core/daily-advisory/gap";
+import type { PlanTasks } from "../core/daily-advisory/plan-tasks";
 import type { PlanStructure } from "../core/daily-advisory/classify";
 import type { EpochSnapshot } from "./daily-advisory-session";
 
@@ -223,6 +224,8 @@ export function buildAdvisoryReport(
     planUnresolved?: boolean;
     /** Structured view of the selected plan text (Create:/Modify:/Test: and AC counts), if any. */
     planStructure?: PlanStructure | null;
+    /** Per-task declarations of the selected plan text (diagnostic only), if any. */
+    planTasks?: PlanTasks | null;
   }> = {},
 ): AdvisoryReport {
   const fixed = {
@@ -374,6 +377,7 @@ export function buildAdvisoryReport(
       ? { planPath: planOptions.planPath }
       : {}),
     structure: planStatus === "SINGLE" ? (planOptions.planStructure ?? null) : null,
+    tasks: planStatus === "SINGLE" ? (planOptions.planTasks ?? null) : null,
     scope,
     outsidePaths,
     attribution: attributable ? "ATTRIBUTED" : "UNKNOWN",
@@ -425,6 +429,7 @@ function gapDetailLines(entry: GapEntry): string[] {
   lines.push(`  observed: ${entry.observed}`);
   if (entry.paths !== undefined)
     lines.push(`  paths: ${entry.paths.join(", ")}${entry.pathsOmitted ? ` (+${entry.pathsOmitted} more)` : ""}`);
+  for (const detail of entry.details ?? []) lines.push(`  detail: ${detail}`);
   if (entry.reasonCode !== undefined) lines.push(`  reason: ${entry.reasonCode}`);
   if (entry.reference !== undefined) lines.push(`  reference: ${entry.reference}`);
   lines.push(`  advisory: ${entry.advisory}`);
