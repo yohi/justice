@@ -356,7 +356,7 @@ describe("S4 command operation", () => {
     expect((await reOn).outcome).toBe("OK");
   });
 
-  it("returns UNAVAILABLE when the status text would exceed the budget", async () => {
+  it("returns UNAVAILABLE for an unavailable status snapshot", async () => {
     const h = harness({ statusSnapshot: () => ({ state: "UNAVAILABLE", advisoryOnly: true, reason: "SNAPSHOT_INVALID" }) });
     const response = await h.send("justice-s4-status");
     expect(response.outcome).toBe("UNAVAILABLE");
