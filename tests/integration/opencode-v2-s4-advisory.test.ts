@@ -77,4 +77,39 @@ describe("S4 plugin vertical slice", () => {
     expect(after.system).toHaveLength(0);
     if (typeof cleanup === "function") await cleanup();
   });
+  it("contains a throwing context publication and still publishes through the hook", async () => {
+    const rpcs = new Map<string, (input: unknown) => Promise<{ outcome: string; text: string }>>();
+    let hook: ((event: { sessionID: string; system: Array<{ type: string; text: string }> }) => Promise<void>) | undefined;
+    const handle = { dispose: async (): Promise<void> => undefined };
+    const context = {
+      location: { directory: "/fixture", project: { id: "project" } },
+      options: { s4: config },
+      tool: { transform: async (): Promise<typeof handle> => handle },
+      rpc: { register: async (definition: { id: string }, handlers: { execute: (input: unknown) => Promise<{ outcome: string; text: string }> }): Promise<typeof handle> => {
+        rpcs.set(definition.id, handlers.execute); return handle;
+      } },
+      command: { transform: async (): Promise<typeof handle> => handle },
+      session: {
+        get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => ({ id: sessionID, projectID: "project", location: { directory: "/fixture" } }),
+        hook: async (_name: string, cb: typeof hook): Promise<typeof handle> => { hook = cb; return handle; },
+      },
+      agent: { list: async (): Promise<unknown> => ({ location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] }) },
+      model: { list: async (): Promise<unknown> => ({ location: { directory: "/fixture" }, data: [{ id: "model", providerID: "fixture", enabled: true, variants: [] }] }) },
+    };
+    const adapter = (): JusticeV2AdapterPort => ({ ensureInitialized: async () => undefined, getJustice: () => null, log: async () => undefined }) as unknown as JusticeV2AdapterPort;
+    const cleanup = await createJusticeV2Plugin({
+      createAdapter: adapter,
+      createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+    }).setup(context as never);
+    const s4 = rpcs.get("justice-s4-advisory");
+    if (s4 === undefined || hook === undefined) throw new Error("S4 RPC or context hook not registered");
+    await s4({ command: "justice-s4-on", sessionID: "parent", directory: "/fixture" });
+    const throwing = { sessionID: "parent", system: { push: (): number => { throw new Error("host push failed"); } } };
+    await expect(hook(throwing as never)).resolves.toBeUndefined();
+    const normal = { sessionID: "parent", system: [] as Array<{ type: string; text: string }> };
+    await hook(normal);
+    expect(normal.system).toHaveLength(1);
+    expect(normal.system[0]?.text).toContain("CANDIDATE_ONLY");
+    if (typeof cleanup === "function") await cleanup();
+  });
 });

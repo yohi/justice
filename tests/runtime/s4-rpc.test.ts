@@ -62,7 +62,7 @@ type Harness = {
   state(sessionID?: string): string;
 };
 
-function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot?: () => S4StatusSnapshot } = {}): Harness {
+function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot?: () => S4StatusSnapshot; afterGuidanceText?: () => void } = {}): Harness {
   const real = createS4Advisory();
   const calls = { onMulti: 0, off: 0, session: 0, load: 0 };
   let sessionImpl: SessionImpl = async id => validSession(id);
@@ -75,6 +75,11 @@ function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot
       return options.onMulti ? options.onMulti(result) : result;
     },
     off: (session: string): void => { calls.off++; real.off(session); },
+    guidanceText: (session: string, location: string): string | undefined => {
+      const text = real.guidanceText(session, location);
+      options.afterGuidanceText?.();
+      return text;
+    },
     statusSnapshot: (session: string, location: string): S4StatusSnapshot =>
       options.statusSnapshot ? options.statusSnapshot() : real.statusSnapshot(session, location),
   });
@@ -516,5 +521,103 @@ describe("S4 context guidance", () => {
     expect(await pending).toBeUndefined();
     h.setSession(async () => { throw new Error("boom"); });
     expect(await h.controller.contextGuidance("parent")).toBeUndefined();
+  });
+  describe("final publication (F-001)", () => {
+    // A mutation whose commit is already queued as a microtask when the final guidance text is
+    // produced: it runs on the very next microtask, i.e. before any continuation that is only
+    // scheduled once the controller has returned. This models an OFF that lands in the window
+    // between the last validation and the publication, independent of the engine's await hops.
+    const offOnNextMicrotask = (): void => { queueMicrotask(() => { windowReal?.off("parent"); }); };
+    let windowReal: ReturnType<typeof createS4Advisory> | undefined;
+
+    it("publishes synchronously with the final validation, before a window OFF can land", async () => {
+      const h = harness({ afterGuidanceText: offOnNextMicrotask });
+      windowReal = h.real;
+      await h.send("justice-s4-on");
+      let stateAtPublish = "";
+      let published: string | undefined;
+      await h.controller.supplyContextGuidance("parent", guidance => { stateAtPublish = h.state(); published = guidance; });
+      expect(published).toContain("Request: impl");
+      expect(stateAtPublish).toBe("ON");
+      expect(h.state()).toBe("OFF");
+    });
+
+    it("does not publish when OFF commits while the session read is pending", async () => {
+      const h = harness();
+      await h.send("justice-s4-on");
+      const readGate = deferred<unknown>();
+      h.setSession(async () => readGate.promise);
+      let calls = 0;
+      const pending = h.controller.supplyContextGuidance("parent", () => { calls++; });
+      await flush();
+      h.setSession(async id => validSession(id));
+      await h.send("justice-s4-off");
+      readGate.resolve(validSession("parent"));
+      await pending;
+      expect(calls).toBe(0);
+    });
+
+    it("never publishes after a Re-ON that supersedes the read", async () => {
+      const h = harness();
+      let publishedGeneration = 0;
+      let calls = 0;
+      await h.send("justice-s4-on");
+      const readGate = deferred<unknown>();
+      h.setSession(async () => readGate.promise);
+      const pending = h.controller.supplyContextGuidance("parent", () => { calls++; publishedGeneration = h.calls.onMulti; });
+      await flush();
+      h.setSession(async id => validSession(id));
+      await h.send("justice-s4-on");
+      readGate.resolve(validSession("parent"));
+      await pending;
+      expect(calls).toBe(0);
+      expect(publishedGeneration).toBe(0);
+    });
+
+    it("does not publish when disposed while the session read is pending", async () => {
+      const h = harness();
+      await h.send("justice-s4-on");
+      const readGate = deferred<unknown>();
+      h.setSession(async () => readGate.promise);
+      let calls = 0;
+      const pending = h.controller.supplyContextGuidance("parent", () => { calls++; });
+      await flush();
+      h.controller.dispose();
+      readGate.resolve(validSession("parent"));
+      await pending;
+      expect(calls).toBe(0);
+    });
+
+    it("does not publish for a mismatched session, project or directory", async () => {
+      const h = harness();
+      await h.send("justice-s4-on");
+      let calls = 0;
+      for (const bad of [
+        { id: "other", projectID: "project", location: { directory: DIRECTORY } },
+        { id: "parent", projectID: "elsewhere", location: { directory: DIRECTORY } },
+        { id: "parent", projectID: "project", location: { directory: "/other" } },
+      ]) {
+        h.setSession(async () => bad);
+        await h.controller.supplyContextGuidance("parent", () => { calls++; });
+      }
+      expect(calls).toBe(0);
+    });
+
+    it("contains a throwing publish callback", async () => {
+      const h = harness();
+      await h.send("justice-s4-on");
+      await expect(h.controller.supplyContextGuidance("parent", () => { throw new Error("boom"); })).resolves.toBeUndefined();
+    });
+
+    it("publishes when ON and valid (and not when OFF)", async () => {
+      const h = harness();
+      const seen: string[] = [];
+      await h.controller.supplyContextGuidance("parent", g => { seen.push(g); });
+      expect(seen).toHaveLength(0);
+      await h.send("justice-s4-on");
+      await h.controller.supplyContextGuidance("parent", g => { seen.push(g); });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain("Request: impl");
+    });
   });
 });

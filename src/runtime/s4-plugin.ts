@@ -161,8 +161,7 @@ export async function registerS4Plugin(
     registrations.push(await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: controller.handle }));
     registrations.push(await context.session.hook("context", async event => {
       try {
-        const guidance = await controller.contextGuidance(event.sessionID);
-        if (guidance !== undefined) event.system.push({ type: "text", text: guidance });
+        await controller.supplyContextGuidance(event.sessionID, guidance => { event.system.push({ type: "text", text: guidance }); });
       } catch {
         // S4 failures must not affect normal OpenCode execution.
       }

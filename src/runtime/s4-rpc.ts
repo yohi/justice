@@ -221,7 +221,13 @@ export type S4CommandController = Readonly<{
   /** Validates an untrusted RPC input, then runs the single command operation. */
   handle(input: unknown): Promise<S4RpcResponse>;
   executeS4Command(request: S4RpcRequest): Promise<S4RpcResponse>;
-  /** Guidance for the LLM context after the same session/generation validation; never status text. */
+  /**
+   * Hands guidance for the LLM context to `supply` in the same synchronous section as the final
+   * dispose/generation re-check (no await in between), so a superseded generation can never be
+   * published. `supply` is not called when validation fails; errors from it are contained.
+   */
+  supplyContextGuidance(sessionID: string, supply: (guidance: string) => void): Promise<void>;
+  /** Read-only variant of the above that returns the text; the caller publishes after an await, so production publication must use supplyContextGuidance. */
   contextGuidance(sessionID: string): Promise<string | undefined>;
   dispose(): void;
 }>;
@@ -341,22 +347,31 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
   };
 
+  const supplyContextGuidance = async (sessionID: string, supply: (guidance: string) => void): Promise<void> => {
+    try {
+      if (disposed || service.status(sessionID, directory).state !== "ON") return;
+      const generation = activeGeneration.get(sessionID);
+      const session = await deps.getSession(sessionID);
+      if (disposed || generation !== activeGeneration.get(sessionID) || checkSession(session, sessionID) !== undefined) return;
+      // Final check passed: read and publish with no await in between.
+      const guidance = service.guidanceText(sessionID, directory);
+      if (guidance !== undefined) supply(guidance);
+    } catch {
+      // Fail-open: validation, read or publish failures never reach the Host.
+    }
+  };
+
   return Object.freeze({
     handle: async (input: unknown): Promise<S4RpcResponse> => {
       const request = parseS4RpcRequest(input);
       return request === null ? rejected("INVALID_REQUEST") : executeS4Command(request);
     },
     executeS4Command,
+    supplyContextGuidance,
     contextGuidance: async (sessionID: string): Promise<string | undefined> => {
-      try {
-        if (disposed || service.status(sessionID, directory).state !== "ON") return undefined;
-        const generation = activeGeneration.get(sessionID);
-        const session = await deps.getSession(sessionID);
-        if (disposed || generation !== activeGeneration.get(sessionID) || checkSession(session, sessionID) !== undefined) return undefined;
-        return service.guidanceText(sessionID, directory);
-      } catch {
-        return undefined;
-      }
+      let guidance: string | undefined;
+      await supplyContextGuidance(sessionID, (text: string): void => { guidance = text; });
+      return guidance;
     },
     dispose: (): void => {
       disposed = true;
