@@ -51,6 +51,8 @@ describe("S4 authority boundary with a synthetic injected port", () => {
     await boundary.activate(binding);
     available = false;
     expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
+    available = true;
+    expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
   });
   it("rejects an activation overtaken by OFF", async () => {
     let finish: (value: unknown) => void = () => undefined;
@@ -66,6 +68,8 @@ describe("S4 authority boundary with a synthetic injected port", () => {
     const boundary = createS4AuthorityBoundary({ readCurrent: async () => ({ binding, policy: currentPolicy }) }, clock);
     await boundary.activate(binding);
     currentPolicy = { ...policy, ownerAllowed: [] };
+    expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
+    currentPolicy = policy;
     expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
   });
   it("does not permit a different session or location", async () => {
@@ -103,17 +107,39 @@ describe("S4 authority boundary with a synthetic injected port", () => {
       expect(await boundary.activate(binding)).toBe(true);
       now.value = 2_000;
       expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
+      now.value = 1_000;
+      expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
       const late = build({ value: 2_000 }, () => ({ binding: { ...binding, activation: "a2" }, policy }));
       expect(await late.activate({ ...binding, activation: "a2" })).toBe(false);
     });
     it("fails closed when the authority source reports revocation", async () => {
       let revoked = false;
-      const boundary = build({ value: 1_000 }, () => ({ binding, policy: { ...policy, revoked } }));
+      let currentBinding = binding;
+      const boundary = build({ value: 1_000 }, () => ({ binding: currentBinding, policy: { ...policy, revoked } }));
       await boundary.activate(binding);
       revoked = true;
       expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
+      revoked = false;
+      expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
+      currentBinding = { ...binding, activation: "a5" };
+      expect(await boundary.activate(currentBinding)).toBe(true);
+      expect(await boundary.resolve(currentBinding, request)).toEqual({ state: "CANDIDATE_ONLY", candidate: c });
       const born = build({ value: 1_000 }, () => ({ binding: { ...binding, activation: "a3" }, policy: { ...policy, revoked: true } }));
       expect(await born.activate({ ...binding, activation: "a3" })).toBe(false);
+    });
+    it("rejects policies whose expiry is more than 24 hours away", async () => {
+      const now = { value: 1_000 };
+      const farFuture = { ...policy, expiresAt: now.value + 24 * 60 * 60 * 1_000 + 1 };
+      const boundary = build(now, () => ({ binding, policy: farFuture }));
+      expect(await boundary.activate(binding)).toBe(false);
+    });
+    it("enforces the 24-hour expiry bound during resolution", async () => {
+      const now = { value: 1_000 };
+      const boundedPolicy = { ...policy, expiresAt: now.value + 24 * 60 * 60 * 1_000 };
+      const boundary = build(now, () => ({ binding, policy: boundedPolicy }));
+      expect(await boundary.activate(binding)).toBe(true);
+      now.value -= 1;
+      expect(await boundary.resolve(binding, request)).toEqual({ state: "UNAVAILABLE" });
     });
     it("requires a bounded expiry, a boolean revocation flag and a finite clock", async () => {
       const unbounded = { ...policy } as Record<string, unknown>;
@@ -136,5 +162,23 @@ describe("S4 authority boundary with a synthetic injected port", () => {
       await none.activate(binding);
       expect(await none.resolve(binding, both)).toMatchObject({ state: "UNAVAILABLE" });
     });
+  });
+  it("does not let a stale failed resolution clear a newer activation", async () => {
+    const replacement = { ...binding, activation: "a2" };
+    let reads = 0;
+    let finishStaleRead: (value: unknown) => void = () => undefined;
+    const boundary = createS4AuthorityBoundary({
+      readCurrent: currentBinding => {
+        reads += 1;
+        if (reads === 2) return new Promise(resolve => { finishStaleRead = resolve; });
+        return Promise.resolve({ binding: currentBinding, policy });
+      },
+    }, clock);
+    expect(await boundary.activate(binding)).toBe(true);
+    const pending = boundary.resolve(binding, request);
+    expect(await boundary.activate(replacement)).toBe(true);
+    finishStaleRead({ binding, policy: { ...policy, revoked: true } });
+    expect(await pending).toEqual({ state: "UNAVAILABLE" });
+    expect(await boundary.resolve(replacement, request)).toEqual({ state: "CANDIDATE_ONLY", candidate: c });
   });
 });

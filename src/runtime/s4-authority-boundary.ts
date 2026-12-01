@@ -28,6 +28,7 @@ const policySchema = z.strictObject({
   revoked: z.boolean(),
 });
 const snapshotSchema = z.strictObject({ binding: bindingSchema, policy: policySchema });
+const MAX_POLICY_TTL_MS = 24 * 60 * 60 * 1_000;
 type Binding = Readonly<z.infer<typeof bindingSchema>>;
 type Snapshot = z.infer<typeof snapshotSchema>;
 type Request = Omit<RequestInput, "ownerAllowed" | "allowedAgentCategoryBindings" | "allowedCategoryWorkerBindings" | "allowFallback">;
@@ -63,7 +64,8 @@ export function createS4AuthorityBoundary(port: S4AuthorityPort, clock: S4Author
   const live = (policy: Snapshot["policy"]): boolean => {
     try {
       const now = clock.now();
-      return Number.isFinite(now) && !policy.revoked && now < policy.expiresAt;
+      return Number.isFinite(now) && !policy.revoked && now < policy.expiresAt &&
+        policy.expiresAt - now <= MAX_POLICY_TTL_MS;
     } catch {
       return false;
     }
@@ -101,8 +103,14 @@ export function createS4AuthorityBoundary(port: S4AuthorityPort, clock: S4Author
       const current = active.get(stable.session);
       if (!current || !sameBinding(current.binding, stable)) return unavailable();
       const snapshot = await read(stable);
-      if (!snapshot || disposed || generations.get(stable.session) !== generation ||
-          active.get(stable.session) !== current || JSON.stringify(snapshot.policy) !== current.policyDigest) return unavailable();
+      if (disposed || generations.get(stable.session) !== generation || active.get(stable.session) !== current) {
+        return unavailable();
+      }
+      if (!snapshot || JSON.stringify(snapshot.policy) !== current.policyDigest) {
+        advance(stable.session);
+        active.delete(stable.session);
+        return unavailable();
+      }
       const { ownerAllowed, allowedAgentCategoryBindings, allowedCategoryWorkerBindings, allowFallback, approvedBillingRefs } = snapshot.policy;
       const approved = new Set(approvedBillingRefs);
       return resolveRequest({
