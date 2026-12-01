@@ -1,5 +1,40 @@
 # Justice v6 S4 — Capability-Aware AI Orchestration Design
 
+## 現行Checkpoint — 2026-12-01 JST（S4 Advisory MVP・限定成果の受入記録）
+
+この節は後続の歴史的な候補・未承認・BLOCKED記述に対する現行の状態記録であり、旧設計・AC自体を変更しない。[S4 Issue #357](https://github.com/yohi/justice/issues/357) / [PR #430](https://github.com/yohi/justice/pull/430)。
+
+**状態:** `IMPLEMENTATION_ACCEPTED_BOUNDED / TASK_8_PARTIAL_CLOSED / LIMITED_OPT_IN_CANDIDATE / MERGE_RELEASE_HOLD`。Ownerの記録・Git反映指示に基づき開発と専用Pilotの終了方針を記録する。限定利用は採用候補であり、Production導入・Merge・Release・新規LLM実行を認可しない。
+
+- Approach B、D-S4-01/02/05/06/07を維持。D-S4-03/04・Protected Authorityを延期。Superpowers First / OpenCode Native First、Agent/Category分離、既存Resolverによる複数名前付きRequestのAdvisory Guidance。Default OFF、Session単位Opt-in、公開Session/Project/directory照合、明示Workspace付きLocation拒否。Workspace完全隔離は未証明。独自Dispatch、Model Override、Runtime Fallback、権限変更、追加公開Toolなし。Advisoryは実行・課金認可ではない。
+- 実装証拠の基点: [25e8951db9a7ff18931156a68f9ba3f37d52f740](https://github.com/yohi/justice/commit/25e8951db9a7ff18931156a68f9ba3f37d52f740)、固定OpenCode v2.3.2 / Superpowers v7.0.2 (22f0b463e7a5e579904dd6211a520321035526f7)。[CI run 46451919213](https://github.com/yohi/justice/actions/runs/46451919213) の justice-dist Plugin JS SHA-256: `b2b1454bb53ad0738c92e1e0bb7dc2985140e4b147905d61fc67b245a57ede00`。
+- 実行担当報告: 固定依存CI Typecheck/Build/Test/Lint/Coverage・Quality Gate成功（3,896 passed / 7 skipped、新規26件、new coverage 93.8%）。ローカルdevcontainerは3,911 passed / 7 skipped（公開除外のTask 4の15件を含む）、固定依存欠落でTypecheck/Build失敗。CIはAGENTS.mdの正式devcontainer検証を代替しない。
+- 固定Mock Runtime: MR-01/02 PASS、MR-04 PASS_BOUNDED、MR-03/05 PARTIAL。複数GuidanceとSDD Skillの同一親要求での供給、別Session/子Session/OFF後の非伝播、スクリプト化Native委譲による異なるMockモデルを観測。Workspace隔離、Assurance ON時の発見性は未検証。
+- Task 8: `PRACTICAL_PILOT_PARTIAL`。S4 ONでは実ControllerがGuidanceにあるAgent/モデルを選択し、ImplementerのConfigured/Recommended/Native Messageが一致、Provider側でも同モデル・Variantを12件観測。実装は成立、テスト18/18。親Tool結果の子Session IDとparentID・Message pagination取得は報告上成立。Provider Request単位の直接相関はUNKNOWN。Reviewerは未起動（予算上限）、SDD遵守は部分的、Assurance発見性は未観測。
+- S4 OFF対照は承認外モデルを選択しようとして通信遮断、実装不成立。親のmodel引数を記録しておらず原因不明。Harness不具合と再試行により比較不成立。S4による因果的な改善、Reviewer実分配、品質/速度/費用改善、承認外モデルの強制防止を主張しない。
+- 実行管理上の残課題: 認証トークンの会話への露出が報告されたため失効/ローテーションと影響確認が必要（未確認）。認証経路/Endpoint承認の解釈相違、再試行・ケース数制限逸脱、契約/追加課金条件の独立確認不足。40 Request・約597秒との報告は追加料金ゼロの証明ではない。試行別Request内訳に報告上の不整合あり。Credential値、Host固有パス、生ログは記録しない。実行管理問題をS4実装の欠陥と混同しない。対象経路の再利用はOwnerが承認・課金・秘密管理を確認するまでHOLD。
+- 既存Strict Assurance E1/E2/E3/Production Opt-inのHOLDは不変。Task 4の延期資産はHost側の未追跡4ファイルとして保全との報告、今回の公開対象外。新規Pilot、レビュー/訂正ループ、Production導入を自動開始しない。
+
+### AC-01〜09 現行評価（§9の定義に基づく限定評価）
+
+根拠は上記の実行担当報告とPR記録。Evidence原本・個別テスト実行は本記録更新で独立再検証していない。元のACの未達部分を免除しない。
+
+| AC | 判定 | 根拠 / 残余 |
+| --- | --- | --- |
+| AC-01 Native従来委譲 | PARTIAL | 固定Mock Native委譲は成立。実LLM OFF対照は承認外モデル選択で不成立、原因未特定。 |
+| AC-02 Category-only / Agent+Category | PARTIAL | 既存Resolver・Plugin接続テストと複数案内、実Implementer観測。全要求形態の実行・権限同等性は未証明。 |
+| AC-03 決定的設定 | PASS (bounded core) | Registry/Resolverの既存テストと単一/複数設定の回帰成功との報告。権威源の真正性は対象外。 |
+| AC-04 候補順序・利用不能停止 | PARTIAL | 決定的候補解決と拒否のテスト。実利用枠/課金/実行認可の強制は未証明。 |
+| AC-05 SDDと異なる実装/Reviewerモデル | PARTIAL | Mock別モデルと同時Guidance、実Implementer成功。実Reviewer未起動、Workflow完走なし。 |
+| AC-06 通常利用のCategory/Guidance | PARTIAL | 固定Runtimeの通常親Context供給成立。Superpowersなしの代表実LLM委譲は未実証。 |
+| AC-07 OFF/異常時のNative/Assurance保全 | PARTIAL | Session分離、OFF停止、異常系Mock回帰。S4 ONのjustice_review発見性、Workspace完全隔離、Protected Authority未証明。 |
+| AC-08 実行Identity観測 | PARTIAL | 実ImplementerのConfigured/Recommended/Observedと親子Session/Native Messageを報告。Provider Request直接相関UNKNOWN、Reviewer未観測。 |
+| AC-09 Native-onlyとの差分価値 | NOT_VERIFIED | 比較対照不成立。限定実装成功は観測したが、因果的・比較的な追加価値は未確立。 |
+
+**終了・残余の扱い:** Task 1/4/7/8は限定成果を記録して終了、Task 2/3/5およびD-S4-07実装は限定受入、Task 6は既存Evidenceによる限定完了。追加の専用PoC/Pilot/独立レビューは既定工程としない。残余は#357で追跡。限定Opt-inを日常利用するかはOwnerの別判断。Merge/Release前に正式devcontainer検証の扱いとAssurance非退行の残余、実利用の認可条件を明示する。
+
+---
+
 - Date: 2026-11-30 JST
 - Status: DESIGN_CANDIDATE / OWNER_DESIGN_APPROVAL_PENDING / IMPLEMENTATION_NOT_AUTHORIZED
 - Baseline: master / v6.0.0, df223ead8b4ae8b0237094bce4414367d9bfae23

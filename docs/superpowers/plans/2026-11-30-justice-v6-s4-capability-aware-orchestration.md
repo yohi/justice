@@ -1,5 +1,26 @@
 # Justice v6 S4 Capability-Aware Orchestration Implementation Plan
 
+## 現行Checkpoint — 2026-12-01 JST（実装終了・Task 8限定成果）
+
+本節は既存Taskの歴史的なPLANNED/BLOCKED/未承認表記に優先する現行の進捗記録。元の計画やACを削除しない。設計書の「現行Checkpoint」および [Issue #357](https://github.com/yohi/justice/issues/357) に限定受入範囲・ACごとの残余を記録した。
+
+| Task | 状態 |
+| --- | --- |
+| 1 Native Runtime PoC | ACCEPTED_PARTIAL_AND_CLOSED |
+| 2 Registry / 3 Resolver | OWNER_ACCEPTED_CI_PASS |
+| 4 Protected Authority | ACCEPTED_PARTIAL_AND_CLOSED / DEFERRED |
+| 5 Native Integration & Guidance | ACCEPTED_BOUNDED_COMPLETE_CI_PASS |
+| 6 Execution Identity & Evidence | ACCEPTED_BOUNDED_COMPLETE（既存観測機構再利用） |
+| 7 Integration & Regression | ACCEPTED_PARTIAL_AND_CLOSED |
+| D-S4-07 Multi-Request | ACCEPTED_COMPLETE（実装）/ CI PASS / Mock Runtime BOUNDED |
+| 8 Acceptance & Practical Value | PRACTICAL_PILOT_PARTIAL / CLOSED_WITH_LIMITATIONS |
+
+実装・実証基点: `25e8951db9a7ff18931156a68f9ba3f37d52f740`、CI run 46451919213。実LLM PilotでS4 ONの親選択・実Implementerモデル一致・18/18テスト成功との報告。Reviewer未起動、OFF対照不成立、Assurance非退行とAC-09未確認。個別ACは設計書の現行評価表を参照（AC-06は通常利用、AC-07はNative/Assurance保全）。本記録は報告ベースであり、Evidence原本やテストを再実行していない。
+
+追加実装、専用PoC/Pilot、独立レビューは既定の後続Taskとしない。限定Opt-inは候補、Default OFF維持。Protected Authority・Workspace対応は延期。Credential露出対応、Endpoint承認・課金確認、正式devcontainer全体検証、Assurance非退行の未確認事項を残す。既存Strict HOLDを維持。Merge/Release/Production導入・新たな実LLM利用は別途Owner承認が必要。
+
+---
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or, if separately authorized, superpowers:subagent-driven-development. Steps use checkboxes. This document authorizes neither execution nor source changes; obtain the specific Owner approvals below first.
 
 **Goal:** Determine what fixed-version Native and Superpowers already provide, then implement only Owner-approved, necessary capability-aware guidance without widening permissions or replacing Native execution.
