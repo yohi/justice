@@ -126,7 +126,11 @@ S4は、利用者が定義した**複数の名前付きRequest**を、Agent・Ca
 
 #### 操作
 
-- 対象Sessionで `/justice-s4-on` を実行すると、その時点のNative Agent / Modelの一覧を取得し、次のAgent処理から全Requestの案内が親Agent Contextに入ります。`/justice-s4-off` でそのSessionの以後の案内が止まります（既に履歴へ入った案内は消えません）。`/justice-s4-status` は次のAgent Contextへ状態を渡します（利用者への直接表示ではありません）。
+- S4の3コマンド `/justice-s4-on`・`/justice-s4-off`・`/justice-s4-status` は**Native TUIのみ**で提供します（TUI Plugin `@yohi/justice/tui` のslashコマンドとコマンドパレット）。TUIは専用Native RPC `justice-s4-advisory.execute` を1回だけ呼び、Server Pluginが唯一の状態保持者です。prompt・synthetic message・追加のLLM呼び出し・モデル上書きは行いません。
+- 対象Sessionで `/justice-s4-on` を実行すると、その時点のNative Agent / Modelの一覧を取得し、次のAgent処理から全Requestの案内が親Agent Contextに入ります。`/justice-s4-off` でそのSessionの以後の案内が止まります（既に履歴へ入った案内は消えません）。ON/OFFが成功した場合だけ成功Toastを表示し、`REJECTED`/`UNAVAILABLE`（後着操作による `SUPERSEDED` を含む）は理由をDialogに表示します。
+- `/justice-s4-status` は利用者へ直接Dialogで表示します（Agent Contextへは送りません）。表示は**要求時点のSnapshot**で、以後の状態を保証しません。全Request（最大16件）を省略せず、長い場合は既存のDialogページ送り（Next/Close）で表示します。複数ページを安全に表示できない環境では、途中までの結果ではなく固定の `UNAVAILABLE` を表示します。表示は設定値と推奨値の比較であり、Native実行で使われたモデルの観測ではありません（Native execution `NOT_VERIFIED`）。
+- RPCのタイムアウト（45秒）・切断時は結果を `UNKNOWN` とし、自動再試行しません。`/justice-s4-status` で確認してください。同じSessionで実行中のS4コマンドがある間は重複実行せず、Sessionを選択していない画面（home）ではRPCもSession作成も行いません。結果表示の前やページ送りの前後にSession・作業ディレクトリが変わった場合、旧結果は表示しません（別クライアントによる変更や、一時的な離脱・復帰の検知は保証しません）。
+- **非TUI環境での互換性変更（Owner承認済み）**: 以前のServer `command.transform` による3コマンドは撤去しました。TUI Pluginが読み込まれない環境（TUIを使わない利用など）では、S4の3コマンドは提供されません。代替CLIや暗黙のfallbackはありません。S4のContext guidance hookは、Serverが `rpc.register` に対応している場合にのみ登録されます。
 - Default OFF・Session単位です。子Sessionへ自動でONにはならず、別Sessionへも伝播せず、再起動後はOFFです。ONは人間由来の認証操作ではありません。
 - Session ID・Project ID・Directoryが一致しない場合は供給しません。Workspace付きのPlugin LocationではS4は登録されません。
 - Snapshotは**ON時点**のものです。後の変更は反映されないため、必要ならOFF後にONし直してください。
@@ -153,13 +157,13 @@ Request: reviewer
 
 #### 通常のOpenCodeとSuperpowersでの使い方
 
-- 通常のOpenCode: 対象Sessionで `/justice-s4-on` を実行し、親Agentに「`researcher` Requestの案内に従ってAgentを選ぶ」のように指示します。
+- 通常のOpenCode（Native TUI）: 対象Sessionで `/justice-s4-on` を実行し、親Agentに「`researcher` Requestの案内に従ってAgentを選ぶ」のように指示します。
 - Superpowers（Implementer / Reviewer）: Skillは変更しません。`requests` に役割に対応するRequest（例: `implementer`、`reviewer`）を定義しておくと、SDDの親Agentが両方の案内を同じContextで参照できます。Tier選択・Task分割・委譲判断はSuperpowers側の責務です。どのRequestを使うかは親Agentの判断です。Task 8の実ControllerによるImplementer選択は限定的な報告であり、一般的なGuidance遵守やReviewerの動作を保証しません。
 - 現時点では、Sessionごとに異なる設定へ動的に切り替える機能はありません。
 
 #### ローカルのBuild Artifactを使う場合（OpenCode v2.3.2）
 
-`plugins[].package` に**JSファイルの絶対パスを直接指定してはいけません**。固定v2.3.2は、設定された絶対パスがファイルの場合は警告して無視し、Pluginは読み込まれません（S4コマンドは未登録になります）。次の形のディレクトリを指定します。
+`plugins[].package` に**JSファイルの絶対パスを直接指定してはいけません**。固定v2.3.2は、設定された絶対パスがファイルの場合は警告して無視し、Pluginは読み込まれません（S4のRPCとGuidanceは未登録になります）。次の形のディレクトリを指定します。
 
 ```text
 justice/
@@ -172,7 +176,7 @@ justice/
 { "plugins": [{ "package": "/absolute/path/to/justice", "options": { "s4": { /* 上記 */ } } }] }
 ```
 
-この形は、隔離した固定OpenCode v2.3.2 + Mock Provider上で読み込みとS4コマンド登録を確認済みです。`@yohi/justice` のパッケージ名指定は、この実証では検証していません。
+この形は、隔離した固定OpenCode v2.3.2 + Mock Provider上で読み込みと（当時の）Server側S4コマンド登録を確認済みです。`@yohi/justice` のパッケージ名指定は、この実証では検証していません。現在のS4の3コマンドはTUI Plugin（`./tui`）が提供するため、この例の `./server` だけの構成ではS4コマンドは表示されません。TUI Pluginを含む構成での実Host Native TUI確認（S4コマンドの表示・単一実行・失敗表示）は `NOT_VERIFIED` です。
 
 ### For Humans (推奨)
 
@@ -337,8 +341,8 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 
 | エントリ | 役割 |
 | --- | --- |
-| `@yohi/justice/server` | 状態の唯一の保持者。観測フック、Git スナップショット、診断レポート、レビュー要約、Strict Assurance。Native RPC (`justice-daily-advisory`) でコマンドを受け付けます |
-| `@yohi/justice/tui` | 人間向け画面のみ。スラッシュコマンド、コマンドパレット、Native RPC 呼び出し、Toast / Dialog。観測・診断・ON/OFF 状態は持ちません |
+| `@yohi/justice/server` | 状態の唯一の保持者。観測フック、Git スナップショット、診断レポート、レビュー要約、Strict Assurance。Native RPC (`justice-daily-advisory`、S4 は別定義の `justice-s4-advisory`) でコマンドを受け付けます |
+| `@yohi/justice/tui` | 人間向け画面のみ。スラッシュコマンド、コマンドパレット、Native RPC 呼び出し、Toast / Dialog。観測・診断・ON/OFF 状態は持ちません。S4 の 3 コマンド (`/justice-s4-on`・`/justice-s4-off`・`/justice-s4-status`) も別の layer で提供します (前述の「S4 model guidance」の「操作」を参照) |
 
 | コマンド | 意味 | 表示 |
 | --- | --- | --- |

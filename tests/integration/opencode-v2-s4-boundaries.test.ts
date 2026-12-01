@@ -19,6 +19,7 @@ const config = {
 
 type Event = { sessionID: string; system: Array<{ type: string; text: string }> };
 type Command = (input: { sessionID: string }) => Promise<void>;
+type Response = { outcome: string; text: string };
 async function harness(options: {
   config?: unknown;
   agentList?: () => Promise<unknown>;
@@ -32,10 +33,12 @@ async function harness(options: {
   guidance(id: string): Promise<string>;
   dailyStatus(id: string): Promise<string>;
   dispose(): Promise<void>;
+  s4(command: string, sessionID: string): Promise<Response>;
+  hasS4Rpc: boolean;
 }> {
   const commands = new Map<string, Command>();
   let hook: ((event: Event) => Promise<void>) | undefined;
-  let daily: ((input: unknown) => Promise<{ text: string }>) | undefined;
+  const rpcs = new Map<string, (input: unknown) => Promise<Response>>();
   const handle = { dispose: async (): Promise<void> => undefined };
   const context = {
     location: { directory: "/fixture", project: { id: "project" }, ...(options.workspaceID ? { workspaceID: options.workspaceID } : {}) },
@@ -45,8 +48,8 @@ async function harness(options: {
       hook: async (): Promise<typeof handle> => handle,
     },
     rpc: {
-      register: async (_definition: unknown, handlers: { execute: (input: unknown) => Promise<{ text: string }> }): Promise<typeof handle> => {
-        daily = handlers.execute; return handle;
+      register: async (definition: { id: string }, handlers: { execute: (input: unknown) => Promise<Response> }): Promise<typeof handle> => {
+        rpcs.set(definition.id, handlers.execute); return handle;
       },
     },
     command: { transform: async (cb: (editor: { add: (command: { name: string; execute: Command }) => void }) => void): Promise<typeof handle> => {
@@ -72,7 +75,13 @@ async function harness(options: {
       return event.system.map(part => part.text).join("\n");
     },
     dailyStatus: async (sessionID): Promise<string> =>
-      (await daily?.({ command: "justice-status", sessionID, directory: "/fixture" }))?.text ?? "",
+      (await rpcs.get("justice-daily-advisory")?.({ command: "justice-status", sessionID, directory: "/fixture" }))?.text ?? "",
+    s4: async (command, sessionID): Promise<Response> => {
+      const execute = rpcs.get("justice-s4-advisory");
+      if (execute === undefined) throw new Error("S4 RPC not registered");
+      return execute({ command, sessionID, directory: "/fixture" });
+    },
+    hasS4Rpc: rpcs.has("justice-s4-advisory"),
     dispose: async (): Promise<void> => { if (typeof cleanup === "function") await cleanup(); },
   };
 }
@@ -84,7 +93,7 @@ describe("S4 plugin request and lifecycle boundaries", () => {
     ["explicit model", { ...config, explicit: candidate }],
   ])("supplies %s guidance through the registered hook", async (_name, input) => {
     const h = await harness({ config: input });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toContain("CANDIDATE_ONLY");
     await h.dispose();
   });
@@ -92,14 +101,33 @@ describe("S4 plugin request and lifecycle boundaries", () => {
   it.each(["agent", "model"])("stays off when %s snapshot fails", async which => {
     const fail = async (): Promise<never> => { throw new Error("unavailable"); };
     const h = await harness(which === "agent" ? { agentList: fail } : { modelList: fail });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toBe("");
     await h.dispose();
   });
 
-  it("does not register S4 when configuration is malformed", async () => {
+  it("answers a fixed CONFIG_INVALID over RPC without activation when configuration is malformed", async () => {
     const h = await harness({ config: { invalid: true } });
-    expect(h.commands.has("justice-s4-on")).toBe(false);
+    expect(h.hasS4Rpc).toBe(true);
+    const on = await h.s4("justice-s4-on", "parent");
+    expect(on.outcome).toBe("UNAVAILABLE");
+    expect(on.text).toContain("CONFIG_INVALID");
+    expect(await h.guidance("parent")).toBe("");
+    await h.dispose();
+  });
+
+  it("registers no Server S4 slash commands and never queues STATUS into the LLM context", async () => {
+    const h = await harness();
+    expect([...h.commands.keys()].filter(name => name.startsWith("justice-s4"))).toEqual([]);
+    const status = await h.s4("justice-s4-status", "parent");
+    expect(status.outcome).toBe("OK");
+    expect(status.text).toContain("state=OFF");
+    expect(await h.guidance("parent")).toBe("");
+    expect((await h.s4("justice-s4-on", "parent")).outcome).toBe("OK");
+    const on = await h.s4("justice-s4-status", "parent");
+    expect(on.text).toContain("state=ON");
+    expect(on.text).toContain("version 6.1.0");
+    expect(await h.guidance("parent")).not.toContain("STATUS");
     await h.dispose();
   });
 
@@ -108,7 +136,7 @@ describe("S4 plugin request and lifecycle boundaries", () => {
     ["binding", { ...config, agent: "worker", allowedAgentCategoryBindings: [] }, "UNAPPROVED_BINDING"],
   ])("does not recommend an unapproved %s", async (_name, input, reason) => {
     const h = await harness({ config: input });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     const text = await h.guidance("parent");
     expect(text).toContain(reason);
     expect(text).not.toContain("CANDIDATE_ONLY");
@@ -117,38 +145,40 @@ describe("S4 plugin request and lifecycle boundaries", () => {
 
   it("does not activate a session in a different location", async () => {
     const h = await harness({ sessionDirectory: "/other" });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toBe("");
     await h.dispose();
   });
 
   it("does not activate if the host returns a different session", async () => {
     const h = await harness({ returnedSessionId: "other" });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toBe("");
     await h.dispose();
   });
 
   it.each(["other", null])("does not activate with different or missing project identity: %s", async project => {
     const h = await harness({ sessionProject: project });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toBe("");
     await h.dispose();
   });
 
   it("does not activate in a workspace whose identity is absent from the public session", async () => {
     const h = await harness({ workspaceID: "workspace" });
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    const on = await h.s4("justice-s4-on", "parent");
+    expect(on.outcome).toBe("REJECTED");
+    expect(on.text).toContain("WORKSPACE_UNSUPPORTED");
     expect(await h.guidance("parent")).toBe("");
     await h.dispose();
   });
 
   it("isolates sessions and stops guidance after off and dispose", async () => {
     const h = await harness();
-    await h.commands.get("justice-s4-on")?.({ sessionID: "one" });
+    await h.s4("justice-s4-on", "one");
     expect(await h.guidance("child")).toBe("");
-    await h.commands.get("justice-s4-on")?.({ sessionID: "two" });
-    await h.commands.get("justice-s4-off")?.({ sessionID: "one" });
+    await h.s4("justice-s4-on", "two");
+    await h.s4("justice-s4-off", "one");
     expect(await h.guidance("one")).toBe("");
     expect(await h.guidance("two")).toContain("CANDIDATE_ONLY");
     await h.dispose();
@@ -159,8 +189,8 @@ describe("S4 plugin request and lifecycle boundaries", () => {
     let release: (value: unknown) => void = () => undefined;
     const waiting = new Promise<unknown>(resolve => { release = resolve; });
     const h = await harness({ agentList: () => waiting });
-    const on = h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
-    await h.commands.get("justice-s4-off")?.({ sessionID: "parent" });
+    const on = h.s4("justice-s4-on", "parent");
+    await h.s4("justice-s4-off", "parent");
     release({ location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] });
     await on;
     expect(await h.guidance("parent")).toBe("");
@@ -170,10 +200,10 @@ describe("S4 plugin request and lifecycle boundaries", () => {
   it("keeps Daily Advisory off when S4 is enabled and disabled", async () => {
     const h = await harness();
     expect(await h.dailyStatus("parent")).toContain("advisoryState=OFF");
-    await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toContain("CANDIDATE_ONLY");
     expect(await h.dailyStatus("parent")).toContain("advisoryState=OFF");
-    await h.commands.get("justice-s4-off")?.({ sessionID: "parent" });
+    await h.s4("justice-s4-off", "parent");
     expect(await h.dailyStatus("parent")).toContain("advisoryState=OFF");
     await h.dispose();
   });

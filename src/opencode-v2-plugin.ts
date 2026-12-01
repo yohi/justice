@@ -51,6 +51,10 @@ import { registerS4Plugin } from "./runtime/s4-plugin";
  * TUI plugin (`@yohi/justice/tui`); this entry never writes results into the session (no prompt, no
  * synthetic message), and there is no fallback when the TUI plugin is absent.
  *
+ * S4 (advisory model guidance, opt-in per session): served over its own Native RPC
+ * (`justice-s4-advisory`) when `rpc.register` exists; the Server registers no S4 slash commands and
+ * only keeps the context guidance hook. Independent of Daily and fail-open.
+ *
  * Importing this module has no side effects; `setup` is only invoked by a host.
  * This entry makes no Host-enforcement claim.
  */
@@ -338,7 +342,10 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         }
         let s4: { dispose(): Promise<void> } | undefined;
         try {
-          s4 = await registerS4Plugin(context);
+          s4 = await registerS4Plugin(context, {
+            version: JUSTICE_PLUGIN_VERSION,
+            isSessionNotFound: isSessionNotFoundError,
+          });
         } catch {
           // S4 is independent and fail-open.
         }

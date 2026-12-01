@@ -41,7 +41,7 @@ function harness(
     onConfirm?: () => void;
   } = {},
 ) {
-  let layer: Layer | undefined;
+  const layers: Layer[] = [];
   let route = opts.route ?? { type: "session", sessionID: SID };
   let location: { directory?: unknown } | undefined = "location" in opts ? opts.location : { directory: DIR };
   const toasts: Array<{ title?: string; message: string; variant?: string }> = [];
@@ -82,7 +82,7 @@ function harness(
       return location;
     },
     client,
-    keymap: { layer: (factory: () => Layer): void => void (layer = factory()) },
+    keymap: { layer: (factory: () => Layer): void => void layers.push(factory()) },
     ui: {
       router: {
         navigate,
@@ -124,15 +124,19 @@ function harness(
   } as unknown as AdvisoryTuiContext;
   const plugin = createAdvisoryTuiPlugin();
   const setup = async (): Promise<(() => void | Promise<void>) | void> => plugin.setup(ctx);
+  // The Daily layer is the one carrying `/justice-on`; S4 commands live in their own layer.
+  const layer = (): Layer | undefined =>
+    layers.find((l) => l.commands?.some((x) => x.slash?.name === "justice-on"));
   const command = (name: string): Cmd => {
-    const c = layer?.commands?.find((x) => x.slash?.name === name);
+    const c = layers.flatMap((l) => [...(l.commands ?? [])]).find((x) => x.slash?.name === name);
     if (c === undefined) throw new Error(`command ${name} not registered`);
     return c;
   };
   return {
     setup,
     command,
-    layer: () => layer,
+    layer,
+    layers,
     toasts,
     dialogs,
     confirms,
@@ -168,6 +172,20 @@ describe("Justice TUI plugin", () => {
       expect(c.palette).toBe(true);
       expect(c.title).toBeTruthy();
     }
+  });
+
+  it("adds the three S4 commands in a separate global layer and leaves the five Daily commands untouched", async () => {
+    const h = harness();
+    await h.setup();
+    expect(h.layers).toHaveLength(2);
+    const names = h.layers.flatMap((l) => (l.commands ?? []).map((c) => c.slash?.name));
+    expect(names.sort()).toEqual(
+      [...ADVISORY_COMMAND_NAMES, "justice-s4-on", "justice-s4-off", "justice-s4-status"].sort(),
+    );
+    for (const l of h.layers) expect(l.mode).toBe("global");
+    expect((h.layer()?.commands ?? []).map((c) => c.id)).toEqual(
+      ADVISORY_COMMAND_NAMES.map((n) => `justice.advisory.${n}`),
+    );
   });
 
   it.each(["justice-on", "justice-off"])("%s shows the server text in a Toast, not a Dialog", async (name) => {
