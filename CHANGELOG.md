@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## [6.1.0](https://github.com/yohi/justice/compare/v6.0.0...v6.1.0) (2026-12-01)
+
+
+### Features
+
+* **daily-advisory:** GAP-04 Task別診断とGAP-03 AC宣言診断（限定実装） ([d00ab65](https://github.com/yohi/justice/commit/d00ab6598016555948f160a2b6d9f941842a9736))
+* **daily-advisory:** GAP-04にTask別の宣言情報を追加しGAP-03にAC宣言を表示する ([485b1e9](https://github.com/yohi/justice/commit/485b1e9a8b7862fa2c87b2ccf1f570a98d0a1fe2))
+* **s4:** OpenCode V2へモデル案内を統合 ([d9cd8d8](https://github.com/yohi/justice/commit/d9cd8d8ecf39fcd290ec419e09ab5496bb521301))
+* **s4:** R01 Protected Authority境界に期限・失効・費用条件を追加する ([dc2da35](https://github.com/yohi/justice/commit/dc2da35707a163245e0a5ba3ec877526eecee991))
+* **s4:** R03手動再委譲プランとR06実行Identity相関を純粋コアで追加する ([4f59a77](https://github.com/yohi/justice/commit/4f59a77e2866fb21d73bc299cbafd4ebcf25d42b))
+* **s4:** R04 Category要求でのAgent Profile責務を再整理する ([b7d5495](https://github.com/yohi/justice/commit/b7d54952d09234f24de28439c8140fe5c00f2650))
+* **s4:** カテゴリ登録と決定的モデル解決を実装 ([bff930a](https://github.com/yohi/justice/commit/bff930a25764738d0bea7f37705d7fa1d5da1b9f))
+* **s4:** 残余オーケストレーション R01〜R07 の評価と限定実装 ([94a50b7](https://github.com/yohi/justice/commit/94a50b786b3654f2180de9d68fae85a51c7ad7c2))
+* **s4:** 複数Requestのモデル案内を同時供給 ([25e8951](https://github.com/yohi/justice/commit/25e8951db9a7ff18931156a68f9ba3f37d52f740))
+
+
+### Bug Fixes
+
+* ACチェックボックスの抽出条件を修正 ([24dbc0f](https://github.com/yohi/justice/commit/24dbc0f77d25eb12151768819b2dec0280514eef))
+* AC項目抽出を構造規則に整合 ([90a4c58](https://github.com/yohi/justice/commit/90a4c58d6e731a384a8a6b5a043495bb283c7053))
+* fenced見出しによるAC判定の不整合を修正 ([4eb03fb](https://github.com/yohi/justice/commit/4eb03fb109583706f4e994edb90098bf4f025f5a))
+* GAP-04の空ChangeSet判定を明確化 ([1a85b10](https://github.com/yohi/justice/commit/1a85b10edfa6743c9ff75d4cbe4df7297295ef51))
+* S4ネイティブモデルを不変のスナップショットにする ([a019bbe](https://github.com/yohi/justice/commit/a019bbed430e98f7b35b43f7eeccf4cb1ea856af))
+* S4のVariant一致判定を厳密化 ([e4f4365](https://github.com/yohi/justice/commit/e4f43651a9f143d69f2623f48d2e258e0c55aadd))
+* **s4:** 不正な識別子のガイダンス混入を防止 ([cb010ab](https://github.com/yohi/justice/commit/cb010ab91b690dbc1a2f7fc9d57ed3f5ababf7ba))
+* **s4:** 公開APIに合わせて位置情報を照合 ([72e2616](https://github.com/yohi/justice/commit/72e261682379e32372999902bc4e0acbb74fa874))
+* S4権限の期限と失効を厳格化 ([209e6b7](https://github.com/yohi/justice/commit/209e6b73124de61258a971c8e40446416574e146))
+* インラインバッククォートをフェンスと誤認しない ([c8c0a2c](https://github.com/yohi/justice/commit/c8c0a2c5f0c5a1c0a0ad56e4c7a29197a191a5c2))
+* フェンス状態遷移を共有して判定を統一 ([df92b7f](https://github.com/yohi/justice/commit/df92b7f7d4863eb06ffba270ed6cb6b7c739ba67))
+
 ## [6.0.0](https://github.com/yohi/justice/compare/v6.0.0-rc.5...v6.0.0) (2026-11-30)
 
 
