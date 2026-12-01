@@ -1,6 +1,6 @@
 # Justice — Session-aware Development Observation
 
-Status: Owner-approved direction (D-01–D-07); Review Gate F-001–F-005 limited document remediation; implementation not authorized. A-ROUTE pending Owner decision; PR-B capability conditional. Baseline: v6.1.0 (`9ab4e80d60e5ca273f5696d4341b519adff79386`). Issues #357, #413, #388. Target OpenCode 2.3.2, Superpowers 7.0.2. Version/release decision separate.
+Status: Owner-approved direction (D-01–D-07); Review Gate F-001–F-005 limited document remediation. A-ROUTE: OPTION_A_TUI_EXCLUSIVE ADOPTED by Owner; PR-A Task A1/A2 implementation AUTHORIZED; PR-B not authorized (capability conditional). Baseline: v6.1.0 (`9ab4e80d60e5ca273f5696d4341b519adff79386`). Issues #357, #413, #388. Target OpenCode 2.3.2, Superpowers 7.0.2. Version/release decision separate.
 
 ## 1. Intent and evidence
 
@@ -33,10 +33,10 @@ Native First / Superpowers First / Default OFF / Advisory Only. Preserve Strict 
 | TUI slash / palette | 既存TUI plugin、`keymap.layer(() => ({mode:"global", ...}))` にS4の3名を各1回追加 | `run` は専用RPCを1回だけ呼ぶ。Native commandへの転送、fallback、prompt、synthetic禁止 |
 | S4 RPC | Server、`rpc.register`、`justice-s4-advisory.execute` | 唯一の状態保持者・`executeS4Command`。TUIの操作もこの経路 |
 | Server `command.transform` の同名3コマンド | 現行v6.1.0ではServer | 上記TUIとの同時登録禁止。登録優先度やclient種別の推測で共存させない |
-| 非TUI | 現行のNative command経路を未承認で廃止しない | 排他的共存の根拠なし。非TUIでの直接RPC利用を新たな互換保証としない |
+| 非TUI | A-ROUTE採択（Owner承認）によりServerの3コマンドを廃止。非TUIには3コマンドを提供しない | 排他的共存の根拠なし。非TUIでの直接RPC利用を新たな互換保証としない |
 | Daily 5コマンド | 既存登録のまま | RPC・home `/justice-on`・表示・状態遷移を変更しない |
 
-**Owner decision gate A-ROUTE（未採択）:** 推奨はRC3と同じTUI専有方式。Ownerが非TUIでの3コマンド提供終了という互換性変更を明示承認した場合に限り、Server `command.transform` のS4 3登録とstatusRequestsによる旧STATUS供給を取り除き、TUI登録＋RPCへ置換する。S4 Context guidance hookは維持する。非TUIには3コマンドが提供されないことをREADMEに明示（Server RPCは残るが一般ユーザー向け代替CLIは新設しない）。名前はTUIで維持。Ownerが非TUI互換性維持を要求する場合は現行登録を維持し、公開SDKで排他的な経路を証明できるまで新登録・切替をHOLDする。証拠のない第三の経路を実装者が選ばない。この判断前はPR-Aの登録変更・A2開始不可。A1の内部Snapshot/状態遷移のみは別途明示承認されれば着手可能だが、PR-A完成を宣言しない。PR-BのCapability条件はA-ROUTEとは独立。
+**Owner decision gate A-ROUTE（ADOPTED: OPTION_A_TUI_EXCLUSIVE）:** Ownerは非TUIでの3コマンド提供終了という互換性変更を明示承認し、RC3と同じTUI専有方式を採択した（PR-A Task A1/A2実装承認済み）。以下は採択された条件の記録。推奨はRC3と同じTUI専有方式。Ownerが非TUIでの3コマンド提供終了という互換性変更を明示承認した場合に限り、Server `command.transform` のS4 3登録とstatusRequestsによる旧STATUS供給を取り除き、TUI登録＋RPCへ置換する。S4 Context guidance hookは維持する。非TUIには3コマンドが提供されないことをREADMEに明示（Server RPCは残るが一般ユーザー向け代替CLIは新設しない）。名前はTUIで維持。Ownerが非TUI互換性維持を要求する場合は現行登録を維持し、公開SDKで排他的な経路を証明できるまで新登録・切替をHOLDする。証拠のない第三の経路を実装者が選ばない。この判断前はPR-Aの登録変更・A2開始不可。A1の内部Snapshot/状態遷移のみは別途明示承認されれば着手可能だが、PR-A完成を宣言しない。PR-BのCapability条件はA-ROUTEとは独立。
 
 ### 4.2 RPC・構造化STATUS (F-002)
 
@@ -207,7 +207,7 @@ Use R06 `correlateExecution` for requested/configured/recommended/selected/obser
 | AC-06 | S4 STATUS dialog, paging, no LLM/synthetic mutation | A |
 | AC-07 | Observed Native model for exact correlated invocation; mismatch and ambiguity visible; Provider UNKNOWN | B |
 | AC-08 | Four ON/OFF combinations, staggered opt-in, independent re-ON, dispose, no prior/after activity | A/B |
-| AC-09 | Default OFF, permissions/Strict/V1/justice_review, existing commands/resolver preserved | A/B |
+| AC-09 | Default OFF, permissions/Strict/V1/justice_review, existing commands/resolver preserved (PR-A: retirement of the 3 non-TUI S4 commands is an Owner-approved exception under A-ROUTE) | A/B |
 | AC-10 | Fixed 2.3.2 bounded isolated integration, including delayed child evidence, and SDD representative acceptance; distinguish Mock/real/NOT_VERIFIED | B (A native UX smoke) |
 
-AGENTS.mdに従い、各実装Taskの完了宣言・commit前に.devcontainer内でBunの `bun run test`, `bun run typecheck`, `bun run lint`, `bun run build` をfresh実行して全成功（lint 0 errors）を要求する。失敗/環境制約は未完了・Owner判断。各PRのCIも確認する。 evidence tied to tested HEAD, environment limitations explicit. No unapproved external model usage; credential exposure must be remediated/approved before affected Gateway use. Real LLM Pilot separate Owner authorization, no mandatory repeat of clamp. If required public signal is missing or ambiguity is unsafe, stop affected operation, document actual evidence and request decision (bounded advance/backlog/stop). No automatic repeated reviews or subsequent Task/PR/Merge/Release. One review and necessary bounded correction at each PR checkpoint if authorized. Completion is practical scoped functionality, not all legacy ACs or all findings cleared. Both PRs remain under explicit Owner execution approval; docs do not authorize execution. A-ROUTEはPR-A固有の未決事項、B1はPR-B固有の条件。PR-BはAのMerge後に別承認を受ける。
+AGENTS.mdに従い、各実装Taskの完了宣言・commit前に.devcontainer内でBunの `bun run test`, `bun run typecheck`, `bun run lint`, `bun run build` をfresh実行して全成功（lint 0 errors）を要求する。失敗/環境制約は未完了・Owner判断。各PRのCIも確認する。 evidence tied to tested HEAD, environment limitations explicit. No unapproved external model usage; credential exposure must be remediated/approved before affected Gateway use. Real LLM Pilot separate Owner authorization, no mandatory repeat of clamp. If required public signal is missing or ambiguity is unsafe, stop affected operation, document actual evidence and request decision (bounded advance/backlog/stop). No automatic repeated reviews or subsequent Task/PR/Merge/Release. One review and necessary bounded correction at each PR checkpoint if authorized. Completion is practical scoped functionality, not all legacy ACs or all findings cleared. Both PRs remain under explicit Owner execution approval; docs do not authorize execution. A-ROUTEはPR-A固有の判断事項（OPTION_A_TUI_EXCLUSIVE ADOPTED）、B1はPR-B固有の条件。PR-BはAのMerge後に別承認を受ける。

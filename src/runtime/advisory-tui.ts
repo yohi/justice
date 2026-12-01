@@ -1,6 +1,7 @@
 // src/runtime/advisory-tui.ts
 //
-// TUI-side logic for the five Daily Advisory slash commands. Human interface only: it registers the
+// TUI-side logic for the five Daily Advisory slash commands and the three S4 Advisory commands
+// (`/justice-s4-on|off|status`, Native TUI only). Human interface only: it registers the
 // slash commands / palette entries, calls the Server plugin over Native RPC and displays the returned
 // text verbatim in a Toast (on/off) or Dialog (status/review/report). It keeps NO diagnostic logic and
 // NO ON/OFF state: the Server plugin is the single source of truth. It never uses prompt, synthetic or
@@ -14,6 +15,15 @@ import {
   type AdvisoryCommandName,
   type AdvisoryRpcRequest,
 } from "./advisory-rpc";
+import {
+  S4_COMMAND_NAMES,
+  S4_RPC_DEFINITION,
+  parseS4RpcRequest,
+  parseS4RpcResponse,
+  type S4CommandName,
+  type S4RpcRequest,
+  type S4RpcResponse,
+} from "./s4-rpc";
 
 /** Narrow slice of the Host TUI plugin context used here. */
 export interface AdvisoryTuiContext {
@@ -26,6 +36,12 @@ export interface AdvisoryTuiContext {
     rpc(definition: typeof ADVISORY_RPC_DEFINITION): {
       execute(
         input: AdvisoryRpcRequest,
+        options?: { readonly signal?: AbortSignal },
+      ): Promise<unknown>;
+    };
+    rpc(definition: typeof S4_RPC_DEFINITION): {
+      execute(
+        input: S4RpcRequest,
         options?: { readonly signal?: AbortSignal },
       ): Promise<unknown>;
     };
@@ -243,6 +259,41 @@ const CREATE_FAILED_TEXT =
   "Justice: ON not applied. Creating an empty session failed; whether a session was created is unknown. ON was not attempted (nothing was turned ON by Justice).";
 const NAVIGATE_UNAVAILABLE = "navigation failed";
 const BUSY_TEXT = "Justice: a Justice command is already running for this session.";
+
+// --- S4 Advisory (Native TUI only) ---------------------------------------------------------------
+// The Server plugin (`justice-s4-advisory.execute`) is the single state holder; the TUI shows the
+// returned text verbatim. Display never claims an observed execution model (Native execution is
+// NOT_VERIFIED in this release). Fixed texts only: no raw error, path or credential.
+const S4_COMMANDS: Readonly<
+  Record<S4CommandName, Readonly<{ title: string; description: string; mutation: boolean }>>
+> = {
+  "justice-s4-on": {
+    title: "Justice: S4 Advisory ON",
+    description: "Turn Justice S4 model advisory ON for this session (advisory only, no model override)",
+    mutation: true,
+  },
+  "justice-s4-off": {
+    title: "Justice: S4 Advisory OFF",
+    description: "Turn Justice S4 model advisory OFF for this session",
+    mutation: true,
+  },
+  "justice-s4-status": {
+    title: "Justice: S4 Status (snapshot)",
+    description: "Show a point-in-time snapshot of Justice S4 advisory for this session (read-only)",
+    mutation: false,
+  },
+};
+const S4_NO_SESSION_TEXT =
+  "Justice S4 Advisory: no session is selected. Open a session first (nothing was sent, created or changed).";
+const S4_UNAVAILABLE_TEXT =
+  "Justice S4 Advisory: UNAVAILABLE. The S4 request could not be sent for this view (nothing was sent or changed).";
+const S4_INVALID_RESPONSE_TEXT =
+  "Justice S4 Advisory: UNAVAILABLE (invalid server response). The result and the S4 state are UNKNOWN. Not retried; run /justice-s4-status to check.";
+const S4_UNKNOWN_TEXT =
+  "Justice S4 Advisory: result UNKNOWN. The request timed out or the connection failed, so the S4 state was not confirmed. Not retried; run /justice-s4-status to check.";
+const S4_PAGING_UNAVAILABLE_TEXT =
+  "Justice S4 Advisory: UNAVAILABLE. The result needs several dialog pages, which this view cannot show safely, so no partial result is shown.";
+const S4_BUSY_TEXT = "Justice S4 Advisory: an S4 command is already running for this session.";
 
 export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
   return {
@@ -507,6 +558,148 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }
       };
 
+      // --- S4 Advisory ---------------------------------------------------------------------------
+      const s4InFlight = new Set<string>();
+      /** Local view token: bumped by every dispatched S4 command and by dispose. */
+      let s4ViewToken = 0;
+
+      /** True only while the S4 result still belongs to the view that started the command. */
+      const isCurrentS4View = (sessionID: string, directory: string, token: number): boolean => {
+        if (disposed || token !== s4ViewToken) return false;
+        try {
+          const route = ctx.ui.router.current();
+          return route.type === "session" && route.sessionID === sessionID && ctx.location?.directory === directory;
+        } catch {
+          return false;
+        }
+      };
+
+      /**
+       * Shows S4 text in a Dialog, paged with the existing helpers. The view is re-checked before every
+       * page and right after each confirm resolves. A multi-page text without a confirm path is never
+       * shown partially: a fixed UNAVAILABLE text is shown instead.
+       */
+      const showS4Dialog = async (
+        title: string,
+        text: string,
+        sessionID: string,
+        directory: string,
+        token: number,
+      ): Promise<void> => {
+        try {
+          const widen = (): void => {
+            try {
+              ctx.ui.dialog.set?.({ size: "xlarge" });
+            } catch {
+              /* fail-open: a narrower dialog is still readable */
+            }
+          };
+          const pages = paginateForDialog(text, dialogWidth(), pageBudget());
+          const confirm = ctx.ui.dialog.confirm;
+          if (pages.length <= 1 || typeof confirm !== "function") {
+            if (!isCurrentS4View(sessionID, directory, token)) return;
+            const single = ctx.ui.dialog.alert({
+              title,
+              message: pages.length <= 1 ? text : S4_PAGING_UNAVAILABLE_TEXT,
+            });
+            widen();
+            await single;
+            return;
+          }
+          for (let index = 0; index < pages.length; index += 1) {
+            if (!isCurrentS4View(sessionID, directory, token)) return;
+            const page = pages[index] ?? "";
+            const label = `${title} (${index + 1}/${pages.length})`;
+            if (index === pages.length - 1) {
+              const last = ctx.ui.dialog.alert({ title: label, message: page });
+              widen();
+              await last;
+              return;
+            }
+            const pending = confirm.call(ctx.ui.dialog, {
+              title: label,
+              message: page,
+              label: { confirm: "Next", cancel: "Close" },
+            });
+            widen();
+            const next = await pending;
+            if (next !== true || !isCurrentS4View(sessionID, directory, token)) return;
+          }
+        } catch {
+          /* fail-open */
+        }
+      };
+
+      /** STATUS is a point-in-time snapshot shown in a paged Dialog. */
+      const showS4Status = (text: string, sessionID: string, directory: string, token: number): Promise<void> =>
+        showS4Dialog(S4_COMMANDS["justice-s4-status"].title, text, sessionID, directory, token);
+
+      const runS4 = async (name: S4CommandName): Promise<void> => {
+        const spec = S4_COMMANDS[name];
+        const title = spec.title;
+        try {
+          let route: ReturnType<AdvisoryTuiContext["ui"]["router"]["current"]>;
+          try {
+            route = ctx.ui.router.current();
+          } catch {
+            toast(S4_UNAVAILABLE_TEXT, "warning");
+            return;
+          }
+          // No selected session (home or otherwise): no RPC and never a session creation.
+          const sessionID = route.type === "session" ? route.sessionID : undefined;
+          if (typeof sessionID !== "string" || sessionID.length === 0) {
+            toast(S4_NO_SESSION_TEXT, "warning");
+            return;
+          }
+          const directory = ctx.location?.directory;
+          const request = parseS4RpcRequest({ command: name, sessionID, directory });
+          if (request === null) {
+            toast(S4_UNAVAILABLE_TEXT, "warning");
+            return;
+          }
+          if (s4InFlight.has(sessionID)) {
+            toast(S4_BUSY_TEXT, "warning");
+            return;
+          }
+          s4InFlight.add(sessionID);
+          s4ViewToken += 1;
+          const token = s4ViewToken;
+          let response: S4RpcResponse | null = null;
+          let transportFailed = false;
+          try {
+            const raw = await ctx.client
+              .rpc(S4_RPC_DEFINITION)
+              .execute(request, { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) });
+            response = parseS4RpcResponse(raw);
+          } catch {
+            transportFailed = true; // timeout or transport failure: state UNKNOWN, never retried.
+          } finally {
+            s4InFlight.delete(sessionID);
+          }
+          if (!isCurrentS4View(request.sessionID, request.directory, token)) return;
+          if (transportFailed) {
+            await showS4Dialog(title, S4_UNKNOWN_TEXT, request.sessionID, request.directory, token);
+            return;
+          }
+          if (response === null) {
+            await showS4Dialog(title, S4_INVALID_RESPONSE_TEXT, request.sessionID, request.directory, token);
+            return;
+          }
+          if (response.outcome === "OK" && spec.mutation) {
+            toast(response.text, "success");
+            return;
+          }
+          if (response.outcome === "OK") {
+            await showS4Status(response.text, request.sessionID, request.directory, token);
+            return;
+          }
+          // REJECTED / UNAVAILABLE (including SUPERSEDED): the reason goes to a Dialog, never a Toast.
+          await showS4Dialog(title, response.text, request.sessionID, request.directory, token);
+        } catch {
+          /* fail-open: an S4 display failure must never reach the Host */
+        }
+      };
+
       ctx.keymap.layer(() => ({
         // `global` is required: the default `base` mode did not offer the slash commands (checked on Host 2.3.2).
         mode: "global",
@@ -521,9 +714,33 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         })),
       }));
 
+      // A separate layer so the Daily layer above stays exactly as before; a failure here never
+      // affects the Daily commands (fail-open).
+      try {
+        ctx.keymap.layer(() => ({
+          mode: "global",
+          commands: S4_COMMAND_NAMES.map((name) => {
+            const spec = S4_COMMANDS[name];
+            return {
+              id: `justice.s4.${name}`,
+              title: spec.title,
+              description: spec.description,
+              group: "Justice",
+              palette: true as const,
+              slash: { name },
+              run: (): Promise<void> => runS4(name),
+            };
+          }),
+        }));
+      } catch {
+        /* fail-open: S4 commands are unavailable, Daily commands are unaffected */
+      }
+
       return (): void => {
         disposed = true;
+        s4ViewToken += 1;
         inFlight.clear();
+        s4InFlight.clear();
       };
     },
   };
