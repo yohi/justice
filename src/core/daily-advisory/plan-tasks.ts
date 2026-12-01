@@ -3,7 +3,7 @@
 // Pure per-task view of a Superpowers plan (Task headings, Create:/Modify:/Test: scope lines,
 // checkboxes, optional AC ids). Everything extracted is a plan DECLARATION: no completion,
 // execution or satisfaction is implied. No host imports, no I/O.
-import { AC_HEADING, parseScopeLine } from "./classify";
+import { AC_HEADING, parseScopeLine, planFenceMarker } from "./classify";
 import { normalizeSafeRelativePath } from "../trigger-detector";
 
 export type PlanTaskScope = "DECLARED" | "NONE" | "UNKNOWN";
@@ -75,6 +75,7 @@ export function extractPlanTasks(planText: unknown): PlanTasks | null {
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
     const fenceMatch = FENCE.exec(trimmed);
+    const fenceMarker = planFenceMarker(trimmed);
     if (fence !== null) {
       if (
         fenceMatch !== null &&
@@ -85,8 +86,8 @@ export function extractPlanTasks(planText: unknown): PlanTasks | null {
         fence = null;
       continue;
     }
-    if (fenceMatch !== null) {
-      fence = fenceMatch[1] as string;
+    if (fenceMarker !== null) {
+      fence = fenceMarker;
       continue;
     }
     if (/^#{1,6}\s/u.test(trimmed)) {

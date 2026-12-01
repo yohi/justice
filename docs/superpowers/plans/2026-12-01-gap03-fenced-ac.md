@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ensure GAP-03 does not count acceptance criteria differently when a fenced code block contains a heading.
+**Goal:** Keep plan structure and task extraction consistent around Markdown fences, including inline backtick runs.
 
-**Architecture:** Make `extractPlanStructure` ignore headings and AC-looking lines inside Markdown fences, matching the existing fence handling in `extractPlanTasks`. Verify both the AC count and the resulting GAP-03 diagnostic.
+**Architecture:** Share one fence-opener parser between `extractPlanStructure` and `extractPlanTasks`. It rejects backtick openers whose info string contains a backtick, while preserving ordinary backtick and tilde fences. Verify both extraction paths and the resulting GAP-03 diagnostic.
 
 **Tech Stack:** TypeScript, Vitest, Bun.
 
@@ -14,6 +14,7 @@
 
 - Do not change the existing AC item syntax, task parsing, or GAP schema.
 - Fenced code block contents must not alter AC section state or contribute AC lines.
+- A backtick run with additional backticks in its info string must not open a fence.
 
 ## Review Focus
 
@@ -49,6 +50,40 @@ In `extractPlanStructure`, track backtick and tilde fences while scanning for AC
 Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/classify.test.ts tests/core/daily-advisory/plan-tasks.test.ts tests/core/daily-advisory/gap.test.ts`
 Expected: all three files pass; the new case reports one AC and consistent GAP-03 details.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 Commit the design note, plan, parser change, and regression test with a conventional commit message.
+
+### Task 2: Do not open fences from inline backtick runs
+
+**Files:**
+- Modify: `src/core/daily-advisory/classify.ts`
+- Modify: `src/core/daily-advisory/plan-tasks.ts`
+- Test: `tests/core/daily-advisory/gap.test.ts`
+- Test: `tests/core/daily-advisory/plan-tasks.test.ts`
+
+**Interfaces:**
+- Consumes: the existing `FENCE` matching behavior in both plan parsers.
+- Produces: a shared fence-marker helper used by both parsers; inline backtick runs do not suppress subsequent real ACs; GAP-03 remains consistent.
+
+- [x] **Step 1: Add failing regressions**
+
+Add a regression in `plan-tasks.test.ts` where `` ```example``` `` precedes an AC heading; assert that `AC-1` is extracted. Extend the GAP regression with the same inline-code line and assert the structure count and AC detail remain consistent.
+
+- [x] **Step 2: Run regressions and confirm the failure**
+
+Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/gap.test.ts tests/core/daily-advisory/plan-tasks.test.ts`
+Expected: the new assertions fail because each parser treats the inline code run as an opening fence.
+
+- [x] **Step 3: Share and correct fence opener parsing**
+
+Export a helper from `classify.ts` that returns a fence marker only when the line starts with a valid opener. For backtick markers, reject an opener if the remaining info string contains any backtick. Use this helper in both parsers; preserve the existing closing-fence logic.
+
+- [x] **Step 4: Verify parser and GAP tests**
+
+Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/classify.test.ts tests/core/daily-advisory/plan-tasks.test.ts tests/core/daily-advisory/gap.test.ts`
+Expected: all tests pass and both parsers observe the AC following the inline code span.
+
+- [ ] **Step 5: Commit and push**
+
+Commit only the relevant design/plan, parser, and regression-test files with a conventional commit message, then push to `feat/gap04-task-diagnostics`.

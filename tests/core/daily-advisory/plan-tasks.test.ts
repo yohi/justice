@@ -74,6 +74,19 @@ describe("extractPlanTasks", () => {
     }
   });
 
+  it("does not treat inline backtick runs as code fences", () => {
+    const result = extractPlanTasks(
+      plan(
+        "### Task 1: A",
+        "- Test: tests/a.test.ts",
+        "```example```",
+        "#### Acceptance Criteria",
+        "- AC-1: Users can log in",
+      ),
+    );
+    expect(result?.acs.map((ac) => ac.id)).toEqual(["AC-1"]);
+  });
+
   it("ends a task section at a same-or-shallower heading", () => {
     const result = extractPlanTasks(
       plan("### Task 1: A", "- [ ] one", "#### Sub", "- [ ] two", "## Self-Review", "- [ ] outside"),

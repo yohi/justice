@@ -129,6 +129,7 @@ describe("buildGapAnalysis", () => {
     const plan = [
       "### Task 1: A",
       "- Test: tests/a.test.ts",
+      "```example```",
       "#### Acceptance Criteria",
       "```",
       "## Notes",

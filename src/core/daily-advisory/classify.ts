@@ -306,6 +306,15 @@ export const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu
 const AC_ITEM = /^(?:[-*]\s+\[[ xX]\]\s+\S|[-*]\s+AC[- ]?\d+\b|AC[- ]?\d+\s*[:.)])/u;
 const FENCE = /^(`{3,}|~{3,})/u;
 
+/** Returns a valid fence opener marker, rejecting backticks in a backtick fence's info string. */
+export function planFenceMarker(line: string): string | null {
+  const match = FENCE.exec(line);
+  if (match === null) return null;
+  const marker = match[1] as string;
+  if (marker[0] === "`" && line.slice(marker.length).includes("`")) return null;
+  return marker;
+}
+
 /**
  * Structured view of a Superpowers plan. Create:/Modify:/Test: stay separate; acceptance criteria
  * are only counted inside an acceptance heading section. Returns null when the scope lines are
@@ -327,6 +336,7 @@ export function extractPlanStructure(planText: unknown): PlanStructure | null {
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
     const fenceMatch = FENCE.exec(trimmed);
+    const fenceMarker = planFenceMarker(trimmed);
     if (fence !== null) {
       if (
         fenceMatch !== null &&
@@ -337,8 +347,8 @@ export function extractPlanStructure(planText: unknown): PlanStructure | null {
         fence = null;
       continue;
     }
-    if (fenceMatch !== null) {
-      fence = fenceMatch[1] as string;
+    if (fenceMarker !== null) {
+      fence = fenceMarker;
       continue;
     }
     if (/^#{1,6}\s/u.test(trimmed)) {
