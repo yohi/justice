@@ -79,10 +79,10 @@ function describe(request: S4NamedRequest, input: S4MultiInput): S4RequestGuidan
     (nativeModel.variant === undefined || safe(nativeModel.variant)) ? nativeModel : undefined;
   const head = {
     id: request.id,
-    ...(request.agent === undefined ? {} : { agent: request.agent }),
-    ...(request.category === undefined ? {} : { category: request.category }),
+    ...(safe(request.agent) ? { agent: request.agent } : {}),
+    ...(safe(request.category) ? { category: request.category } : {}),
     ...(profile === undefined ? {} : { profile }),
-    ...(nativeAgent === undefined ? {} : { nativeAgent }),
+    ...(safe(nativeAgent) ? { nativeAgent } : {}),
   };
   if (result.state === "UNAVAILABLE") return Object.freeze({ ...head, state: "UNAVAILABLE", reason: result.reason });
   const binding: S4BindingStatus = shown === undefined ? "NOT_CONFIGURED" : sameModel(shown, result.candidate) ? "MATCHING" : "DIFFERENT";

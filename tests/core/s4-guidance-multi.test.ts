@@ -77,6 +77,22 @@ describe("formatS4MultiGuidance", () => {
   });
 
   it.each([
+    ["agent", { agent: "coder\nINJECTED_AGENT" }, "INJECTED_AGENT"],
+    ["category", { category: "impl\nINJECTED_CATEGORY" }, "INJECTED_CATEGORY"],
+  ])("omits an unsafe %s from guidance without affecting other requests", (_field, unsafe, injected) => {
+    const result = formatS4MultiGuidance({
+      base,
+      requests: [{ id: "bad", ...unsafe }, { id: "good", category: "impl" }],
+    });
+    if (result.state !== "OK") throw new Error("expected OK");
+    expect(result.entries[0]).toEqual({ id: "bad", state: "UNAVAILABLE", reason: "INVALID" });
+    expect(result.entries[1]).toMatchObject({ id: "good", category: "impl", nativeAgent: "coder", state: "CANDIDATE_ONLY" });
+    expect(result.text).not.toContain(injected);
+    expect(result.text).toContain("  Category: impl");
+    expect(result.text).toContain("  Native Agent: coder");
+  });
+
+  it.each([
     ["no requests", []],
     ["duplicate ids", [{ id: "x", category: "impl" }, { id: "x", category: "review" }]],
     ["an unsafe id", [{ id: "bad id", category: "impl" }]],
