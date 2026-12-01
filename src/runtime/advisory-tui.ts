@@ -325,8 +325,18 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           ? dialogPageBudget(height)
           : DEFAULT_PAGE_LINES;
       };
-      const dialog = async (name: AdvisoryCommandName, message: string): Promise<void> => {
-        if (disposed) return;
+      /**
+       * Shared Dialog pager (Daily and S4). `isCurrent` is checked before the first Dialog, before
+       * every page and right after each confirm resolves; when it turns false nothing more is shown.
+       * A multi-page text without `dialog.confirm` is replaced by `multiPageWithoutConfirm`.
+       */
+      const showPagedDialog = async (
+        title: string,
+        message: string,
+        isCurrent: () => boolean,
+        multiPageWithoutConfirm: string,
+      ): Promise<void> => {
+        if (!isCurrent()) return;
         try {
           // `dialog.set` acts on the ACTIVE dialog, so it is called right after one is opened.
           const widen = (): void => {
@@ -336,17 +346,19 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
               /* fail-open: a narrower dialog is still readable */
             }
           };
-          const title = COMMANDS[name].title;
           const pages = paginateForDialog(message, dialogWidth(), pageBudget());
           const confirm = ctx.ui.dialog.confirm;
           if (pages.length <= 1 || typeof confirm !== "function") {
-            const single = ctx.ui.dialog.alert({ title, message });
+            const single = ctx.ui.dialog.alert({
+              title,
+              message: pages.length <= 1 ? message : multiPageWithoutConfirm,
+            });
             widen();
             await single;
             return;
           }
           for (let index = 0; index < pages.length; index += 1) {
-            if (disposed) return;
+            if (!isCurrent()) return;
             const page = pages[index] ?? "";
             const label = `${title} (${index + 1}/${pages.length})`;
             if (index === pages.length - 1) {
@@ -362,12 +374,15 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
             });
             widen();
             const next = await pending;
-            if (next !== true) return;
+            if (next !== true || !isCurrent()) return;
           }
         } catch {
           /* fail-open */
         }
       };
+      // Daily: a long text without confirm degrades to a single alert with the full text.
+      const dialog = (name: AdvisoryCommandName, message: string): Promise<void> =>
+        showPagedDialog(COMMANDS[name].title, message, () => !disposed, message);
 
       const isHome = (): boolean => {
         try {
@@ -575,60 +590,23 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
       };
 
       /**
-       * Shows S4 text in a Dialog, paged with the existing helpers. The view is re-checked before every
-       * page and right after each confirm resolves. A multi-page text without a confirm path is never
-       * shown partially: a fixed UNAVAILABLE text is shown instead.
+       * Shows S4 text with the shared pager. The S4 view is re-checked before every page and right
+       * after each confirm resolves. A multi-page text without a confirm path is never shown
+       * partially: a fixed UNAVAILABLE text is shown instead.
        */
-      const showS4Dialog = async (
+      const showS4Dialog = (
         title: string,
         text: string,
         sessionID: string,
         directory: string,
         token: number,
-      ): Promise<void> => {
-        try {
-          const widen = (): void => {
-            try {
-              ctx.ui.dialog.set?.({ size: "xlarge" });
-            } catch {
-              /* fail-open: a narrower dialog is still readable */
-            }
-          };
-          const pages = paginateForDialog(text, dialogWidth(), pageBudget());
-          const confirm = ctx.ui.dialog.confirm;
-          if (pages.length <= 1 || typeof confirm !== "function") {
-            if (!isCurrentS4View(sessionID, directory, token)) return;
-            const single = ctx.ui.dialog.alert({
-              title,
-              message: pages.length <= 1 ? text : S4_PAGING_UNAVAILABLE_TEXT,
-            });
-            widen();
-            await single;
-            return;
-          }
-          for (let index = 0; index < pages.length; index += 1) {
-            if (!isCurrentS4View(sessionID, directory, token)) return;
-            const page = pages[index] ?? "";
-            const label = `${title} (${index + 1}/${pages.length})`;
-            if (index === pages.length - 1) {
-              const last = ctx.ui.dialog.alert({ title: label, message: page });
-              widen();
-              await last;
-              return;
-            }
-            const pending = confirm.call(ctx.ui.dialog, {
-              title: label,
-              message: page,
-              label: { confirm: "Next", cancel: "Close" },
-            });
-            widen();
-            const next = await pending;
-            if (next !== true || !isCurrentS4View(sessionID, directory, token)) return;
-          }
-        } catch {
-          /* fail-open */
-        }
-      };
+      ): Promise<void> =>
+        showPagedDialog(
+          title,
+          text,
+          () => isCurrentS4View(sessionID, directory, token),
+          S4_PAGING_UNAVAILABLE_TEXT,
+        );
 
       /** STATUS is a point-in-time snapshot shown in a paged Dialog. */
       const showS4Status = (text: string, sessionID: string, directory: string, token: number): Promise<void> =>
