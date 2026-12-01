@@ -125,6 +125,26 @@ describe("buildGapAnalysis", () => {
     expect(get(buildGapAnalysis(input({ structure: extractPlanStructure("- Create: a.ts") })), "GAP-03").reasonCode).toBe("NO_ACCEPTANCE_CRITERIA_IDENTIFIED");
     expect(get(buildGapAnalysis(input({ planStatus: "NONE", structure: null })), "GAP-03").classification).toBe("NOT_EVALUATED");
   });
+  it("ignores headings inside fenced code when reporting GAP-03 ACs", () => {
+    const plan = [
+      "### Task 1: A",
+      "- Test: tests/a.test.ts",
+      "#### Acceptance Criteria",
+      "```",
+      "## Notes",
+      "```",
+      "- AC-1: Users can log in",
+    ].join("\n");
+    const structure = extractPlanStructure(plan);
+    expect(structure?.acCount).toBe(1);
+
+    const e = get(
+      buildGapAnalysis(input({ structure, tasks: extractPlanTasks(plan) })),
+      "GAP-03",
+    );
+    expect(e.reasonCode).toBe("NO_TEST_COMMAND_OBSERVED");
+    expect(e.details).toEqual(["AC-1 (Task 1): link=NONE candidates=tests/a.test.ts"]);
+  });
 
   it("GAP-04/05 are always NOT_EVALUATED", () => {
     for (const over of [input(), input({ scope: "OUTSIDE_SCOPE", outsidePaths: ["z.ts"] })]) {

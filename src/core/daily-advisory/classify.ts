@@ -304,6 +304,7 @@ export type PlanStructure = Readonly<{
 const AC_COUNT_CAP = 200;
 export const AC_HEADING = /^#{1,6}\s.*(acceptance|\bAC\b|受入|受け入れ)/iu;
 const AC_ITEM = /^(?:[-*]\s+\[[ xX]\]\s+\S|[-*]\s+AC[- ]?\d+\b|AC[- ]?\d+\s*[:.)])/u;
+const FENCE = /^(`{3,}|~{3,})/u;
 
 /**
  * Structured view of a Superpowers plan. Create:/Modify:/Test: stay separate; acceptance criteria
@@ -322,8 +323,24 @@ export function extractPlanStructure(planText: unknown): PlanStructure | null {
   let inAc = false;
   let acDepth = 0;
   let acCount = 0;
+  let fence: string | null = null;
   for (const line of planText.split(/\r?\n/u)) {
     const trimmed = line.trim();
+    const fenceMatch = FENCE.exec(trimmed);
+    if (fence !== null) {
+      if (
+        fenceMatch !== null &&
+        (fenceMatch[1] as string)[0] === fence[0] &&
+        (fenceMatch[1] as string).length >= fence.length &&
+        trimmed.slice((fenceMatch[1] as string).length).trim() === ""
+      )
+        fence = null;
+      continue;
+    }
+    if (fenceMatch !== null) {
+      fence = fenceMatch[1] as string;
+      continue;
+    }
     if (/^#{1,6}\s/u.test(trimmed)) {
       const depth = trimmed.indexOf(" ");
       if (AC_HEADING.test(trimmed)) {
