@@ -36,7 +36,7 @@ Native First / Superpowers First / Default OFF / Advisory Only. Preserve Strict 
 | 非TUI | A-ROUTE採択（Owner承認）によりServerの3コマンドを廃止。非TUIには3コマンドを提供しない | 排他的共存の根拠なし。非TUIでの直接RPC利用を新たな互換保証としない |
 | Daily 5コマンド | 既存登録のまま | RPC・home `/justice-on`・表示・状態遷移を変更しない |
 
-**Owner decision gate A-ROUTE（ADOPTED: OPTION_A_TUI_EXCLUSIVE）:** Ownerは非TUIでの3コマンド提供終了という互換性変更を明示承認し、RC3と同じTUI専有方式を採択した（PR-A Task A1/A2実装承認済み）。以下は採択された条件の記録。推奨はRC3と同じTUI専有方式。Ownerが非TUIでの3コマンド提供終了という互換性変更を明示承認した場合に限り、Server `command.transform` のS4 3登録とstatusRequestsによる旧STATUS供給を取り除き、TUI登録＋RPCへ置換する。S4 Context guidance hookは維持する。非TUIには3コマンドが提供されないことをREADMEに明示（Server RPCは残るが一般ユーザー向け代替CLIは新設しない）。名前はTUIで維持。Ownerが非TUI互換性維持を要求する場合は現行登録を維持し、公開SDKで排他的な経路を証明できるまで新登録・切替をHOLDする。証拠のない第三の経路を実装者が選ばない。この判断前はPR-Aの登録変更・A2開始不可。A1の内部Snapshot/状態遷移のみは別途明示承認されれば着手可能だが、PR-A完成を宣言しない。PR-BのCapability条件はA-ROUTEとは独立。
+**Owner decision gate A-ROUTE（ADOPTED: OPTION_A_TUI_EXCLUSIVE）:** Ownerは非TUIでの3コマンド提供終了という互換性変更を明示承認し、RC3と同じTUI専有方式を採択した（PR-A Task A1/A2実装承認済み）。以下は採択された条件の記録。推奨はRC3と同じTUI専有方式。Ownerが非TUIでの3コマンド提供終了という互換性変更を明示承認した場合に限り、Server `command.transform` のS4 3登録とstatusRequestsによる旧STATUS供給を取り除き、TUI登録＋RPCへ置換する。S4 Context guidance hookは維持する。hookの登録条件は`src/runtime/s4-plugin.ts` registerS4Pluginの早期終了と整合し、RPC対応hostでのみ登録される: RPCの`register`不能なhostでは何も登録せず、workspace非対応・設定不正・directory/projectID不在のfixed経路では固定回答専用RPCのみを登録しguidance hookは登録しない。非TUIには3コマンドが提供されないことをREADMEに明示（Server RPCは残るが一般ユーザー向け代替CLIは新設しない）。名前はTUIで維持。Ownerが非TUI互換性維持を要求する場合は現行登録を維持し、公開SDKで排他的な経路を証明できるまで新登録・切替をHOLDする。証拠のない第三の経路を実装者が選ばない。この判断前はPR-Aの登録変更・A2開始不可。A1の内部Snapshot/状態遷移のみは別途明示承認されれば着手可能だが、PR-A完成を宣言しない。PR-BのCapability条件はA-ROUTEとは独立。
 
 ### 4.2 RPC・構造化STATUS (F-002)
 
