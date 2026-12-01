@@ -1,9 +1,92 @@
-import { formatS4Guidance, formatS4MultiGuidance, type S4Guidance, type S4MultiInput } from "../core/s4-guidance";
+import {
+  formatS4Guidance,
+  formatS4MultiGuidance,
+  S4_MAX_REQUESTS,
+  type S4BindingStatus,
+  type S4Guidance,
+  type S4MultiInput,
+  type S4NativeModel,
+  type S4RequestGuidance,
+} from "../core/s4-guidance";
+import { s4IdSchema } from "../core/s4-registry";
 import type { RequestInput } from "../core/s4-resolution";
+
+/** Fixed reasons for a STATUS that cannot be projected; no partial or past state is carried. */
+export type S4StatusReason =
+  | "CONFIG_INVALID"
+  | "CONTEXT_UNAVAILABLE"
+  | "LOCATION_MISMATCH"
+  | "DISPOSED"
+  | "ACTIVATION_FAILED"
+  | "UNSUPPORTED_ENTRY"
+  | "SNAPSHOT_INVALID";
+
+/** Configured (Native agent setting) vs recommended (resolver candidate). Never an observed runtime model. */
+export type S4StatusEntry = Readonly<{
+  id: string;
+  nativeAgent?: string;
+  state: S4RequestGuidance["state"];
+  reason?: S4RequestGuidance["reason"];
+  configured?: S4NativeModel;
+  recommended?: S4NativeModel;
+  binding: S4BindingStatus | "NOT_APPLICABLE";
+}>;
+
+export type S4StatusSnapshot =
+  | Readonly<{
+      state: "ON";
+      advisoryOnly: true;
+      entries: readonly S4StatusEntry[];
+      candidateCount: number;
+      unavailableCount: number;
+      guidanceOmitted: number;
+    }>
+  | Readonly<{ state: "OFF"; advisoryOnly: true }>
+  | Readonly<{ state: "UNAVAILABLE"; advisoryOnly: true; reason: S4StatusReason }>;
+
+const safeId = (value: string | undefined): value is string => value !== undefined && s4IdSchema.safeParse(value).success;
+
+/** Copies provider/model/variant only (never billingRef); undefined unless every component is a safe id. */
+function safeModel(model: { provider: string; model: string; variant?: string | undefined } | undefined): S4NativeModel | undefined {
+  if (model === undefined || !safeId(model.provider) || !safeId(model.model)) return undefined;
+  if (model.variant !== undefined && !safeId(model.variant)) return undefined;
+  return Object.freeze({ provider: model.provider, model: model.model, ...(model.variant === undefined ? {} : { variant: model.variant }) });
+}
+
+function unavailable(reason: S4StatusReason): S4StatusSnapshot {
+  return Object.freeze({ state: "UNAVAILABLE", advisoryOnly: true, reason });
+}
+
+function project(entry: S4RequestGuidance, input: S4MultiInput): S4StatusEntry {
+  const configured = entry.nativeAgent === undefined ? undefined : safeModel(input.nativeModels?.get(entry.nativeAgent));
+  const recommended = entry.state === "CANDIDATE_ONLY" ? safeModel(entry.candidate) : undefined;
+  return Object.freeze({
+    id: entry.id,
+    ...(entry.nativeAgent === undefined ? {} : { nativeAgent: entry.nativeAgent }),
+    state: entry.state,
+    ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+    ...(configured === undefined ? {} : { configured }),
+    ...(recommended === undefined ? {} : { recommended }),
+    binding: entry.state === "CANDIDATE_ONLY" && entry.binding !== undefined ? entry.binding : "NOT_APPLICABLE",
+  });
+}
+
+/** Read-only projection of a multi activation over the existing resolver; guidance text is never parsed. */
+function snapshotOf(input: S4MultiInput): S4StatusSnapshot {
+  const result = formatS4MultiGuidance(input);
+  if (result.state !== "OK" || result.entries.length === 0 || result.entries.length > S4_MAX_REQUESTS) return unavailable("SNAPSHOT_INVALID");
+  const entries = Object.freeze(result.entries.map(entry => project(entry, input)));
+  const candidateCount = entries.filter(e => e.state === "CANDIDATE_ONLY").length;
+  const unavailableCount = entries.filter(e => e.state === "UNAVAILABLE").length;
+  if (candidateCount + unavailableCount !== entries.length) return unavailable("SNAPSHOT_INVALID");
+  return Object.freeze({ state: "ON", advisoryOnly: true, entries, candidateCount, unavailableCount, guidanceOmitted: result.omitted });
+}
 
 type Entry =
   | Readonly<{ kind: "single"; location: string; config: RequestInput }>
   | Readonly<{ kind: "multi"; location: string; input: S4MultiInput }>;
+
+export type S4AdvisoryService = ReturnType<typeof createS4Advisory>;
 
 /** Unwired service: activation is not authentication and produces no execution authority. */
 export function createS4Advisory(): Readonly<{
@@ -14,6 +97,8 @@ export function createS4Advisory(): Readonly<{
   guidance(session: string, location: string): S4Guidance | undefined;
   /** Deterministic text for a multi-request activation; undefined when the session is off or single-request. */
   guidanceText(session: string, location: string): string | undefined;
+  /** Structured STATUS of a multi activation; a legacy single entry is reported, never altered. */
+  statusSnapshot(session: string, location: string): S4StatusSnapshot;
   dispose(): void;
 }> {
   const sessions = new Map<string, Entry>();
@@ -65,6 +150,18 @@ export function createS4Advisory(): Readonly<{
       if (disposed || !entry || entry.kind !== "multi" || entry.location !== location) return undefined;
       const result = formatS4MultiGuidance(entry.input);
       return result.state === "OK" ? result.text : undefined;
+    },
+    statusSnapshot(session: string, location: string): S4StatusSnapshot {
+      if (disposed) return unavailable("DISPOSED");
+      const entry = sessions.get(session);
+      if (entry === undefined) return Object.freeze({ state: "OFF", advisoryOnly: true });
+      if (entry.location !== location) return unavailable("LOCATION_MISMATCH");
+      if (entry.kind !== "multi") return unavailable("UNSUPPORTED_ENTRY");
+      try {
+        return snapshotOf(entry.input);
+      } catch {
+        return unavailable("SNAPSHOT_INVALID");
+      }
     },
     dispose(): void { disposed = true; sessions.clear(); },
   });
