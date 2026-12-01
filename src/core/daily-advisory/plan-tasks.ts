@@ -129,7 +129,7 @@ export function extractPlanTasks(planText: unknown): PlanTasks | null {
       const isBullet = bullet !== null;
       let item = bullet === null ? trimmed : trimmed.slice(bullet[0].length);
       const checkbox = /^\[[ xX]\]\s+/u.exec(item);
-      if (checkbox !== null) item = item.slice(checkbox[0].length);
+      if (bullet !== null && checkbox !== null) item = item.slice(checkbox[0].length);
       const ac = (isBullet ? AC_ITEM_ID : BARE_AC_ITEM_ID).exec(item);
       if (ac !== null) {
         const backtickPaths = [...trimmed.matchAll(/`([^`]+)`/gu)].map((m) => m[1] as string);

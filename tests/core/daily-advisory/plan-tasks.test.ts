@@ -101,6 +101,13 @@ describe("extractPlanTasks", () => {
     expect(result?.tasks[0]?.stepsTotal).toBe(0);
   });
 
+  it("does not extract a checkbox AC without a list marker", () => {
+    const result = extractPlanTasks(
+      plan("## Acceptance Criteria", "[ ] AC-1: bare checkbox", "- [ ] AC-2: checkbox list item"),
+    );
+    expect(result?.acs.map((ac) => ac.id)).toEqual(["AC-2"]);
+  });
+
   it("taskIndex=null for an acceptance section outside any task", () => {
     const result = extractPlanTasks(plan("### Task 1: A", "## Acceptance Criteria", "- AC-1 foo"));
     expect(result?.acs).toMatchObject([{ id: "AC-1", taskIndex: null, duplicate: false }]);
