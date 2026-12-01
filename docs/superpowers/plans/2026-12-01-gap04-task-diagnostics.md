@@ -32,7 +32,7 @@
 ### Task 1: `extractPlanTasks` と `parseScopeLine`
 
 **Files:**
-- Modify: `src/core/daily-advisory/classify.ts`（`parseScopeLine` の切り出し）
+- Modify: `src/core/daily-advisory/classify.ts`
 - Create: `src/core/daily-advisory/plan-tasks.ts`
 - Test: `tests/core/daily-advisory/plan-tasks.test.ts`
 
@@ -84,7 +84,7 @@ export function safeLabel(value: string, max: number): string;
 
 **Files:**
 - Modify: `src/core/daily-advisory/gap.ts`
-- Test: `tests/core/daily-advisory/gap.test.ts`（既存に追記）
+- Test: `tests/core/daily-advisory/gap.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1 の `PlanTasks` / `PlanTask` / `PlanAc` / `safeLabel`。
@@ -111,9 +111,12 @@ export function safeLabel(value: string, max: number): string;
 ### Task 3: Runtime 配線と report 表示
 
 **Files:**
-- Modify: `src/runtime/daily-advisory-commands.ts`（`readScope` / `PlanSelection` / `buildAdvisoryReport` 呼び出し）
-- Modify: `src/runtime/daily-advisory-report.ts`（`planOptions.planTasks`、`gapDetailLines`）
-- Test: `tests/runtime/daily-advisory-report.test.ts`、必要なら `tests/runtime/daily-advisory-commands.test.ts`
+- Modify: `src/runtime/daily-advisory-commands.ts`
+- Modify: `src/runtime/daily-advisory-report.ts`
+- Test: `tests/runtime/daily-advisory-report.test.ts`
+- 必要に応じて追加: `tests/runtime/daily-advisory-commands.test.ts`
+- 対象箇所: `daily-advisory-commands.ts` の `readScope` / `PlanSelection` / `buildAdvisoryReport` 呼び出し。
+- 対象箇所: `daily-advisory-report.ts` の `planOptions.planTasks` / `gapDetailLines`。
 
 **Interfaces:**
 - Consumes: Task 1 の `extractPlanTasks`、Task 2 の `GapInput.tasks`。
