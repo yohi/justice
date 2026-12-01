@@ -58,7 +58,7 @@ const modelLabel = (m: { provider: string; model: string; variant?: string | und
 
 function sameModel(native: S4NativeModel, candidate: Candidate): boolean {
   return native.provider === candidate.provider && native.model === candidate.model &&
-    (candidate.variant === undefined || native.variant === candidate.variant);
+    native.variant === candidate.variant;
 }
 
 function describe(request: S4NamedRequest, input: S4MultiInput): S4RequestGuidance {

@@ -26,6 +26,34 @@ const base: S4MultiInput["base"] = {
 };
 
 describe("formatS4MultiGuidance", () => {
+  it.each([
+    ["neither variant", undefined, { provider: "fixture", model: "model-a" }, "MATCHING"],
+    ["native variant only", undefined, { provider: "fixture", model: "model-a", variant: "high" }, "DIFFERENT"],
+    ["different variants", "low", { provider: "fixture", model: "model-a", variant: "high" }, "DIFFERENT"],
+    ["same variant", "low", { provider: "fixture", model: "model-a", variant: "low" }, "MATCHING"],
+    ["candidate variant only", "low", { provider: "fixture", model: "model-a" }, "DIFFERENT"],
+    ["different model", undefined, { provider: "fixture", model: "model-b" }, "DIFFERENT"],
+    ["different provider", undefined, { provider: "other", model: "model-a" }, "DIFFERENT"],
+    ["unconfigured", undefined, undefined, "NOT_CONFIGURED"],
+  ])("reports binding for %s", (_name, variant, native, expected) => {
+    const candidate = variant === undefined ? a : { ...a, variant };
+    const input: S4MultiInput["base"] = {
+      ...base,
+      registry: { ...base.registry, profiles: [{ id: "pa", enabled: true, candidates: [candidate] }, base.registry.profiles[1]!] },
+      agents: [{ ...base.agents[0]!, allowed: [candidate] }, base.agents[1]!],
+      ownerAllowed: [candidate, b],
+      catalog: [candidate, b],
+      availability: [{ candidate, state: "AVAILABLE" }, { candidate: b, state: "AVAILABLE" }],
+    };
+    const result = formatS4MultiGuidance({
+      base: input,
+      requests: [{ id: "impl", category: "impl" }],
+      nativeModels: native === undefined ? new Map() : new Map([["coder", native]]),
+    });
+    if (result.state !== "OK") throw new Error("expected OK");
+    expect(result.entries[0]?.binding).toBe(expected);
+  });
+
   it("resolves each request independently without borrowing candidates", () => {
     const result = formatS4MultiGuidance({ base, requests: [{ id: "z-review", category: "review" }, { id: "a-impl", category: "impl" }] });
     if (result.state !== "OK") throw new Error("expected OK");
