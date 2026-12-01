@@ -69,7 +69,7 @@ ONは有効なmulti entryから解決された全entries（ID昇順、最大16�
 
 ### 4.3 順序・状態遷移・表示 (F-003)
 
-各Sessionにmutation requestの到着順 `requestOrder` と、検証済みmutationの `activeGeneration` を別々に管理する。Request shapeとdirectoryの同期検証を通過したON/OFFだけ到着番号を採番。`session.get` が返したID、projectID、location.directoryとServer location、workspace非対応条件を検証する。検証例外はUNAVAILABLE、不一致/存在しない対象はREJECTED。不正要求はactiveGeneration/既存entryに触れない。検証後の古い番号は`REJECTED/SUPERSEDED`、新番号のみactiveGenerationに昇格する。採番の欠番は状態変更ではない。後着でも不正な要求は先行正当操作を失効させない。
+mutation requestの到着順はコントローラー共通の単調連番で採番し、検証済みmutationのsession単位 `activeGeneration` とは区別して扱う。Request shapeとdirectoryの同期検証を通過したON/OFFだけ到着番号を払い出し、session単位の記録はsession検証成功後に行う（拒否対象のIDがID単位の記録を占有しない）。`session.get` が返したID、projectID、location.directoryとServer location、workspace非対応条件を検証する。検証例外はUNAVAILABLE、不一致/存在しない対象はREJECTED。不正要求はactiveGeneration/既存entryに触れない。検証後の古い番号は`REJECTED/SUPERSEDED`、新番号のみactiveGenerationに昇格する。採番の欠番は状態変更ではない。後着でも不正な要求は先行正当操作を失効させない。
 
 | 操作・状態 | 線形化点・結果 |
 |---|---|

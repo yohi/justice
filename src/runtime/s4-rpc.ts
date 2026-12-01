@@ -233,15 +233,19 @@ export type S4CommandController = Readonly<{
 }>;
 
 /**
- * Single S4 command operation. Arrival order (`requestOrder`) and the validated generation
- * (`activeGeneration`) are kept apart: only a validated ON/OFF is promoted, and every commit
- * happens in a synchronous section after re-checking dispose and the current generation.
+ * Single S4 command operation. Arrival order (a controller-global monotonic sequence) and the
+ * validated generation (`activeGeneration`, per session) are kept apart: a sequence number is
+ * drawn on arrival, only a validated ON/OFF is promoted, and every commit happens in a
+ * synchronous section after re-checking dispose and the current generation.
  */
 export function createS4CommandController(deps: S4CommandDeps): S4CommandController {
   const { service, directory, projectID, version } = deps;
-  const requestOrder = new Map<string, number>();
+  // Arrival numbers come from one controller-global monotonic counter, so a request rejected for
+  // an unknown sessionID never allocates per-ID map memory. Rejected numbers leave gaps, which
+  // are not state changes; only a validated ON/OFF is promoted into activeGeneration.
   const activeGeneration = new Map<string, number>();
   let disposed = false;
+  let sequence = 0;
 
   const notFound = (error: unknown): boolean => {
     try {
@@ -315,10 +319,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     try {
       if (disposed) return unavailable("DISPOSED");
       if (request.directory !== directory) return rejected("LOCATION_MISMATCH");
-      if (mutation) {
-        order = (requestOrder.get(sessionID) ?? 0) + 1;
-        requestOrder.set(sessionID, order);
-      }
+      if (mutation) order = ++sequence;
       const failure = await validateSession(sessionID);
       if (disposed) return unavailable("DISPOSED");
       if (failure !== undefined) return failure;
@@ -375,7 +376,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     },
     dispose: (): void => {
       disposed = true;
-      requestOrder.clear();
       activeGeneration.clear();
       service.dispose();
     },
