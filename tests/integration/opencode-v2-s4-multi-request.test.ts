@@ -158,6 +158,27 @@ describe("S4 multi-request configuration and lifecycle boundaries", () => {
     await h.dispose();
   });
 
+  it("uses the category profile alone only when categoryAgentProfile is IGNORE", async () => {
+    const config = {
+      ...shared,
+      registry: {
+        ...shared.registry,
+        profiles: [...shared.registry.profiles, { id: "coder-agent-profile", enabled: true, candidates: [b] }],
+      },
+      agents: [
+        { agent: "coder", profile: "coder-agent-profile", categories: ["implementation", "research"], allowed: [a, b, c] },
+        shared.agents[1]!,
+      ],
+      requests: { worker: { category: "implementation" } },
+    };
+    for (const [mode, expected] of [[undefined, "UNAVAILABLE"], ["RESTRICT", "UNAVAILABLE"], ["IGNORE", "CANDIDATE_ONLY"]] as const) {
+      const h = await harness({ s4: { ...config, ...(mode === undefined ? {} : { categoryAgentProfile: mode }) } });
+      await h.commands.get("justice-s4-on")?.({ sessionID: "parent" });
+      expect(block(await h.guidance("parent"), "worker")).toContain(`Status: ${expected}`);
+      await h.dispose();
+    }
+  });
+
   it("separates a native agent model that differs from the recommendation", async () => {
     const h = await harness({ agents: [
       { id: "coder", mode: "subagent", model: { providerID: "fixture", id: "model-b" } },

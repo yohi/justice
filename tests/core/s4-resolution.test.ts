@@ -202,7 +202,53 @@ describe("S4 model resolution", () => {
         { id: "category", enabled: true, candidates: [c] },
         { id: "agent", enabled: false, candidates: [c] },
       ] },
-    })).toEqual({ state: "UNAVAILABLE", reason: "DISABLED" });
+    })).toEqual({ state: "UNAVAILABLE", reason: "AGENT_PROFILE_DISABLED" });
+  });
+  describe("R04 profile responsibility", () => {
+    const profiles = (agentCandidates: readonly (typeof c)[], agentEnabled = true) => [
+      { id: "category", enabled: true, candidates: [c, d] },
+      { id: "agent", enabled: agentEnabled, candidates: agentCandidates },
+    ];
+    const narrow = (extra: Partial<RequestInput> = {}): RequestInput => ({
+      ...matrix, registry: { ...matrix.registry, profiles: profiles([d]) }, ...extra,
+    });
+    it("uses the agent profile for an agent-only request and reports its disablement distinctly", () => {
+      expect(resolveRequest({ ...narrow(), agent: "worker" })).toEqual({ state: "CANDIDATE_ONLY", candidate: d });
+      expect(resolveRequest({ ...matrix, agent: "worker", registry: { ...matrix.registry, profiles: profiles([c], false) } }))
+        .toEqual({ state: "UNAVAILABLE", reason: "AGENT_PROFILE_DISABLED" });
+    });
+    it("keeps the legacy agent-profile restriction by default so permissions are not silently widened", () => {
+      expect(resolveRequest({ ...narrow(), agent: "worker", category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: d });
+      expect(resolveRequest({ ...narrow(), category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: d });
+    });
+    it("category-only and agent+category use only the category profile when the agent profile is ignored", () => {
+      const ignore = { categoryAgentProfile: "IGNORE" as const };
+      expect(resolveRequest({ ...narrow(ignore), category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: c });
+      expect(resolveRequest({ ...narrow(ignore), agent: "worker", category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: c });
+      const disabledAgentProfile = { ...matrix, ...ignore, registry: { ...matrix.registry, profiles: profiles([c], false) } };
+      expect(resolveRequest({ ...disabledAgentProfile, category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: c });
+    });
+    it("still bounds the ignore mode by Agent.allowed, Owner allowed, the catalog and an explicit model", () => {
+      const ignore = { categoryAgentProfile: "IGNORE" as const };
+      const onlyD = { agents: [{ agent: "worker", profile: "agent", categories: ["review"], allowed: [d] }] };
+      expect(resolveRequest({ ...narrow({ ...ignore, ...onlyD }), category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: d });
+      expect(resolveRequest({ ...narrow({ ...ignore, ownerAllowed: [d] }), category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: d });
+      expect(resolveRequest({ ...narrow({ ...ignore, catalog: [d] }), category: "review" })).toEqual({ state: "CANDIDATE_ONLY", candidate: d });
+      expect(resolveRequest({ ...narrow({ ...ignore, ...onlyD }), category: "review", explicit: c })).toMatchObject({ state: "UNAVAILABLE", reason: "UNAPPROVED" });
+    });
+    it("does not let the ignore mode bypass a disabled category, binding or worker", () => {
+      const ignore = { categoryAgentProfile: "IGNORE" as const };
+      expect(resolveRequest({ ...narrow(ignore), category: "review",
+        registry: { ...narrow().registry, categories: [{ id: "review", profile: "category", enabled: false }] } }))
+        .toEqual({ state: "UNAVAILABLE", reason: "DISABLED" });
+      expect(resolveRequest({ ...narrow(ignore), category: "review",
+        registry: { ...narrow().registry, workers: [{ category: "review", nativeAgent: "worker", enabled: false }] } }))
+        .toEqual({ state: "UNAVAILABLE", reason: "DISABLED" });
+    });
+    it("rejects an invalid policy value", () => {
+      expect(resolveRequest({ ...narrow({ categoryAgentProfile: "OTHER" } as unknown as Partial<RequestInput>), category: "review" }))
+        .toEqual({ state: "UNAVAILABLE", reason: "INVALID" });
+    });
   });
   it.each([
     ["unknown agent", { agent: "missing" }, "UNKNOWN_REFERENCE"],
