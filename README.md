@@ -119,7 +119,7 @@ S4は、利用者が定義した**複数の名前付きRequest**を、Agent・Ca
 ```
 
 - `requests` のキー（`implementer`、`reviewer` など）は**利用者が自由に命名**します。Productionコードに役割名は固定されていません。各Requestは `agent` のみ、`category` のみ、両方、または `explicit`（候補全体を指定、置換されません）を指定できます。`allowFallback` もRequest単位で指定できます。
-- 上限は**16 Request**、親Contextへ供給するGuidanceは**8192文字**です。超過分のRequestは省略した旨が表示されます。Request IDは英数字で始まる `[A-Za-z0-9._:/-]`（最大256文字）に限られます。IDや設定値は命令文としてContextに入りません。
+- 上限は**16 Request**です。16件を超える設定ではS4は登録されません。親Contextへ供給するGuidanceの上限は**8192文字**で、この文字数制限に収まらないRequestは省略した旨が表示されます。Request IDは英数字で始まる `[A-Za-z0-9._:/-]`（最大256文字）に限られます。IDや設定値は命令文としてContextに入りません。
 - 単一Requestの従来形式（トップレベルの `agent` / `category` / `explicit` / `allowFallback`）も使えます。内部では `default` という名前の1件のRequestとして扱います。**`requests` と同時に指定するとS4は登録されません**（優先順位による解釈は行いません）。Requestが1件も無い設定、空の `requests`、`agent` も `category` も無いRequestも登録されません。
 - 設定が不正ならS4のGuidanceだけが停止し、通常のOpenCode動作は継続します。`ownerAllowed` 等の共有設定が構造的に不正な場合は全Requestが停止します。1件のRequestだけが解決できない場合（未許可モデル、利用可否不明など）は、そのRequestだけが `UNAVAILABLE`（理由付き）になり、他のRequestはそのまま案内されます。Request間で候補が混ざる・暗黙にFallbackされることはありません。
 - `billingRef` は利用者の識別子で、契約や課金を検証しません。`availability` は利用者が与える根拠で、Hostが残量や追加料金を確認した結果ではありません。未確認なら `UNKNOWN` としてください。
