@@ -88,7 +88,7 @@ function describe(request: S4NamedRequest, input: S4MultiInput): S4RequestGuidan
   const binding: S4BindingStatus = shown === undefined ? "NOT_CONFIGURED" : sameModel(shown, result.candidate) ? "MATCHING" : "DIFFERENT";
   return Object.freeze({
     ...head, state: "CANDIDATE_ONLY", candidate: result.candidate, binding,
-    ...(shown === undefined ? {} : { nativeModel: shown }),
+    ...(shown === undefined ? {} : { nativeModel: Object.freeze({ ...shown }) }),
   });
 }
 

@@ -54,6 +54,24 @@ describe("formatS4MultiGuidance", () => {
     expect(result.entries[0]?.binding).toBe(expected);
   });
 
+  it.each([
+    ["MATCHING", "model-a"],
+    ["DIFFERENT", "model-b"],
+  ] as const)("preserves the native model snapshot for %s after input mutation", (binding, model) => {
+    const native: { provider: string; model: string; variant?: string } = { provider: "fixture", model };
+    const result = formatS4MultiGuidance({
+      base,
+      requests: [{ id: "impl", category: "impl" }],
+      nativeModels: new Map([["coder", native]]),
+    });
+    if (result.state !== "OK") throw new Error("expected OK");
+    expect(result.entries[0]?.binding).toBe(binding);
+    native.model = "changed";
+    native.variant = "changed";
+    expect(result.entries[0]?.nativeModel).toEqual({ provider: "fixture", model });
+    expect(Object.isFrozen(result.entries[0]?.nativeModel)).toBe(true);
+  });
+
   it("resolves each request independently without borrowing candidates", () => {
     const result = formatS4MultiGuidance({ base, requests: [{ id: "z-review", category: "review" }, { id: "a-impl", category: "impl" }] });
     if (result.state !== "OK") throw new Error("expected OK");
