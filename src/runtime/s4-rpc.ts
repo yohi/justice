@@ -43,8 +43,10 @@ const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u;
 const REASON_PATTERN = /^[A-Z][A-Z_]{0,63}$/u;
 const PREFIX = "Justice S4 Advisory";
 const NOTICE =
-  "Advisory only; not authorization. Configured and recommended models are compared from settings only; " +
-  "Native execution NOT_VERIFIED. Snapshot at request time; later state is not guaranteed.";
+  "Advisory only; not authorization. Native execution NOT_VERIFIED. Configured and recommended models " +
+  "reflect the settings snapshot recorded at the most recent activation and are never re-read by this " +
+  "command. The shown state is the committed state at the time of this response (UNKNOWN means it " +
+  "cannot be confirmed); later state is not guaranteed.";
 
 /** Portable JSON-Schema RPC definition (same shape as the Daily Advisory definition). */
 export const S4_RPC_DEFINITION = Object.freeze({
