@@ -84,6 +84,6 @@ Export a helper from `classify.ts` that returns a fence marker only when the lin
 Run: `devcontainer exec --workspace-folder . bunx vitest run tests/core/daily-advisory/classify.test.ts tests/core/daily-advisory/plan-tasks.test.ts tests/core/daily-advisory/gap.test.ts`
 Expected: all tests pass and both parsers observe the AC following the inline code span.
 
-- [ ] **Step 5: Commit and push**
+- [x] **Step 5: Commit and push**
 
 Commit only the relevant design/plan, parser, and regression-test files with a conventional commit message, then push to `feat/gap04-task-diagnostics`.
