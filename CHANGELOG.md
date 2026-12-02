@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [6.3.0](https://github.com/yohi/justice/compare/v6.2.0...v6.3.0) (2026-12-02)
+
+
+### Features
+
+* Daily Worktree Scope観測を追加 ([0467366](https://github.com/yohi/justice/commit/046736620391c0615d52d3ba00ae22c592986cef))
+* Daily Worktree Scope観測を追加 ([7788468](https://github.com/yohi/justice/commit/7788468c44f53301eeacad769d79d155f1ed726b))
+
 ## [6.2.0](https://github.com/yohi/justice/compare/v6.1.0...v6.2.0) (2026-12-02)
 
 
