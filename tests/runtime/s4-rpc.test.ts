@@ -117,6 +117,7 @@ describe("S4 RPC contract", () => {
     expect(S4_RPC_DEFINITION.id).toBe("justice-s4-advisory");
     expect(Object.keys(S4_RPC_DEFINITION.methods)).toEqual(["execute"]);
     expect([...S4_COMMAND_NAMES]).toEqual(["justice-s4-on", "justice-s4-off", "justice-s4-status"]);
+    expect(S4_RPC_DEFINITION.methods.execute.input.properties.sessionID).not.toHaveProperty("pattern");
     expect(JSON.stringify(ADVISORY_RPC_DEFINITION)).not.toContain("justice-s4");
   });
 
