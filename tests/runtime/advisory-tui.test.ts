@@ -820,6 +820,33 @@ describe("paginateForDialog", () => {
     expect(pages[0]).toContain("[GAP-01] OBSERVED_GAP - Scope deviation");
     for (const page of pages.slice(1)) expect(page.split("\n")[0]).toBe("[GAP-01] OBSERVED_GAP (cont.)");
   });
+  it("paginates Worktree continuation lines without loss and labels each continuation page", () => {
+    const paths = Array.from({ length: 5 }, (_, i) => `src/${i}/${"p".repeat(36)}.ts`);
+    const block = [
+      "[GIT-WORKTREE-SCOPE]",
+      "  observationUnit=GIT_WORKTREE",
+      "  scope.state=EVALUATED comparison=OUTSIDE_SCOPE changedPathCount=8",
+      "  createEvidence.state=EVALUATED",
+      ...paths.map((path) => `  deltaObservedPath=${path}`),
+      "  deltaObservedPathsOmitted=3",
+      "  noDeltaObservedPaths=src/no-delta.ts",
+      "  noDeltaObservedPathsOmitted=0",
+      "  limits=Git path-set comparison only; no Session/Task/Agent/person attribution.",
+    ].join("\n");
+
+    const pages = paginateForDialog(block, 50, 6);
+
+    expect(pages.length).toBeGreaterThan(1);
+    expect(content(pages)).toBe(compact(block));
+    expect(pages[0]?.split("\n")[0]).toBe("[GIT-WORKTREE-SCOPE]");
+    for (const page of pages.slice(1)) {
+      expect(page.split("\n")[0]).toBe("[GIT-WORKTREE-SCOPE] (cont.)");
+    }
+    for (const path of paths) expect(pages.join("\n")).toContain(path);
+    expect(pages.join("\n")).toContain("deltaObservedPathsOmitted=3");
+    expect(pages.join("\n")).toContain("noDeltaObservedPaths=src/no-delta.ts");
+    for (const page of pages) expect(rows(page, 50)).toBeLessThanOrEqual(6);
+  });
   it("splits for a narrow width", () => {
     const block = gapBlock("GAP-01", "OBSERVED_GAP", 30, 2);
     const pages = paginateForDialog(block, 20, 10);

@@ -173,11 +173,11 @@ function takeRows(text: string, rows: number, width: number): [string, string] {
 
 /**
  * Splits text into pages for a Dialog that can neither scroll nor grow. Display only: no character
- * of the text is dropped or reordered; the only additions are "<GAP id> <class> (cont.)" headings on
- * the continuation pages of a split GAP block. A block (heading line + lines indented by two spaces)
- * is kept together when it fits one page; otherwise it is split between its lines, and a single line
- * larger than a page is split by characters. Each page stays within `maxLines` ESTIMATED rows
- * (characters / width), including the continuation heading when one is added.
+ * of the text is dropped or reordered; the only additions are continuation headings on split GAP or
+ * Worktree blocks. A block (heading line + lines indented by two spaces) is kept together when it fits
+ * one page; otherwise it is split between its lines, and a single line larger than a page is split by
+ * characters. Each page stays within `maxLines` ESTIMATED rows (characters / width), including the
+ * continuation heading when one is added.
  */
 export function paginateForDialog(text: string, width: number, maxLines: number): string[] {
   const w = Math.max(1, Math.floor(width));
@@ -188,7 +188,7 @@ export function paginateForDialog(text: string, width: number, maxLines: number)
     const last = blocks[blocks.length - 1];
     if (line.startsWith("  ") && last !== undefined) last.lines.push(line);
     else {
-      const match = /^\[GAP-\d+\] \S+/u.exec(line);
+      const match = /^(\[GAP-\d+\] \S+|\[GIT-WORKTREE-SCOPE\])/u.exec(line);
       blocks.push({ lines: [line], contHeading: match === null ? null : `${match[0]} (cont.)`, placed: false });
     }
   }
