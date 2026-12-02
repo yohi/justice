@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [6.2.0](https://github.com/yohi/justice/compare/v6.1.0...v6.2.0) (2026-12-02)
+
+
+### Features
+
+* add native S4 advisory TUI commands ([0b30536](https://github.com/yohi/justice/commit/0b3053631d8ca5d0c2b0171cecee5a9547e932ba))
+* expose S4 advisory RPC and status snapshot ([e8492c0](https://github.com/yohi/justice/commit/e8492c01574e95e765f33cc8619b78519599efa9))
+* show S4 advisory commands in native TUI ([3dce790](https://github.com/yohi/justice/commit/3dce79000289e4e87add5807c07a24d88fa67d74))
+
+
+### Bug Fixes
+
+* **s4:** make context guidance publication generation-safe ([ca62fdc](https://github.com/yohi/justice/commit/ca62fdcc7f74242d51cfb3bf781a6b87d15339cb))
+* **s4:** mutation採番をコントローラー共通の単調連番に変更 ([2ee7ffc](https://github.com/yohi/justice/commit/2ee7ffcee7e5427f6e127462d78fd939198df237))
+* **s4:** STATUS共通文言で状態とモデル設定の時点を区別 ([ca7e3c2](https://github.com/yohi/justice/commit/ca7e3c275f17af297bbea4e8960d856c7590eac3))
+
 ## [6.1.0](https://github.com/yohi/justice/compare/v6.0.0...v6.1.0) (2026-12-01)
 
 
