@@ -1,6 +1,6 @@
-# B1 Native Capability — 部分調査記録
+# B1 Native Capability — 最終限定調査記録
 
-状態: **PARTIAL_COMPLETION**。調査基準は Justice `0b3053631d8ca5d0c2b0171cecee5a9547e932ba`、OpenCode 2.3.2。新規Runtime実証は未実施。これはB2以降の実行承認ではない。
+状態: **FINAL_CHECKPOINT / PARTIAL_EVIDENCE**。調査基準は Justice `0b3053631d8ca5d0c2b0171cecee5a9547e932ba`、最終実証開始HEAD `1787614a91de3a3e4a65b43d2d945472b3999fcb`、OpenCode 2.3.2。限定実証は実行したが、観測Pluginを確認できずCapability成立証拠は取得できなかった。これはB2以降の実行承認ではない。
 
 ## 証拠と環境
 
@@ -10,7 +10,7 @@
 - `docs/superpowers/acceptance/justice-v6-s5-host-acceptance-record.md` §4は、固定2.3.2・隔離Mockの単一Sessionで `session.get` と3ページの `session.messages` を観測した記録。子への帰属、全Invocation、現在のServer plugin domainを証明しない。
 - `spikes/child-session-correlation/README.md` は1.18.29の旧hook/APIでの観測であり、2.3.2の証拠として転用しない。既存S5/T6 Mock資産の再利用評価と、未完成の適応手順は `docs/superpowers/plans/2026-11-30-justice-v6-s4-capability-aware-orchestration.md` Task 1にある。
 - ホストRuntimeは2.3.2で、バイナリSHA-256は `e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad` と過去記録に一致。既存devcontainerのグローバルRuntimeは1.18.29、plugin SDKは2.3.2。OwnerのD-B1-01はB1のホスト隔離Mock実証を許可し、通常の製品検証はdevcontainerで行う。
-- 隔離の予備確認として、bubblewrapのuser/net/pid/ipc名前空間を作成し、HOMEをマスクした。新しいnetwork namespaceのインターフェイスは `lo` のみ、外部IPへの接続はnetwork unreachable。これはMock通信、全Credential/ソケットの不可視性、B1検証ハーネス全体の隔離を証明しない。Native Runtime・Mock Provider・モデル要求は起動していない。
+- 前回の隔離予備確認ではNative Runtime・Mock Provider・モデル要求を起動していなかった。今回の実証とその限界は末尾の最終限定実証に記す。
 - Issue #357/#413/#388、PR #434、Design §5、Plan B1を照合。PR-A mergeは指定masterと一致。古いIssue本文の未承認記載は今回のOwner指示でB1のみ承認されたことと区別する。
 
 ## C1–C4 matrix
@@ -53,7 +53,7 @@ R06 `correlateExecution` は観測済み親callのchild IDとchildのparent ID�
 
 - C1/C2がPASS_BOUNDEDでないためB2/B3/B4 HOLD。PR-B全体はREADYではない。
 - Fixtureの肯定例をNative観測から構築できないため、肯定例を捏造せず、B1指定のRED/GREEN fixtureテストは未作成。既存Synthetic FixtureはRuntime証拠ではない。
-- 追加mount、Runtime install、Volume変更を実行せず、新規Native実証は未実施。既存のV2 Mock資産は旧用途に固定され、B1用の完成済みdriverではない。予備確認だけではCredential/ソケット分離とMock以外への要求禁止を実証できず、モデル要求を開始しなかった。新規観測がないためC1/C2の成立・不成立そのものは判定できない。
+- 以前のcheckpointでは追加mount、Runtime install、Volume変更を実行せず、新規Native実証も未実施だった。今回の限定実証結果は下記参照。
 
 ## 検証結果
 
@@ -82,3 +82,31 @@ R06 `correlateExecution` は観測済み親callのchild IDとchildのparent ID�
 | `bun run build` | FAIL: typecheckと同じTypeScriptエラー。 |
 
 D-B1-03によりMarkdown調査記録のみを納品対象とする。製品検証FAILは解消済みと主張しない。既存HOME、共有Volume、依存、製品sourceおよび永続Runtime設定は変更しない。
+
+## D-B1-04〜07 最終限定実証
+
+Ownerはホスト隔離Mock、最小ドライバー、3優先ケース、無関係なSDK型是正の延期、最終checkpointを承認。今回の製品コマンドは再実行していない。Runtime `2.3.2` の実行ファイルdigestは上記と一致。
+
+一時ドライバーは既存S5/T6のMock HTTP/SSE形式を参考に、固定Runtimeと決定的OpenAI互換Loopback Mock、公開tool hook登録Plugin、公開Session APIの限定取得を組み合わせた。製品distには依存しない。概略の再現条件: bubblewrap user/net/pid/ipc namespace、`/usr`, `/lib`, `/lib64`, `/bin` と固定Runtimeのみread-only、専用一時領域のみ書込み可、空のHOME・XDG各領域、空の環境から必要値とダミー認証のみ設定、合成Project/Session/Message。親の合成入力からMockが `subagent` tool callを送る方式であり、Nativeの子ID・結果はMockが捏造しない。
+
+事前ゲート: interfaceは `lo` のみ、外部IP接続は `ENETUNREACH`、同一namespace内loopback socketのlisten/connect成功、Host HOMEと `/run/user` 不可視、余分なFDを閉鎖。MockとRuntimeは同じnetwork namespaceで起動し、Mockはloopbackに限定。ネットワーク上の外部Providerへの経路はない。実Credentialや通常OpenCode設定・Session履歴をsandboxへマウントしていない。Mockログイン情報は合成値のみ。観測PluginはHookから識別子・phase・statusと構造化child ID候補のみ一時記録する設計。
+
+| ケース | 結果 | 最小化した観測・制約 |
+|---|---|---|
+| CASE-01 新規Child | NOT_VERIFIED | 初回およびハーネス診断追加後の1回の再試行はともに `NO_SUBAGENT_AFTER`。各回Mock request 4件、Mock側にはsubagent toolが掲載されていた。再試行時、公開plugin一覧に観測Pluginのactive確認は得られず、Hook記録も得られなかった。親子ID、after metadata、location、子event、Native Assistant Messageは未取得。Mock側のtool掲載をNative委譲の成立に昇格しない。 |
+| CASE-02 完了後再利用 | NOT_EXECUTED | CASE-01の検証済みchild IDがない。旧履歴除外・Invocation境界はUNKNOWN。 |
+| CASE-03 実行中追加委譲 | NOT_EXECUTED | CASE-01の検証済みchildおよび実行状態がない。合流や個別event帰属はUNKNOWN。 |
+
+CASE-01の失敗はハーネス/Plugin確認不足であり、Native Capabilityの不成立や公開契約の欠如の証明ではない。再試行は1回のみ、追加のC3/C4専用ケースなし。停止後に両一時領域を削除し、RuntimeとMockはsandbox PID namespace終了前に停止した。生Prompt・会話・raw payload・Credentialを証拠として残していない。
+
+### 設計適合性と判断
+
+固定版の静的実装によればsubagentはbackgroundでchild再利用が可能で、稼働中childへの追加入力は現在の処理に合流し得る。今回この挙動自体はRuntimeで観測できなかった。Session関係、親の委譲call、実行区間、個別event所属、複数Invocationの混在は別の事実であり、前者から後者を推論しない。C1〜C4は上記のとおりすべて `NOT_VERIFIED`。`proveInvocation`、`belongsToInvocation`、`readInvocationMessages` の条件は満たされずUNKNOWN。`subscribeTools` と `readSession` の宣言・既存限定証拠を新規観測の成功と混同しない。
+
+| 選択肢 | 実用性・安全性・費用・設計影響 |
+|---|---|
+| A CURRENT_DESIGN | 正確なInvocation別帰属に最も整合するが、必要な証拠は未取得。費用と成立性は未確定。現行設計の変更不要だがB2開始条件は未達。 |
+| B BOUNDED_SESSION_OBSERVATION | 新規child等に限定し、再利用・並行・追加委譲をUNKNOWNとする候補。実用範囲や安全なepoch切り分けは未実証。設計変更・費用判断が必要で今回採択しない。 |
+| C HOLD | 誤帰属を避け、追加費用を抑える。P1/P3は利用できない。現行設計と開始条件を維持。 |
+
+**推奨: C HOLD。** 現在の証拠はAの成立もBの安全な限定範囲も証明しないため。これはNativeに実現可能性がないという判定ではない。B2/B3/B4はHOLD、PR-B全体はREADYではない。B1は最終checkpointで終了し、追加作業・設計変更の開始はOwner判断とする。
