@@ -884,11 +884,14 @@ function installRpc(sdk:Sdk){
   });
   Object.assign(sdk.context.session,{get:async(i:{sessionID:string})=>({id:i.sessionID}),synthetic:vi.fn(async()=>undefined),prompt:vi.fn(async()=>undefined)});
   const call=async(command:string,sessionID:string):Promise<string>=>{
+    return (await callResponse(command,sessionID)).text;
+  };
+  const callResponse=async(command:string,sessionID:string):Promise<{outcome:string;text:string}>=>{
     const r=await handlers.execute?.({command,sessionID,directory:'/nonexistent/justice-v2-daily'});
     if(r===undefined)throw Error('advisory rpc not registered');
-    return r.text;
+    return r;
   };
-  return {call,registered,disposed};
+  return {call,callResponse,registered,disposed};
 }
 
 describe('V2 wiring: opt-in Daily registration',()=>{
@@ -925,6 +928,24 @@ describe('V2 wiring: opt-in Daily registration',()=>{
     if(typeof cleanup!=='function')throw Error('cleanup missing');
     await cleanup();
     expect(sdk.log).toContain('dispose:advisory-rpc');
+  });
+
+  it('returns the appended Worktree section through the existing justice-report RPC response',async()=>{
+    const sdk=makeSdk();
+    const rpc=installRpc(sdk);
+    const cleanup=await createJusticeV2Plugin({
+      createAdapter:fakeAdapter,
+      createDailyRuntime:async()=>({state:'OFF',reason:'NOT_OPTED_IN'}),
+    }).setup(sdk.context as never);
+
+    expect((await rpc.callResponse('justice-on','session-advisory')).outcome).toBe('OK');
+    const response=await rpc.callResponse('justice-report','session-advisory');
+    expect(Object.keys(response)).toEqual(['outcome','text']);
+    expect(response.outcome).toBe('OK');
+    expect(response.text).toMatch(/reasons=.*\n\[GIT-WORKTREE-SCOPE\]/su);
+    expect(response.text).not.toContain('/nonexistent/justice-v2-daily');
+    if(typeof cleanup!=='function')throw Error('cleanup missing');
+    await cleanup();
   });
 
   it.each(['APPROVAL_INVALID','TIMEOUT'] as const)(

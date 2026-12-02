@@ -21,8 +21,21 @@ import {
   type EpochSnapshot,
 } from "../../src/runtime/daily-advisory-session";
 
-function git(head: string, files: Record<string, string>, unsafeDropped = 0): GitSnapshot {
-  return { state: "OK", head, files: new Map(Object.entries(files)), unsafeDropped };
+type TestGitSnapshot = Extract<GitSnapshot, { state: "OK" }> & { worktreeRoot?: string };
+
+function git(
+  head: string,
+  files: Record<string, string>,
+  unsafeDropped = 0,
+  worktreeRoot?: string,
+): TestGitSnapshot {
+  return {
+    state: "OK",
+    head,
+    files: new Map(Object.entries(files)),
+    unsafeDropped,
+    ...(worktreeRoot === undefined ? {} : { worktreeRoot }),
+  };
 }
 
 describe("computeTouchedPaths", () => {
@@ -332,6 +345,279 @@ describe("buildAdvisoryReport", () => {
     expect(r2).toEqual(r1);
     expect(JSON.stringify([s, [...(now as { files: Map<string, string> }).files]])).toBe(before);
   });
+
+  it.each([
+    {
+      name: "foreign activity",
+      flags: { foreignActivity: true },
+      reason: "FOREIGN_ACTIVITY",
+    },
+    {
+      name: "another ON session",
+      flags: { otherOnSessions: true },
+      reason: "OTHER_SESSION_ON",
+    },
+  ])("evaluates Worktree Scope for comparable Git despite $name", ({ flags, reason }) => {
+    const planPath = "docs/superpowers/plans/p.md";
+    const baseline = git("h1", {}, 0, "/repo");
+    const report = buildAdvisoryReport(
+      snap({ baseline, ...flags }),
+      git("h1", { "src/new.ts": "new" }, 0, "/repo"),
+      ["src/**"],
+      {
+        planPath,
+        planStructure: { create: ["src/new.ts"], modify: [], test: [], acCount: 0 },
+      },
+    );
+
+    expect(report.gitWorktreeScope).toMatchObject({
+      observationUnit: "GIT_WORKTREE",
+      scope: { state: "EVALUATED", comparison: "WITHIN_SCOPE", changedPathCount: 1 },
+      createEvidence: {
+        state: "EVALUATED",
+        deltaObservedPaths: ["src/new.ts"],
+        noDeltaObservedPaths: [],
+      },
+    });
+    expect(report.scope).toBe("UNKNOWN");
+    expect(report.changeSet.attribution).toBe("UNKNOWN");
+    expect(report.changeSet.touchedCount).toBe(1);
+    expect(report.reasons).toEqual([reason]);
+    expect(report.gap.map((entry) => entry.id)).toEqual(["GAP-01", "GAP-02", "GAP-03", "GAP-04", "GAP-05"]);
+    expect(report.gap[1]).toMatchObject({
+      classification: "UNKNOWN",
+      reasonCode: "CHANGESET_NOT_ATTRIBUTED",
+    });
+    expect(report).toMatchObject({
+      schemaVersion: "justice-daily-advisory-report-v3",
+      advisoryOnly: true,
+      formalVerdict: "UNKNOWN",
+      ownerAuthorityStatus: "NOT_PROVEN",
+      coverageCompleteness: "NOT_ESTABLISHED",
+      taskBoundary: "UNKNOWN",
+    });
+  });
+
+  it("keeps ordinary Session attribution and Scope when both comparisons agree", () => {
+    const sessions = createAdvisorySessions();
+    sessions.turnOn("s", git("h1", {}, 0, "/repo"));
+    const report = buildAdvisoryReport(
+      sessions.snapshot("s"),
+      git("h1", { "src/new.ts": "new" }, 0, "/repo"),
+      ["src/**"],
+      {
+        planPath: "docs/superpowers/plans/p.md",
+        planStructure: { create: ["src/new.ts"], modify: [], test: [], acCount: 0 },
+      },
+    );
+
+    expect(report.scope).toBe("WITHIN_SCOPE");
+    expect(report.changeSet.attribution).toBe("ATTRIBUTED");
+    expect(report.gitWorktreeScope?.scope).toMatchObject({
+      state: "EVALUATED",
+      comparison: "WITHIN_SCOPE",
+    });
+  });
+
+  it("reports bounded outside Worktree paths without making an authorization claim", () => {
+    const paths = Array.from({ length: 7 }, (_, index) => `outside/${index}.ts`);
+    const nowFiles = Object.fromEntries(paths.map((path) => [path, "changed"]));
+    const report = buildAdvisoryReport(
+      snap({ baseline: git("h1", {}, 0, "/repo") }),
+      git("h1", nowFiles, 0, "/repo"),
+      ["src/**"],
+      { planPath: "docs/superpowers/plans/p.md" },
+    );
+
+    expect(report.gitWorktreeScope?.scope).toEqual({
+      state: "EVALUATED",
+      comparison: "OUTSIDE_SCOPE",
+      changedPathCount: 7,
+      outsidePaths: [
+        "outside/0.ts",
+        "outside/1.ts",
+        "outside/2.ts",
+        "outside/3.ts",
+        "outside/4.ts",
+      ],
+      outsidePathsOmitted: 2,
+    });
+    expect(report.formalVerdict).toBe("UNKNOWN");
+    expect(report.advisoryOnly).toBe(true);
+    expect(report.ownerAuthorityStatus).toBe("NOT_PROVEN");
+  });
+
+  it.each([
+    {
+      name: "an unavailable baseline",
+      baseline: { state: "UNAVAILABLE" } as GitSnapshot,
+      now: git("h1", {}, 0, "/repo"),
+      reasonCode: "GIT_UNAVAILABLE",
+    },
+    {
+      name: "an unavailable current snapshot",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: { state: "UNAVAILABLE" } as GitSnapshot,
+      reasonCode: "GIT_UNAVAILABLE",
+    },
+    {
+      name: "a changed HEAD",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: git("h2", { "src/new.ts": "new" }, 0, "/repo"),
+      reasonCode: "HEAD_CHANGED",
+    },
+    {
+      name: "a dropped unsafe path",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: git("h1", {}, 1, "/repo"),
+      reasonCode: "UNSAFE_PATH_DROPPED",
+    },
+    {
+      name: "an unhashable path",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: git("h1", { "src/new.ts": "UNREADABLE" }, 0, "/repo"),
+      reasonCode: "UNHASHABLE_PATH",
+    },
+    {
+      name: "an invalid path delta",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: git("h1", { "src/bad*name.ts": "new" }, 0, "/repo"),
+      reasonCode: "CHANGESET_INVALID",
+    },
+  ])("returns Worktree UNKNOWN for $name", ({ baseline, now, reasonCode }) => {
+    const report = buildAdvisoryReport(snap({ baseline }), now, ["src/**"], {
+      planPath: "docs/superpowers/plans/p.md",
+      planStructure: { create: ["src/new.ts"], modify: [], test: [], acCount: 0 },
+    });
+
+    expect(report.gitWorktreeScope?.scope).toMatchObject({
+      state: "UNKNOWN",
+      comparison: "UNKNOWN",
+      reasonCode,
+    });
+    expect(report.gitWorktreeScope?.createEvidence).toMatchObject({ state: "UNKNOWN", reasonCode });
+  });
+
+  it.each([
+    {
+      name: "a missing baseline root",
+      baseline: git("h1", {}),
+      now: git("h1", { "src/new.ts": "new" }, 0, "/repo"),
+      reasonCode: "WORKTREE_IDENTITY_UNAVAILABLE",
+    },
+    {
+      name: "a missing current root",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: git("h1", { "src/new.ts": "new" }),
+      reasonCode: "WORKTREE_IDENTITY_UNAVAILABLE",
+    },
+    {
+      name: "a relative baseline root",
+      baseline: git("h1", {}, 0, "repo"),
+      now: git("h1", { "src/new.ts": "new" }, 0, "/repo"),
+      reasonCode: "WORKTREE_IDENTITY_UNAVAILABLE",
+    },
+    {
+      name: "a different current root",
+      baseline: git("h1", {}, 0, "/repo"),
+      now: git("h1", { "src/new.ts": "new" }, 0, "/other"),
+      reasonCode: "WORKTREE_MISMATCH",
+    },
+  ])("returns Worktree UNKNOWN for $name without exposing a root", ({ baseline, now, reasonCode }) => {
+    const report = buildAdvisoryReport(snap({ baseline }), now, ["src/**"], {
+      planPath: "docs/superpowers/plans/p.md",
+      planStructure: { create: ["src/new.ts"], modify: [], test: [], acCount: 0 },
+    });
+
+    expect(report.gitWorktreeScope?.scope).toMatchObject({
+      state: "UNKNOWN",
+      comparison: "UNKNOWN",
+      reasonCode,
+    });
+    expect(JSON.stringify(report)).not.toContain("/repo");
+    expect(JSON.stringify(report)).not.toContain("/other");
+  });
+
+  it("keeps pre-ON unchanged paths distinct from changed, removed, and added path deltas", () => {
+    const report = buildAdvisoryReport(
+      snap({
+        baseline: git(
+          "h1",
+          {
+            "src/pre-on.ts": "same",
+            "src/old-name.ts": "old",
+            "src/restored.ts": "before",
+          },
+          0,
+          "/repo",
+        ),
+      }),
+      git(
+        "h1",
+        {
+          "src/pre-on.ts": "same",
+          "src/new-name.ts": "new",
+          "src/restored.ts": "after",
+        },
+        0,
+        "/repo",
+      ),
+      ["src/**"],
+      {
+        planPath: "docs/superpowers/plans/p.md",
+        planStructure: {
+          create: ["src/pre-on.ts", "src/old-name.ts", "src/new-name.ts", "src/restored.ts"],
+          modify: [],
+          test: [],
+          acCount: 0,
+        },
+      },
+    );
+
+    expect(report.gitWorktreeScope?.createEvidence).toEqual({
+      state: "EVALUATED",
+      deltaObservedPaths: ["src/old-name.ts", "src/new-name.ts", "src/restored.ts"],
+      deltaObservedPathsOmitted: 0,
+      noDeltaObservedPaths: ["src/pre-on.ts"],
+      noDeltaObservedPathsOmitted: 0,
+    });
+  });
+
+  it("keeps GAP-02 UNKNOWN while separately reporting Create-path deltas", () => {
+    const report = buildAdvisoryReport(
+      snap({ foreignActivity: true, baseline: git("h1", {}, 0, "/repo") }),
+      git("h1", { "src/new.ts": "new" }, 0, "/repo"),
+      ["src/**"],
+      {
+        planPath: "docs/superpowers/plans/p.md",
+        planStructure: { create: ["src/new.ts"], modify: [], test: [], acCount: 0 },
+      },
+    );
+
+    expect(report.gap[1]).toMatchObject({
+      id: "GAP-02",
+      classification: "UNKNOWN",
+      reasonCode: "CHANGESET_NOT_ATTRIBUTED",
+    });
+    expect(report.gitWorktreeScope?.createEvidence).toMatchObject({
+      state: "EVALUATED",
+      deltaObservedPaths: ["src/new.ts"],
+    });
+  });
+
+  it("omits Worktree observations when there is no active epoch", () => {
+    const report = buildAdvisoryReport(
+      null,
+      git("h1", { "src/new.ts": "new" }, 0, "/repo"),
+      ["src/**"],
+      {
+        planPath: "docs/superpowers/plans/p.md",
+        planStructure: { create: ["src/new.ts"], modify: [], test: [], acCount: 0 },
+      },
+    );
+
+    expect(report).not.toHaveProperty("gitWorktreeScope");
+  });
 });
 
 describe("test observation (RC4)", () => {
@@ -474,6 +760,31 @@ describe("plan observation options (F-003)", () => {
 });
 
 describe("formatAdvisoryReport", () => {
+  const worktreeRoot = "/private/justice-worktree-root";
+  const planPath = "docs/superpowers/plans/current.md";
+  const planStructure = {
+    create: ["src/new.ts", "src/unchanged.ts"],
+    modify: [],
+    test: [],
+    acCount: 0,
+  };
+  const worktreeReport = (
+    baselineFiles: Record<string, string>,
+    currentFiles: Record<string, string>,
+    roots: readonly [string | undefined, string | undefined] = [worktreeRoot, worktreeRoot],
+    snapshotOptions: Partial<EpochSnapshot> = {},
+    createPaths: readonly string[] = planStructure.create,
+  ): ReturnType<typeof buildAdvisoryReport> =>
+    buildAdvisoryReport(
+      snap({
+        baseline: git("h1", baselineFiles, 0, roots[0]),
+        ...snapshotOptions,
+      }),
+      git("h1", currentFiles, 0, roots[1]),
+      ["src/**"],
+      { planPath, planStructure: { ...planStructure, create: createPaths } },
+    );
+
   it("renders boundary fields, wording and no paths", () => {
     const r = buildAdvisoryReport(
       snap({ truncated: true }),
@@ -490,6 +801,76 @@ describe("formatAdvisoryReport", () => {
     expect(text).not.toContain("/home/");
     expect(text).not.toContain("secret");
     expect(formatAdvisoryReport(r)).toBe(text);
+  });
+
+  it("appends the Worktree section after the exact existing report text", () => {
+    const report = worktreeReport({}, { "src/new.ts": "new" });
+    const legacyReport = Object.fromEntries(
+      Object.entries(report).filter(([key]) => key !== "gitWorktreeScope"),
+    ) as typeof report;
+    const legacyText = formatAdvisoryReport(legacyReport);
+    const text = formatAdvisoryReport(report);
+
+    expect(text.slice(0, legacyText.length)).toBe(legacyText);
+    expect(text.slice(legacyText.length)).toMatch(/^\n\[GIT-WORKTREE-SCOPE\]\n/u);
+    expect(text.match(/^\[GIT-WORKTREE-SCOPE\]$/gmu)).toHaveLength(1);
+  });
+
+  it("formats observed delta, no delta, and unknown comparison as distinct advisory states", () => {
+    const observed = worktreeReport({}, { "src/new.ts": "new" });
+    const noDelta = worktreeReport({ "src/unchanged.ts": "same" }, { "src/unchanged.ts": "same" });
+    const unknown = worktreeReport({}, { "src/new.ts": "new" }, [undefined, worktreeRoot]);
+
+    const observedText = formatAdvisoryReport(observed);
+    const noDeltaText = formatAdvisoryReport(noDelta);
+    const unknownText = formatAdvisoryReport(unknown);
+    expect(observedText).toContain("scope.state=EVALUATED comparison=WITHIN_SCOPE changedPathCount=1");
+    expect(noDeltaText).toContain("scope.state=EVALUATED comparison=NO_DELTA_OBSERVED changedPathCount=0");
+    expect(unknownText).toContain("scope.state=UNKNOWN comparison=UNKNOWN reasonCode=WORKTREE_IDENTITY_UNAVAILABLE");
+    expect(observedText).toContain("deltaObservedPathsOmitted=0");
+    expect(observedText).toContain("noDeltaObservedPath=src/unchanged.ts");
+    expect(observedText).toContain("noDeltaObservedPathsOmitted=0");
+    for (const text of [observedText, noDeltaText, unknownText]) {
+      expect(text).toContain(
+        "limits=Git path-set comparison only; no Session/Task/Agent/person attribution; file existence, Task outcome, authorization, and verdict are not established.",
+      );
+      expect(text).not.toMatch(/file (?:is )?absent|task failed|authorization violation/iu);
+    }
+  });
+
+  it("does not attribute Worktree paths to a Session, Task, Agent or person", () => {
+    const report = worktreeReport({}, { "src/new.ts": "new" }, undefined, {
+      foreignActivity: true,
+    });
+    const text = formatAdvisoryReport(report);
+    const worktreeSection = text.slice(text.indexOf("[GIT-WORKTREE-SCOPE]"));
+
+    expect(report.scope).toBe("UNKNOWN");
+    expect(report.changeSet.attribution).toBe("UNKNOWN");
+    expect(worktreeSection).toContain("no Session/Task/Agent/person attribution");
+    expect(worktreeSection).not.toMatch(/\b(?:attributedTo|author|sessionId|taskId|agentId)=/iu);
+  });
+
+  it("does not render absolute Worktree roots", () => {
+    const report = worktreeReport({}, { "src/new.ts": "new" });
+    const text = formatAdvisoryReport(report);
+
+    expect(text).toContain("src/new.ts");
+    expect(text).not.toContain(worktreeRoot);
+  });
+
+  it("bounds each displayed Worktree path list and reports the omitted count", () => {
+    const createPaths = Array.from({ length: 8 }, (_, i) => `src/new-${i}.ts`);
+    const currentFiles = Object.fromEntries(createPaths.map((path) => [path, "changed"]));
+    const report = worktreeReport({}, currentFiles, undefined, {}, createPaths);
+    const text = formatAdvisoryReport(report);
+    const worktreeSection = text.slice(text.indexOf("[GIT-WORKTREE-SCOPE]"));
+
+    for (const path of createPaths.slice(0, 5)) expect(worktreeSection).toContain(`deltaObservedPath=${path}`);
+    expect(worktreeSection).toContain("deltaObservedPathsOmitted=3");
+    expect(worktreeSection).not.toContain(`deltaObservedPath=${createPaths[5]}`);
+    expect(worktreeSection).toContain("noDeltaObservedPath=NONE");
+    expect(worktreeSection).toContain("noDeltaObservedPathsOmitted=0");
   });
 });
 
@@ -568,6 +949,7 @@ describe("createAdvisoryGitPort", () => {
     const s = await port.snapshot(signal);
     expect(s.state).toBe("OK");
     if (s.state !== "OK") return;
+    expect(s).toMatchObject({ worktreeRoot: "/repo" });
     expect(s.head).toBe("abc123def456abc123def456abc123def456abcd");
     expect([...s.files.keys()].sort()).toEqual(["a.ts", "b.ts"]);
     expect(s.files.get("a.ts")).toMatch(/^[0-9a-f]{64}$/);

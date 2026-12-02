@@ -7,10 +7,16 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import * as fsPromises from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { inspectChangeSet, compareCandidatePaths } from "../core/s1c/path-rules";
 import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import { buildGapAnalysis, type GapEntry } from "../core/daily-advisory/gap";
+import {
+  buildGitWorktreeScopeObservation,
+  type GitWorktreeScopeObservation,
+  type WorktreeGitDelta,
+  type WorktreePlanStatus,
+} from "../core/daily-advisory/worktree-scope";
 import type { PlanTasks } from "../core/daily-advisory/plan-tasks";
 import type { PlanStructure } from "../core/daily-advisory/classify";
 import type { EpochSnapshot } from "./daily-advisory-session";
@@ -21,6 +27,8 @@ export type GitSnapshot =
       head: string;
       files: ReadonlyMap<string, string>;
       unsafeDropped: number;
+      /** Internal identity for comparing snapshots from the same Git worktree. Never report it. */
+      worktreeRoot?: string;
     }>
   | Readonly<{ state: "UNAVAILABLE"; reason?: GitUnavailableReason }>;
 
@@ -116,6 +124,8 @@ export type AdvisoryReport = Readonly<{
     touchedCount: number;
     preOnDirtyCount: number;
   }>;
+  /** Independent Git worktree comparison; absent when there is no active epoch. */
+  gitWorktreeScope?: GitWorktreeScopeObservation;
   reasons: ReadonlyArray<AdvisoryReason>;
   /** Advisory GAP diagnostics (always five entries); observation-only, never a verdict. */
   gap: ReadonlyArray<GapEntry>;
@@ -156,7 +166,16 @@ function narrowBaseline(value: unknown): GitSnapshot | null {
     if (typeof k !== "string" || typeof v !== "string") valid = false;
   });
   if (!valid) return null;
-  return { state: "OK", head, files: view as ReadonlyMap<string, string>, unsafeDropped };
+  const worktreeRoot = value["worktreeRoot"];
+  return {
+    state: "OK",
+    head,
+    files: view as ReadonlyMap<string, string>,
+    unsafeDropped,
+    ...(typeof worktreeRoot === "string" && worktreeRoot.includes("\0") === false && isAbsolute(worktreeRoot)
+      ? { worktreeRoot }
+      : {}),
+  };
 }
 
 function hasUnreadable(files: ReadonlyMap<string, string>): boolean {
@@ -195,6 +214,39 @@ export function computeTouchedPaths(
 ): readonly string[] | null {
   if (baseline.state !== "OK" || nowGit.state !== "OK") return null;
   return touchedPathsForOk(baseline, nowGit);
+}
+
+function deriveWorktreeDelta(
+  baseline: GitSnapshot | null,
+  nowGit: GitSnapshot,
+  touchedPaths: ReadonlyArray<string> | null,
+): WorktreeGitDelta {
+  if (baseline === null) return { state: "UNKNOWN", reasonCode: "BASELINE_UNAVAILABLE" };
+  if (baseline.state !== "OK" || nowGit.state !== "OK") {
+    return { state: "UNKNOWN", reasonCode: "GIT_UNAVAILABLE" };
+  }
+  if (baseline.head !== nowGit.head) return { state: "UNKNOWN", reasonCode: "HEAD_CHANGED" };
+  if (baseline.unsafeDropped > 0 || nowGit.unsafeDropped > 0) {
+    return { state: "UNKNOWN", reasonCode: "UNSAFE_PATH_DROPPED" };
+  }
+  if (hasUnreadable(baseline.files) || hasUnreadable(nowGit.files)) {
+    return { state: "UNKNOWN", reasonCode: "UNHASHABLE_PATH" };
+  }
+  if (touchedPaths === null) return { state: "UNKNOWN", reasonCode: "CHANGESET_INVALID" };
+  if (
+    typeof baseline.worktreeRoot !== "string" ||
+    !isAbsolute(baseline.worktreeRoot) ||
+    baseline.worktreeRoot.includes("\0") ||
+    typeof nowGit.worktreeRoot !== "string" ||
+    !isAbsolute(nowGit.worktreeRoot) ||
+    nowGit.worktreeRoot.includes("\0")
+  ) {
+    return { state: "UNKNOWN", reasonCode: "WORKTREE_IDENTITY_UNAVAILABLE" };
+  }
+  if (baseline.worktreeRoot !== nowGit.worktreeRoot) {
+    return { state: "UNKNOWN", reasonCode: "WORKTREE_MISMATCH" };
+  }
+  return { state: "AVAILABLE", touchedPaths };
 }
 
 const SEQUENCE_CAP = 16;
@@ -308,6 +360,7 @@ export function buildAdvisoryReport(
   let touchedCount = 0;
   let preOnDirtyCount = 0;
   let touched: ReadonlyArray<string> = [];
+  let worktreeTouched: ReadonlyArray<string> | null = null;
 
   if (baseline === null) {
     add("BASELINE_UNAVAILABLE");
@@ -341,6 +394,7 @@ export function buildAdvisoryReport(
       attributable = false;
     } else {
       touched = inspected.touchedPaths;
+      worktreeTouched = inspected.touchedPaths;
       touchedCount = touched.length;
       preOnDirtyCount = computed.preOn;
     }
@@ -371,6 +425,23 @@ export function buildAdvisoryReport(
         : planOptions.planPath !== undefined && planScope !== null && planScope.length > 0
           ? "SINGLE"
           : "NONE";
+  const worktreePlanStatus: WorktreePlanStatus =
+    planOptions.planUnresolved === true
+      ? "UNRESOLVED"
+      : planOptions.planIncomplete === true
+        ? "INCOMPLETE"
+        : planOptions.planAmbiguous === true
+          ? "AMBIGUOUS"
+          : planOptions.planPath !== undefined
+            ? "SINGLE"
+            : "NONE";
+  const gitWorktreeScope = buildGitWorktreeScopeObservation({
+    planStatus: worktreePlanStatus,
+    ...(planOptions.planPath !== undefined ? { planPath: planOptions.planPath } : {}),
+    planScope,
+    planStructure: planOptions.planStructure ?? null,
+    git: deriveWorktreeDelta(baseline, nowGit, worktreeTouched),
+  });
   const gap = buildGapAnalysis({
     planStatus,
     ...(planStatus === "SINGLE" && planOptions.planPath !== undefined
@@ -403,6 +474,7 @@ export function buildAdvisoryReport(
       touchedCount,
       preOnDirtyCount,
     }),
+    gitWorktreeScope,
     reasons: Object.freeze(reasons),
     gap,
   });
@@ -440,11 +512,79 @@ function formatGap(entry: GapEntry): string[] {
   return [`[${entry.id}] ${entry.classification} - ${entry.category}`, ...gapDetailLines(entry)];
 }
 
+const WORKTREE_DISPLAY_PATH_LIMIT = 5;
+
+function formatWorktreePaths(
+  pathLabel: string,
+  omittedLabel: string,
+  paths: readonly string[],
+  omitted: number,
+): string[] {
+  const sample = paths.slice(0, WORKTREE_DISPLAY_PATH_LIMIT);
+  const safePaths = sample
+    .map((path) => normalizeSafeRelativePath(path))
+    .filter((path): path is string => path !== null);
+  const omittedCount =
+    omitted + (paths.length - sample.length) + (sample.length - safePaths.length);
+  return [
+    ...(safePaths.length === 0
+      ? [`  ${pathLabel}=NONE`]
+      : safePaths.map((path) => `  ${pathLabel}=${path}`)),
+    `  ${omittedLabel}=${omittedCount}`,
+  ];
+}
+
+function formatWorktreeScope(observation: GitWorktreeScopeObservation): string[] {
+  const { scope, createEvidence } = observation;
+  const lines = [
+    "[GIT-WORKTREE-SCOPE]",
+    `  observationUnit=${observation.observationUnit}`,
+    scope.state === "EVALUATED"
+      ? `  scope.state=EVALUATED comparison=${scope.comparison} changedPathCount=${scope.changedPathCount}`
+      : `  scope.state=${scope.state} comparison=${scope.comparison} reasonCode=${scope.reasonCode}`,
+  ];
+  if (scope.state === "EVALUATED") {
+    lines.push(
+      ...formatWorktreePaths(
+        "outsidePath",
+        "outsidePathsOmitted",
+        scope.outsidePaths ?? [],
+        scope.outsidePathsOmitted ?? 0,
+      ),
+    );
+  }
+  lines.push(
+    createEvidence.state === "EVALUATED"
+      ? "  createEvidence.state=EVALUATED"
+      : `  createEvidence.state=${createEvidence.state} reasonCode=${createEvidence.reasonCode}`,
+  );
+  if (createEvidence.state === "EVALUATED") {
+    lines.push(
+      ...formatWorktreePaths(
+        "deltaObservedPath",
+        "deltaObservedPathsOmitted",
+        createEvidence.deltaObservedPaths,
+        createEvidence.deltaObservedPathsOmitted,
+      ),
+      ...formatWorktreePaths(
+        "noDeltaObservedPath",
+        "noDeltaObservedPathsOmitted",
+        createEvidence.noDeltaObservedPaths,
+        createEvidence.noDeltaObservedPathsOmitted,
+      ),
+    );
+  }
+  lines.push(
+    "  limits=Git path-set comparison only; no Session/Task/Agent/person attribution; file existence, Task outcome, authorization, and verdict are not established.",
+  );
+  return lines;
+}
+
 export function formatAdvisoryReport(report: AdvisoryReport): string {
   const gaps = [...report.gap].sort(
     (left, right) => GAP_DISPLAY_ORDER[left.classification] - GAP_DISPLAY_ORDER[right.classification],
   );
-  return [
+  const lines = [
     "Justice Daily Advisory report (Advisory only; not a formal verdict)",
     `state=${report.state} formalVerdict=${report.formalVerdict} ownerAuthorityStatus=${report.ownerAuthorityStatus}`,
     `coverageCompleteness=${report.coverageCompleteness} trustLevel=${report.trustLevel} taskBoundary=${report.taskBoundary}`,
@@ -456,7 +596,9 @@ export function formatAdvisoryReport(report: AdvisoryReport): string {
         : ""),
     `scope=${report.scope} changeSet=${report.changeSet.attribution} (touched=${report.changeSet.touchedCount}, preOnDirty=${report.changeSet.preOnDirtyCount})`,
     `reasons=${report.reasons.length === 0 ? "NONE" : report.reasons.join(",")}`,
-  ].join("\n");
+  ];
+  if (report.gitWorktreeScope !== undefined) lines.push(...formatWorktreeScope(report.gitWorktreeScope));
+  return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -886,7 +1028,7 @@ export function createAdvisoryGitPort(
         if (statusAfter !== status || headAfter.trim() !== head)
           return unavailable("SNAPSHOT_UNSTABLE");
         if (interrupted()) return unavailable(interruptionReason());
-        return Object.freeze({ state: "OK", head, files, unsafeDropped });
+        return Object.freeze({ state: "OK", head, files, unsafeDropped, worktreeRoot: top });
       } catch (error) {
         if (
           isTimeoutError(error) ||
