@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import packageJson from "../../package.json";
 import { createJusticeV2Plugin, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
 
 const candidate = { provider: "fixture", model: "model", billingRef: "budget" };
@@ -126,7 +127,7 @@ describe("S4 plugin request and lifecycle boundaries", () => {
     expect((await h.s4("justice-s4-on", "parent")).outcome).toBe("OK");
     const on = await h.s4("justice-s4-status", "parent");
     expect(on.text).toContain("state=ON");
-    expect(on.text).toContain("version 6.1.0");
+    expect(on.text).toContain(`version ${packageJson.version})`);
     expect(await h.guidance("parent")).not.toContain("STATUS");
     await h.dispose();
   });
