@@ -42,7 +42,10 @@ export interface AdvisoryTuiContext {
     rpc(definition: typeof S4_RPC_DEFINITION): {
       execute(
         input: S4RpcRequest,
-        options?: { readonly signal?: AbortSignal },
+        options?: {
+          readonly signal?: AbortSignal;
+          readonly location?: { readonly directory: string };
+        },
       ): Promise<unknown>;
     };
   };
@@ -647,7 +650,10 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           try {
             const raw = await ctx.client
               .rpc(S4_RPC_DEFINITION)
-              .execute(request, { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) });
+              .execute(request, {
+                signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+                location: { directory: request.directory },
+              });
             response = parseS4RpcResponse(raw);
           } catch {
             transportFailed = true; // timeout or transport failure: state UNKNOWN, never retried.

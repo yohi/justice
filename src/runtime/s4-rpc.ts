@@ -57,7 +57,7 @@ export const S4_RPC_DEFINITION = Object.freeze({
         type: "object",
         properties: {
           command: { type: "string", enum: [...S4_COMMAND_NAMES] },
-          sessionID: { type: "string", minLength: 1, maxLength: MAX_SESSION_ID, pattern: "^[A-Za-z0-9_-]+$" },
+          sessionID: { type: "string", minLength: 1, maxLength: MAX_SESSION_ID },
           directory: { type: "string", minLength: 1, maxLength: MAX_DIRECTORY },
         },
         required: ["command", "sessionID", "directory"],

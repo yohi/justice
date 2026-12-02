@@ -182,6 +182,7 @@ describe("S4 native TUI commands", () => {
       await h.command(name).run();
       expect(h.execute).toHaveBeenCalledTimes(1);
       expect(h.execute.mock.calls[0]?.[0]).toEqual({ command: name, sessionID: SID, directory: DIR });
+      expect(h.execute.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ location: { directory: DIR } }));
       expect(h.rpcFactory).toHaveBeenCalledTimes(1);
       expect(h.rpcFactory).toHaveBeenCalledWith(S4_RPC_DEFINITION);
     }
