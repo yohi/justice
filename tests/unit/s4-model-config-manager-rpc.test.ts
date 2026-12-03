@@ -349,6 +349,15 @@ describe("save", () => {
       expect(save).not.toHaveBeenCalled();
     });
 
+    it("invalidates the earlier token as soon as a newer preview arrives, even if that preview is rejected", async () => {
+      const { h, save } = capable();
+      const token = await previewToken(h);
+      const bad = await h.handle({ ...REQ, op: "preview", draft: addAlias("x2"), baseRevision: "0".repeat(64) });
+      expect(bad).toMatchObject({ outcome: "REJECTED", reason: "STALE_REVISION" });
+      expect(await h.handle({ ...REQ, op: "save", token })).toEqual({ outcome: "REJECTED", reason: "TOKEN_INVALID" });
+      expect(save).not.toHaveBeenCalled();
+    });
+
     it("rejects when the saved revision changed after the preview", async () => {
       const { h, save } = capable();
       const token = await previewToken(h);

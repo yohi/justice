@@ -464,6 +464,7 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
   }
 
   async function preview(request: Extract<ManagerRequest, { op: "preview" }>, order: number): Promise<ManagerResponse> {
+    dropTokens(request.sessionID); // a newer preview (even one that fails) supersedes every earlier token of the session
     const result = await deps.store.preview(request.draft, request.baseRevision, deps.legacySpecified);
     const gone = stale(request.sessionID, order);
     if (gone !== undefined) return gone;
@@ -476,7 +477,6 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
     }
     const p = result.value;
     let token: string | undefined;
-    dropTokens(request.sessionID); // a newer preview supersedes every earlier token of the session
     if (deps.store.capability.save) {
       pruneTokens();
       token = newToken();
