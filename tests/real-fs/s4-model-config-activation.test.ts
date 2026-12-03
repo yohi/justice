@@ -125,6 +125,20 @@ describe("S4 model configuration activation (real FS)", () => {
     expect(await readCurrentRevision(port)).toEqual({ state: "ABSENT" });
   });
 
+  it("a dangling global opencode symlink is never absent: no legacy fallback (CONTEXT_UNAVAILABLE)", async () => {
+    await rm(join(repo, ".opencode"), { recursive: true });
+    await rm(join(xdg, "opencode"), { recursive: true });
+    await symlink(join(base, "missing-target"), join(xdg, "opencode"));
+    const port = portFor();
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+    expect(await port.read("project")).toEqual({ kind: "absent" });
+    let legacyCalls = 0;
+    const legacy = { kind: "valid" as const, build: async () => { legacyCalls++; throw new Error("legacy must not be built"); } };
+    expect(reason(await loadActivationInput({ ...deps(port), legacy }))).toBe("CONTEXT_UNAVAILABLE");
+    expect(legacyCalls).toBe(0);
+    expect((await readCurrentRevision(port)).state).toBe("UNKNOWN");
+  });
+
   it("rejects roots outside the verified boundary and symlink escapes (never absent)", async () => {
     const outside = join(base, "outside");
     await mkdir(join(outside, ".opencode"), { recursive: true });

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { S4MultiInput } from "../../src/core/s4-guidance";
 import { formatS4MultiGuidance } from "../../src/core/s4-guidance";
 import type { ConfigReason } from "../../src/core/s4-model-config/schema";
@@ -372,6 +372,54 @@ describe("Location / project root verification", () => {
     const deniedPort = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: denied });
     expect((await deniedPort.read("global")).kind).toBe("unavailable");
     expect(reads).toEqual([]);
+  });
+
+  describe("Global opencode directory: absent only when the entry itself is verified missing", () => {
+    const env = { home: "/home/u", xdgConfigHome: "/cfg" };
+    const errno = (code: string): Error => Object.assign(new Error(code), { code });
+    const globalPort = (ops: ConfigFsOps) => createNodeConfigReadPort({ location: location(), env, ops });
+    const UNAVAILABLE = { kind: "unavailable", reason: "READ_UNAVAILABLE" };
+    const dangling = (): ConfigFsOps => memFs({ ...verifiedNodes, "/cfg/opencode": "symlink" }, { "/cfg/opencode": "/nowhere" });
+    const parentOnly = { "/repo": "dir", "/repo/.git": "dir", "/cfg": "dir" } as Record<string, Node>;
+
+    it("missing directory under a verified parent is absent", async () => {
+      expect(await globalPort(memFs(parentOnly)).read("global")).toEqual({ kind: "absent" });
+    });
+
+    it("dangling symlink (realpath ENOENT, lstat succeeds) is READ_UNAVAILABLE", async () => {
+      expect(await globalPort(dangling()).read("global")).toEqual(UNAVAILABLE);
+    });
+
+    it("lstat/realpath contradiction (realpath ENOENT, lstat sees a directory) is READ_UNAVAILABLE", async () => {
+      const ops: ConfigFsOps = { ...memFs({ ...parentOnly, "/cfg/opencode": "dir" }), realpath: async (p) => { if (p === "/cfg/opencode") throw errno("ENOENT"); return p; } };
+      expect(await globalPort(ops).read("global")).toEqual(UNAVAILABLE);
+    });
+
+    it("ELOOP, EACCES, and a non-directory are READ_UNAVAILABLE", async () => {
+      for (const code of ["ELOOP", "EACCES"]) {
+        const ops: ConfigFsOps = { ...memFs(parentOnly), realpath: async (p) => { if (p === "/cfg/opencode") throw errno(code); return p; } };
+        expect([code, await globalPort(ops).read("global")]).toEqual([code, UNAVAILABLE]);
+      }
+      expect(await globalPort(memFs({ ...parentOnly, "/cfg/opencode": "file" })).read("global")).toEqual(UNAVAILABLE);
+    });
+
+    it("a healthy symlink resolving to a directory is still readable", async () => {
+      const ops = memFs({ ...parentOnly, "/real": "dir", "/real/justice.jsonc": "file" }, { "/cfg/opencode": "/real" });
+      expect((await globalPort(ops).read("global")).kind).toBe("present");
+    });
+
+    it("dangling global + absent project never falls back to legacy (CONTEXT_UNAVAILABLE)", async () => {
+      const build = vi.fn(async () => legacyInput);
+      const port = globalPort(dangling());
+      expect(await port.read("project")).toEqual({ kind: "absent" });
+      expect(failure(await loadActivationInput(deps(port, { legacy: { kind: "valid", build } })))).toBe("CONTEXT_UNAVAILABLE");
+      expect(build).not.toHaveBeenCalled();
+    });
+
+    it("dangling global + absent project: current revision is UNKNOWN, not absent", async () => {
+      const revision = await readCurrentRevision(globalPort(dangling()));
+      expect(revision.state).toBe("UNKNOWN");
+    });
   });
 });
 

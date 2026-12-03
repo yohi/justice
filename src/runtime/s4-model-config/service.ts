@@ -256,8 +256,15 @@ async function readGlobal(directory: string, ops: ConfigFsOps): Promise<ReadResu
     root = await ops.realpath(directory);
   } catch (error) {
     if (!isEnoent(error)) return unavailable("READ_UNAVAILABLE");
-    // `opencode` directory missing: absent only when its parent is a verified directory.
+    // realpath ENOENT also happens for a dangling symlink: absent only when the entry itself is
+    // verified missing (lstat ENOENT) and its parent is a verified directory.
     try {
+      try {
+        await ops.lstat(directory);
+        return unavailable("READ_UNAVAILABLE");
+      } catch (entryError) {
+        if (!isEnoent(entryError)) return unavailable("READ_UNAVAILABLE");
+      }
       const parent = await ops.lstat(await ops.realpath(dirname(directory)));
       return parent.isDirectory() ? ABSENT : unavailable("READ_UNAVAILABLE");
     } catch {
