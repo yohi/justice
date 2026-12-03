@@ -1,6 +1,7 @@
 import { Model } from "@opencode/plugin";
 import { s4IdSchema } from "../../core/s4-registry";
-import type { ConcreteModel, ConfigResult, ParseConcrete } from "../../core/s4-model-config/schema";
+import type { ConfigResult } from "../../core/s4-model-config/schema";
+import type { ConcreteModel, ParseConcrete } from "../../core/s4-model-config/resolve-config";
 
 const invalid = (): ConfigResult<never> => Object.freeze({ ok: false as const, reason: "INVALID_MODEL_REF" as const });
 

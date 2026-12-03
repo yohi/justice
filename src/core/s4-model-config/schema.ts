@@ -13,12 +13,7 @@ export type ConfigResult<T> =
   | Readonly<{ ok: true; value: T }>
   | Readonly<{ ok: false; reason: ConfigReason; at?: string }>;
 
-/**
- * Minimal canonical definition of the concrete model shape and injected parser type.
- * Task 2 takes these over (resolve-config.ts) and this module re-exports from there.
- */
-export type ConcreteModel = Readonly<{ provider: string; model: string; variant?: string }>;
-export type ParseConcrete = (ref: string) => ConfigResult<ConcreteModel>;
+export type { ConcreteModel, ParseConcrete } from "./resolve-config";
 
 export const CONFIG_LIMITS = Object.freeze({
   maxFileBytes: 256 * 1024,
