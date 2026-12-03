@@ -218,6 +218,32 @@ describe("compileConfig: shared Category (design 7.1 CANDIDATE_EXCLUDED)", () =>
     expect(reason(effective({ ...raw, policy: { ...raw.policy, models: withoutB } }))).toBe("POLICY_REFERENCE_MISSING");
   });
 
+  it("Policy-allowed model unused by any chain and absent from catalog is excluded, not config-wide invalid", () => {
+    const raw = standardRaw({
+      policy: {
+        models: { ...policyModels(), "provider-c/model-c": { billingRef: "subscription-c", availability: "AVAILABLE" } },
+        agents: {
+          worker: { models: ["provider-a/model-a", "provider-a/model-a#high", "provider-b/model-b", "provider-c/model-c"], categories: ["implementation", "architecture"] },
+          reviewer: { models: ["provider-b/model-b"], categories: ["review"] },
+        },
+      },
+    });
+    const multi = ok(compile(raw, native({ catalog: [A] })));
+    const has = (list: readonly { provider: string }[]): boolean => list.some((c) => c.provider === "provider-c");
+    expect(has(multi.base.catalog)).toBe(false);
+    expect(has(multi.base.agents.find((a) => a.agent === "worker")?.allowed ?? [])).toBe(false);
+    expect(entry(multi, "agentOnly")).toMatchObject({ state: "CANDIDATE_ONLY", candidate: cA });
+  });
+
+  it("policy.agents ref truly absent from policy.models is still POLICY_REFERENCE_MISSING", () => {
+    const cfg = ok(effective(standardRaw()));
+    const broken: EffectiveConfig = {
+      ...cfg,
+      policy: { ...cfg.policy, agents: { ...cfg.policy.agents, worker: { models: ["provider-c/model-c"], categories: ["implementation"] } } },
+    };
+    expect(compileConfig(broken, native())).toEqual({ ok: false, reason: "POLICY_REFERENCE_MISSING", at: "policy.agents.worker.models" });
+  });
+
   it("compile itself re-checks Policy references (defensive, never fabricates a candidate)", () => {
     const cfg = ok(effective(standardRaw()));
     const withoutB: Record<string, { billingRef: string; availability: Availability }> = { ...policyModels() };

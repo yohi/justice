@@ -64,6 +64,7 @@ export function compileConfig(config: EffectiveConfig, native: NativeSnapshot): 
 
 function profileId(prefix: string, id: string, seen: Set<string>, path: ReadonlyArray<string>): string {
   const out = `${prefix}${id}`;
+  // The collision branch is defensive and unreachable for valid input: distinct `a:`/`c:` prefixes over unique map keys.
   if (!s4IdSchema.safeParse(out).success || seen.has(out)) abort("STRUCTURE_INVALID", path);
   seen.add(out);
   return out;
@@ -115,7 +116,14 @@ function compile(config: EffectiveConfig, native: NativeSnapshot): S4MultiInput 
   const policyAgents = config.policy.agents ?? {};
   const allowedOf = (id: string): readonly Candidate[] => {
     const entry = Object.hasOwn(policyAgents, id) ? policyAgents[id] : undefined;
-    return Object.freeze((entry?.models ?? []).map((ref) => candidates.get(ref) ?? abort("POLICY_REFERENCE_MISSING", ["policy", "agents", id, "models"])));
+    return Object.freeze((entry?.models ?? []).flatMap((ref) => {
+      const c = candidates.get(ref);
+      if (c !== undefined) return [c];
+      // Defined in Global Policy but unused by any chain and absent from the Native catalog:
+      // CANDIDATE_EXCLUDED (7.1), it could never pass the catalog filter. Only a truly missing Policy entry is config-wide.
+      if (Object.hasOwn(policyModels, ref)) return [];
+      return abort("POLICY_REFERENCE_MISSING", ["policy", "agents", id, "models"]);
+    }));
   };
   for (const id of Object.keys(policyAgents)) allowedOf(id);
 
