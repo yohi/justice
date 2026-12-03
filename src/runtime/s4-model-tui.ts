@@ -207,9 +207,18 @@ export function renderManual(preview: PreviewData): readonly string[] {
     "",
   ];
   for (const step of preview.manual) {
-    lines.push(step.action === "REMOVE" ? `  REMOVE  ${step.path}` : `  SET     ${step.path} = ${step.json ?? ""}`);
+    const at = JSON.stringify(step.segments); // key path as segments: an id may contain dots, slashes or colons
+    if (step.action === "REMOVE") lines.push(`  REMOVE  ${at}`);
+    else if (step.incomplete === true || step.json === undefined) lines.push(`  SET     ${at} = (value too large to show completely: NOT a usable instruction; use a smaller draft)`);
+    else lines.push(`  SET     ${at} = ${step.json}`);
+    if (step.omittedKeys !== undefined) lines.push(`          (${step.omittedKeys.join(", ")} is not displayed: enter your own value)`);
   }
-  lines.push("", "Keep comments and other content as they are; edit only the keys above.", NEXT_ON);
+  lines.push(
+    "",
+    "Keep comments and other content as they are; edit only the keys above.",
+    "Manual edits are NOT protected by an atomic compare-and-swap: if the file changes after this was computed, re-run Preview.",
+    NEXT_ON,
+  );
   return lines;
 }
 
@@ -379,14 +388,27 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         if (read === undefined) return;
         const draft = emptyDraft("global");
         let lastPreview: PreviewData | undefined;
+        // Revision the current (non-empty) draft was made against. A draft is never rebased onto a newer one.
+        let draftBase: string | undefined;
 
         const reload = async (): Promise<boolean> => {
+          lastPreview = undefined; // a Preview/Manual Edit Guidance is never reused across a reload (even a failed one)
           const next = await load();
           if (next === undefined) return false;
           read = next;
+          if (draft.edits.length === 0) draftBase = undefined;
+          else if (draftBase !== next.revision?.combined) {
+            draft.edits.length = 0;
+            draft.policyConfirmed = false;
+            draftBase = undefined;
+            await note("Justice Model Manager", "The saved configuration changed after this draft was made. The unsaved draft was discarded (it is never applied to a newer revision automatically); make the edits again.");
+          }
           return true;
         };
-        const dirty = (): void => { lastPreview = undefined; };
+        const dirty = (): void => {
+          lastPreview = undefined;
+          draftBase = draft.edits.length === 0 ? undefined : draftBase ?? read?.revision?.combined;
+        };
 
         // ---- model selection ---------------------------------------------------------------
         const aliasIds = (): readonly string[] => {
@@ -479,17 +501,19 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         const draftPut = (kind: Kind, id: string, profile: string | undefined): Extract<ConfigEdit, { kind: "put" }> | undefined =>
           draft.edits.find((e): e is Extract<ConfigEdit, { kind: "put" }> => e.kind === "put" && e.section === kind && e.id === id && e.profile === profile);
 
+        // Non-model attributes come only from the edit target layer: the existing draft, else the saved
+        // definition of the same scope/profile/section/id. Never from the effective configuration (which
+        // merges other layers/profiles), and nothing is created for a brand-new definition.
         const extras = (kind: Kind, id: string, profile: string | undefined): Record<string, unknown> => {
-          const put = draftPut(kind, id, profile)?.def as { categories?: unknown; agent?: unknown } | undefined;
+          if (kind === "modelAliases") return {};
+          const drafted = draftPut(kind, id, profile)?.def as { categories?: unknown; agent?: unknown } | undefined;
+          const saved = drafted !== undefined || read === undefined ? undefined : layerDefs(read, draft.scope, kind, profile).find((d) => d.id === id);
           if (kind === "agents") {
-            const cats = Array.isArray(put?.categories) ? (put.categories as string[]) : read?.effective?.agents.find((a) => a.id === id)?.categories ?? [];
-            return cats.length === 0 ? {} : { categories: [...cats] };
+            const cats = drafted !== undefined ? drafted.categories : saved?.categories;
+            return Array.isArray(cats) && cats.length > 0 ? { categories: [...(cats as string[])] } : {};
           }
-          if (kind === "categories") {
-            const agent = typeof put?.agent === "string" ? put.agent : read?.effective?.categories.find((c) => c.id === id)?.agent;
-            return agent === undefined ? {} : { agent };
-          }
-          return {};
+          const agent = drafted !== undefined ? drafted.agent : saved?.agent;
+          return typeof agent === "string" ? { agent } : {};
         };
 
         const setModels = (kind: Kind, id: string, profile: string | undefined, models: readonly string[]): void => {
@@ -758,6 +782,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         };
 
         const manualGuidance = async (): Promise<void> => {
+          if (lastPreview?.scope !== draft.scope) lastPreview = undefined;
           if (lastPreview === undefined && draft.edits.length > 0) await previewFlow();
           if (lastPreview === undefined) {
             await view("Manual Edit Guidance", [

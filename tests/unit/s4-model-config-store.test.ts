@@ -146,13 +146,43 @@ describe("store.preview — JSONC range edits", () => {
     expect(after.replaceAll("\r\n", "")).not.toContain("\n");
   });
 
+  it("keeps manual-edit key paths unambiguous for ids containing dots, slashes and colons (F-003)", async () => {
+    const { store } = harness({ global: enc(GLOBAL) });
+    const rev = await revisionOf(store);
+    const id = "a.b:c/d";
+    const added = await ok(await store.preview(putAlias(id, { model: "p/big" }), rev, false));
+    expect(added.manual[0]).toEqual({ target: "global", action: "SET", segments: ["modelAliases", id], json: '{"model":"p/big"}' });
+    const nested = await ok(await store.preview({ scope: "global", edits: [{ kind: "put", section: "agents", profile: "e.co", id: "w.x", def: { model: "p/big" } }] }, rev, false));
+    expect(nested.manual[0]?.segments).toEqual(["profiles", "e.co", "agents", "w.x"]);
+    const removed = await ok(await store.preview({ scope: "global", edits: [{ kind: "remove", section: "modelAliases", id: "spare" }] }, rev, false));
+    expect(removed.manual[0]?.segments).toEqual(["modelAliases", "spare"]);
+  });
+
+  it("never shows a truncated manual JSON value and never shows a billingRef placeholder (F-003)", async () => {
+    const models = Array.from({ length: 16 }, (_, i) => `p${i}/` + "m".repeat(250));
+    const policy = models.map((m) => `"${m}": { "billingRef": "b", "availability": "AVAILABLE" }`).join(", ");
+    const text = `{ "schemaVersion": 1, "requests": { "r": { "agent": "worker" } }, "agents": { "worker": { "model": "p/small" } }, "policy": { "models": { "p/small": { "billingRef": "b", "availability": "AVAILABLE" }, ${policy} } } }\n`;
+    const { store } = harness({ global: enc(text) });
+    const rev = await revisionOf(store);
+    const big = await ok(await store.preview(putAlias("long", { models }), rev, false));
+    expect(big.manual[0]).toEqual({ target: "global", action: "SET", segments: ["modelAliases", "long"], incomplete: true });
+    expect(big.manual[0]?.json).toBeUndefined();
+    const edit = { kind: "policyModel", op: "put", ref: "p/new", billingRef: "budget", availability: "UNKNOWN" } as const;
+    const pol = await ok(await store.preview({ scope: "global", edits: [{ ...edit, ref: "p/new" }], policyConfirmed: true }, rev, false));
+    const step = pol.manual[0];
+    expect(step?.omittedKeys).toEqual(["billingRef"]);
+    expect(JSON.stringify(step)).not.toContain("budget");
+    expect(JSON.stringify(step)).not.toContain("<billingRef>");
+    expect(JSON.parse(step?.json ?? "null")).toEqual({ availability: "UNKNOWN" });
+  });
+
   it("removes a whole line-definition as a pure deletion; removing a missing target is rejected", async () => {
     const { store } = harness({ global: enc(GLOBAL) });
     const rev = await revisionOf(store);
     const removed = await ok(await store.preview({ scope: "global", edits: [{ kind: "remove", section: "modelAliases", id: "spare" }] }, rev, false));
     expect(dec(removed.after)).toBe(GLOBAL.replace('    "spare": { "model": "p/big" },\n', ""));
     expect(removed.changes[0]?.change).toBe("REMOVED");
-    expect(removed.manual[0]).toEqual({ target: "global", action: "REMOVE", path: "modelAliases.spare" });
+    expect(removed.manual[0]).toEqual({ target: "global", action: "REMOVE", segments: ["modelAliases", "spare"] });
     const missing = await store.preview({ scope: "global", edits: [{ kind: "remove", section: "agents", id: "ghost" }] }, rev, false);
     expect(missing).toMatchObject({ ok: false, reason: "TARGET_NOT_FOUND" });
     // Alias @fast is still referenced by `review`: the effective result is invalid and never silently accepted.

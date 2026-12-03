@@ -140,7 +140,7 @@ export type PreviewReason =
   | "TARGET_NOT_FOUND" | "EDIT_FAILED" | "EDIT_TOUCHED_OTHER_CONTENT";
 
 export type ChangeKind = "ADDED" | "REPLACED" | "REMOVED" | "UNCHANGED";
-export type EditChange = Readonly<{ edit: ConfigEdit; path: string; change: ChangeKind }>;
+export type EditChange = Readonly<{ edit: ConfigEdit; path: string; segments: ReadonlyArray<string>; change: ChangeKind }>;
 export type EffectiveChange = Readonly<{
   kind: "alias" | "agent" | "category";
   id: string;
@@ -150,10 +150,14 @@ export type EffectiveChange = Readonly<{
 export type ManualStep = Readonly<{
   target: ConfigScope;
   action: "SET" | "REMOVE";
-  /** Dotted key path (bounded ids only). */
-  path: string;
-  /** Compact JSON of the value to write (billingRef redacted); absent for REMOVE. */
+  /** Key path as unambiguous segments (an id may itself contain dots, slashes or colons). */
+  segments: ReadonlyArray<string>;
+  /** Complete compact JSON of the value to write (billingRef redacted); absent for REMOVE or when `incomplete`. */
   json?: string;
+  /** True when the value is too large to show completely: the step is NOT a usable edit instruction. */
+  incomplete?: true;
+  /** Keys deliberately left out of `json` (never displayed); the user supplies their own real value. */
+  omittedKeys?: ReadonlyArray<"billingRef">;
 }>;
 
 /** Server-owned. Never handed to the Client as-is: the RPC projects `changes`, `effectiveChanges` and `manual` only. */
@@ -404,7 +408,7 @@ function applyDraftText(original: string, draft: ModelConfigDraft): Applied | Pr
       if (value === undefined && !present) return "TARGET_NOT_FOUND";
       text = value === undefined ? removeAt(text, path) : setAt(text, path, value, style);
       const change: ChangeKind = value === undefined ? "REMOVED" : present ? "REPLACED" : "ADDED";
-      changes.push(Object.freeze({ edit, path: dotted(path), change }));
+      changes.push(Object.freeze({ edit, path: dotted(path), segments: Object.freeze([...path]), change }));
     }
   } catch {
     return "EDIT_FAILED";
@@ -448,14 +452,20 @@ function effectiveChanges(before: EffectiveConfig | undefined, after: EffectiveC
   return Object.freeze(out);
 }
 
+const MANUAL_JSON_MAX = 4096;
+
 function manualSteps(scope: ConfigScope, changes: readonly EditChange[]): readonly ManualStep[] {
   return Object.freeze(
     changes.map((c): ManualStep => {
       const edit = c.edit;
       const value = editValue(edit);
-      if (value === undefined) return Object.freeze({ target: scope, action: "REMOVE" as const, path: c.path });
-      const shown = isRecord(value) && "billingRef" in value ? { ...value, billingRef: "<billingRef>" } : value;
-      return Object.freeze({ target: scope, action: "SET" as const, path: c.path, json: JSON.stringify(shown).slice(0, 4096) });
+      if (value === undefined) return Object.freeze({ target: scope, action: "REMOVE" as const, segments: c.segments });
+      const redacted = isRecord(value) && "billingRef" in value;
+      const shown = redacted ? Object.fromEntries(Object.entries(value).filter(([k]) => k !== "billingRef")) : value;
+      const omittedKeys = redacted ? { omittedKeys: Object.freeze(["billingRef" as const]) } : {};
+      const json = JSON.stringify(shown);
+      if (json.length > MANUAL_JSON_MAX) return Object.freeze({ target: scope, action: "SET" as const, segments: c.segments, incomplete: true as const, ...omittedKeys });
+      return Object.freeze({ target: scope, action: "SET" as const, segments: c.segments, json, ...omittedKeys });
     }),
   );
 }

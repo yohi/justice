@@ -70,7 +70,7 @@ describe("TUI with the real Server manager", () => {
     const text = viewed(h);
     expect(text).toContain("ADDED    modelAliases.deep");
     expect(text).toContain("alias deep: (none) -> p/big#low");
-    expect(text).toContain('SET     modelAliases.deep = {"model":"p/big#low"}');
+    expect(text).toContain('SET     ["modelAliases","deep"] = {"model":"p/big#low"}');
     expect(text).toContain("Save is UNAVAILABLE");
     expect(text).toContain("Global — may affect other projects");
     expect(files.global).toBe(original);
@@ -86,7 +86,9 @@ describe("TUI with the real Server manager", () => {
     await h.command().run();
     const text = viewed(h);
     expect(text).toContain("ADDED    policy.models.p/big#high");
-    expect(text).toContain('SET     policy.models.p/big#high = {"billingRef":"<billingRef>","availability":"UNKNOWN"}');
+    expect(text).toContain('SET     ["policy","models","p/big#high"] = {"availability":"UNKNOWN"}')
+    expect(text).toContain("billingRef is not displayed: enter your own value")
+    expect(text).not.toContain("<billingRef>");
     expect(text).not.toContain("budget-1");
     expect(text).not.toContain("budget-secret");
     expect(h.log.confirms).toHaveLength(1);
@@ -102,21 +104,19 @@ describe("TUI with the real Server manager", () => {
     expect(h.rpcCalls.find((c) => c.input.op === "preview")?.input).toMatchObject({ draft: { scope: "project" } });
   });
 
-  it("reloads on STALE_REVISION, keeps the draft, and the next preview uses the new revision", async () => {
+  it("reloads on STALE_REVISION, discards the stale draft instead of rebasing it, and never reuses the old preview", async () => {
     const { h, files } = wire();
     h.typed("deep");
     h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back");
-    // First preview happens after an external edit; second after the automatic reload.
-    h.script(
-      (o) => { files.global = enc(GLOBAL + "// edited elsewhere\n"); return h.pick("preview")(o); },
-      "preview", () => undefined, "close",
-    );
+    h.script((o) => { files.global = enc(GLOBAL + "// edited elsewhere\n"); return h.pick("preview")(o); }, "manual", () => undefined, "close");
     await h.command().run();
     const previews = h.rpcCalls.filter((c) => c.input.op === "preview");
-    expect(previews).toHaveLength(2);
-    expect(previews[0]?.input.baseRevision).not.toBe(previews[1]?.input.baseRevision);
-    expect(h.log.alerts.map((a) => a.message).join(" ")).toContain("STALE_REVISION");
-    expect(h.rpcCalls.map((c) => c.input.op)).toEqual(["read", "preview", "read", "preview"]);
+    expect(previews).toHaveLength(1);
+    const alerts = h.log.alerts.map((a) => a.message).join(" ");
+    expect(alerts).toContain("STALE_REVISION");
+    expect(alerts).toContain("discarded");
+    expect(h.rpcCalls.map((c) => c.input.op)).toEqual(["read", "preview", "read"]);
+    expect(viewed(h)).not.toContain('SET     ["modelAliases","deep"]');
   });
 
   it("never offers Save and never sends a save request with the production store (read-only)", async () => {

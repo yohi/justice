@@ -55,7 +55,7 @@ const previewData = (over: Record<string, unknown> = {}): unknown => ({
   changes: [{ path: "modelAliases.deep", change: "ADDED" }],
   effectiveChanges: [{ kind: "alias", id: "deep", after: ["p/big#high"] }],
   profile: "standard", profileBefore: "standard",
-  manual: [{ target: "global", action: "SET", path: "modelAliases.deep", json: '{"model":"p/big#high"}' }],
+  manual: [{ target: "global", action: "SET", segments: ["modelAliases", "deep"], json: '{"model":"p/big#high"}' }],
   modified: true,
   capability: { read: true, preview: true, save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE", globalPolicyEdit: "CONFIRMATION_REQUIRED" },
   globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
@@ -179,7 +179,7 @@ describe("editing a draft and previewing", () => {
       expect(options.map((o) => o.value)).toContain("manual");
     }
     const viewed = h.log.selectOptions.flat().map((o) => o.title).join("\n");
-    expect(viewed).toContain("SET     modelAliases.deep");
+    expect(viewed).toContain('SET     ["modelAliases","deep"]');
     expect(viewed).toContain("Save is UNAVAILABLE");
     expect(h.rpcCalls.map((c) => c.input.op)).not.toContain("save");
     expect(h.remaining()).toEqual({ selects: 0, prompts: 0, confirms: 0 });
@@ -401,5 +401,151 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     expect(saveSpy).toHaveBeenCalledTimes(1);
     expect(h.log.alerts.map((a) => a.message).join(" ")).toContain("UNKNOWN");
     expect(h.rpcCalls.map((c) => c.input.op).slice(-1)).toEqual(["read"]);
+  });
+});
+
+describe("edit-target layer attributes (F-001)", () => {
+  // The effective configuration merges layers; its categories/agent must never leak into an edit of another layer.
+  const mixed = (): ReadData => readData({
+    layers: {
+      global: {
+        aliases: [], profiles: [{ id: "economy", aliases: [], agents: [], categories: [{ id: "review", models: ["p/small"] }] }], policy: [],
+        agents: [{ id: "worker", models: ["@fast"], categories: ["review"] }, { id: "bare", models: ["p/small"] }],
+        categories: [{ id: "review", models: ["p/small"], agent: "worker" }],
+      },
+      project: { aliases: [], agents: [{ id: "worker", models: ["p/small"], categories: ["other"] }], categories: [], profiles: [], policy: [] },
+    },
+    effective: {
+      profile: "standard", profileLayer: "implicit", aliases: [],
+      agents: [
+        { id: "worker", layer: "project", categories: ["other"], candidates: [{ model: "p/small", catalog: "ENABLED", availability: "AVAILABLE", agentPolicy: "ALLOWED" }] },
+        { id: "bare", layer: "global", categories: ["leak"], candidates: [{ model: "p/small", catalog: "ENABLED", availability: "AVAILABLE", agentPolicy: "ALLOWED" }] },
+      ],
+      categories: [{ id: "review", layer: "project", agent: "helper", candidates: [{ model: "p/small", catalog: "ENABLED", availability: "AVAILABLE" }] }],
+    },
+  });
+  const previewDef = (h: ReturnType<typeof createTuiHarness>, index = 0): unknown =>
+    (h.rpcCalls.filter((c) => c.input.op === "preview")[index]?.input as { draft: { edits: Array<{ def: unknown }> } }).draft.edits[0]?.def;
+
+  it("keeps the Global agent's own categories, not the effective (Project) ones", async () => {
+    const h = createTuiHarness({ server: server({}, mixed()) });
+    h.script("agents", "id:worker", "single", "native", "p", "big", "high", "back", "back", "preview", () => undefined, "close");
+    await open(h);
+    expect(previewDef(h)).toEqual({ model: "p/big#high", categories: ["review"] });
+  });
+
+  it("keeps the Global category's own agent, not the effective one", async () => {
+    const h = createTuiHarness({ server: server({}, mixed()) });
+    h.script("categories", "id:review", "single", "native", "p", "big", "high", "back", "back", "preview", () => undefined, "close");
+    await open(h);
+    expect(previewDef(h)).toEqual({ model: "p/big#high", agent: "worker" });
+  });
+
+  it("does not add categories from the effective configuration when the saved definition has none", async () => {
+    const h = createTuiHarness({ server: server({}, mixed()) });
+    h.script("agents", "id:bare", "single", "native", "p", "big", "high", "back", "back", "preview", () => undefined, "close");
+    await open(h);
+    expect(previewDef(h)).toEqual({ model: "p/big#high" });
+  });
+
+  it("does not copy the base layer's agent into a profile overlay of the same category", async () => {
+    const h = createTuiHarness({ server: server({}, mixed()) });
+    h.script("profiles", "p:economy", "categories", "id:review", "single", "native", "p", "big", "high", "back", "back", "back", "preview", () => undefined, "close");
+    await open(h);
+    const edit = (h.rpcCalls.find((c) => c.input.op === "preview")?.input as { draft: { edits: Array<Record<string, unknown>> } }).draft.edits[0];
+    expect(edit).toMatchObject({ section: "categories", profile: "economy", id: "review", def: { model: "p/big#high" } });
+    expect(edit?.def).not.toHaveProperty("agent");
+  });
+
+  it("keeps the attributes of an existing draft when the model is changed again, and builds a new definition without any", async () => {
+    const h = createTuiHarness({ server: server({}, mixed()) });
+    h.typed("fresh");
+    h.script(
+      "agents", "id:worker", "single", "native", "p", "big", "high", "single", "native", "p", "small", "back", "back",
+      "categories", "new", "single", "native", "p", "big", "high", "back", "back",
+      "preview", () => undefined, "close",
+    );
+    await open(h);
+    const edits = (h.rpcCalls.find((c) => c.input.op === "preview")?.input as { draft: { edits: Array<{ id: string; def: unknown }> } }).draft.edits;
+    expect(edits.find((e) => e.id === "worker")?.def).toEqual({ model: "p/small", categories: ["review"] });
+    expect(edits.find((e) => e.id === "fresh")?.def).toEqual({ model: "p/big#high" });
+  });
+});
+
+describe("Preview and Manual Edit Guidance across reloads and draft changes (F-002)", () => {
+  const BUILD = ["modelAliases", "new", "single", "native", "p", "big", "high", "back", "back"] as const;
+  const countOf = (h: ReturnType<typeof createTuiHarness>, text: string): number =>
+    h.log.selectOptions.flat().filter((o) => o.title.includes(text)).length;
+  const ops = (h: ReturnType<typeof createTuiHarness>): string[] => h.rpcCalls.map((c) => String(c.input.op));
+  /** read #1 has revision A, every later read has revision B. */
+  const moving = (): ReturnType<typeof server> => {
+    let reads = 0;
+    return server({ read: () => { reads += 1; return ok(readData(reads === 1 ? {} : { revision: { global: "x".repeat(64), project: "y".repeat(64), combined: "b".repeat(64) } })); } });
+  };
+
+  it("makes the old Preview unusable after a Reload that observes another revision, and drops the stale draft", async () => {
+    const h = createTuiHarness({ server: moving() });
+    h.typed("deep");
+    h.script(...BUILD, "preview", () => undefined, "reload", "manual", () => undefined, "close");
+    await open(h);
+    expect(ops(h)).toEqual(["read", "preview", "read"]);
+    expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(1); // only the first Preview, never after the Reload
+    expect(h.log.alerts.map((a) => a.message).join(" ")).toContain("discarded");
+  });
+
+  it("does not reuse the old Preview after a Reload of the same revision: guidance is re-validated by the Server", async () => {
+    const h = createTuiHarness({ server: server() });
+    h.typed("deep");
+    h.script(...BUILD, "preview", () => undefined, "reload", "manual", () => undefined, () => undefined, "close");
+    await open(h);
+    expect(ops(h)).toEqual(["read", "preview", "read", "preview"]);
+    expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(3); // preview, re-preview, guidance
+  });
+
+  it("does not show the old Preview when the Reload itself fails", async () => {
+    let reads = 0;
+    const h = createTuiHarness({ server: server({ read: () => { reads += 1; return reads === 1 ? ok(readData()) : { outcome: "UNAVAILABLE", reason: "READ_UNAVAILABLE" }; } }) });
+    h.typed("deep");
+    h.script(...BUILD, "preview", () => undefined, "reload", "manual", () => undefined, () => undefined, "close");
+    await open(h);
+    expect(ops(h)).toEqual(["read", "preview", "read", "preview"]);
+    expect(h.log.alerts.map((a) => a.message).join(" ")).toContain("could not read");
+  });
+
+  it("invalidates the Preview when the draft changes", async () => {
+    const h = createTuiHarness({ server: server() });
+    h.typed("deep", "second");
+    h.script(...BUILD, "preview", () => undefined, "modelAliases", "new", "single", "native", "p", "small", "back", "back", "manual", () => undefined, () => undefined, "close");
+    await open(h);
+    expect(ops(h)).toEqual(["read", "preview", "preview"]);
+  });
+
+  it("invalidates the Preview when the save target changes", async () => {
+    const h = createTuiHarness({ server: server() });
+    h.typed("deep");
+    h.answer(true);
+    h.script(...BUILD, "preview", () => undefined, "scope", "project", "manual", () => undefined, "close");
+    await open(h);
+    expect(ops(h)).toEqual(["read", "preview"]);
+    expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(1);
+  });
+
+  it("invalidates the Preview on Discard", async () => {
+    const h = createTuiHarness({ server: server() });
+    h.typed("deep");
+    h.answer(true);
+    h.script(...BUILD, "preview", () => undefined, "discard", "manual", () => undefined, "close");
+    await open(h);
+    expect(ops(h)).toEqual(["read", "preview"]);
+    expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(1);
+  });
+
+  it("states that manual edits are not protected by an atomic compare-and-swap", async () => {
+    const h = createTuiHarness({ server: server() });
+    h.typed("deep");
+    h.script(...BUILD, "preview", () => undefined, "manual", () => undefined, "close");
+    await open(h);
+    expect(h.log.selectOptions.flat().some((o) => o.title.includes("NOT protected by an atomic compare-and-swap"))).toBe(true);
+    expect(ops(h)).not.toContain("save");
   });
 });

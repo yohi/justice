@@ -191,7 +191,7 @@ describe("preview", () => {
     expect(r.data).toMatchObject({
       kind: "preview", scope: "global", modified: true, globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
       changes: [{ path: "modelAliases.deep", change: "ADDED" }],
-      manual: [{ target: "global", action: "SET", path: "modelAliases.deep", json: '{"model":"p/big"}' }],
+      manual: [{ target: "global", action: "SET", segments: ["modelAliases", "deep"], json: '{"model":"p/big"}' }],
     });
     expect(r.data).not.toHaveProperty("token");
     expect(JSON.stringify(r)).not.toContain("secret-budget");
