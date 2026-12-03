@@ -1,5 +1,6 @@
 import { s4IdSchema, type Candidate } from "./s4-registry";
 import { resolveRequest, validateRequestBase, type RequestInput, type Resolution } from "./s4-resolution";
+import type { SourceProjection } from "./s4-model-config/resolve-config";
 
 const notice = "Advisory only; not authorization or proof of native executability.";
 
@@ -26,12 +27,16 @@ export type S4NamedRequest = Readonly<{
   allowFallback?: boolean;
 }>;
 export type S4NativeModel = Readonly<{ provider: string; model: string; variant?: string }>;
+/** Model configuration metadata recorded at activation (new format only); never read by guidance/resolution. */
+export type ModelConfigMeta = Readonly<{ profile: string; revision: string; source: SourceProjection }>;
 export type S4MultiInput = Readonly<{
   /** Snapshot and policy shared by every request; per-request fields are supplied by `requests`. */
   base: Omit<RequestInput, "agent" | "category" | "explicit" | "allowFallback">;
   requests: readonly S4NamedRequest[];
   /** Models configured on Native agents at snapshot time. Absent entries mean "not configured/unknown". */
   nativeModels?: ReadonlyMap<string, S4NativeModel>;
+  /** Present only for a new-format (justice.jsonc) activation; legacy input omits it. */
+  configMeta?: ModelConfigMeta;
 }>;
 
 export type S4BindingStatus = "MATCHING" | "DIFFERENT" | "NOT_CONFIGURED";

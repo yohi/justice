@@ -1,0 +1,302 @@
+// src/runtime/s4-model-config/service.ts
+//
+// Runtime activation of S4 model configuration (design §6.1, §8, §8.1).
+// - Reads only the fixed Global/Project `justice.jsonc` paths through a verified-root port.
+// - Converts internal ConfigReason values to the public ActivationFailure subset (never leaked).
+// - Builds the per-ON immutable S4MultiInput with Core-owned ModelConfigMeta.
+// Host details (paths, Location, Native list shapes) stay here; Pure Core receives only data.
+
+import { lstat as nodeLstat, realpath as nodeRealpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, parse as parsePath, resolve, sep } from "node:path";
+import type { ModelConfigMeta, S4MultiInput, S4NativeModel } from "../../core/s4-guidance";
+import { compileConfig, type NativeCatalogModel, type NativeSnapshot } from "../../core/s4-model-config/compile";
+import { resolveConfig, type ParseConcrete } from "../../core/s4-model-config/resolve-config";
+import { CONFIG_LIMITS, type ConfigReason } from "../../core/s4-model-config/schema";
+import { createS1aReadOnlySource, S1aReadError } from "../s1a-read-only-fs";
+import type { ActivationFailure, ActivationResult, S4ConfigRevisionView } from "../s4-rpc";
+import { loadConfig, readConfigRevision, type ConfigReadPort, type ReadResult } from "./loader";
+
+/** §8.1: CONFIG_WIDE_INVALID -> CONFIG_INVALID; root/location/read uncertainty -> CONTEXT_UNAVAILABLE. */
+export function mapConfigReason(reason: ConfigReason): ActivationFailure {
+  return reason === "ROOT_UNVERIFIED" || reason === "READ_UNAVAILABLE" ? "CONTEXT_UNAVAILABLE" : "CONFIG_INVALID";
+}
+
+/** Legacy `options.s4`: unspecified, specified but schema-invalid, or valid with its existing input builder. */
+export type LegacySource =
+  | Readonly<{ kind: "unspecified" }>
+  | Readonly<{ kind: "invalid" }>
+  | Readonly<{
+      kind: "valid";
+      /** Existing legacy builder: undefined = Native list location mismatch; throws = Native read failure. */
+      build(): Promise<S4MultiInput | undefined>;
+    }>;
+
+export type ActivationDeps = Readonly<{
+  /** Built from the verified project/directory identity; never takes an arbitrary path. */
+  configPort: ConfigReadPort;
+  legacy: LegacySource;
+  /** Native agents/models for the new format; undefined = list Location mismatch; throws = read failure. */
+  readNative(): Promise<NativeSnapshot | undefined>;
+  parseConcrete: ParseConcrete;
+}>;
+
+const failed = (reason: ActivationFailure): ActivationResult => Object.freeze({ ok: false as const, reason });
+
+async function activateLegacy(legacy: LegacySource): Promise<ActivationResult> {
+  if (legacy.kind !== "valid") return failed("CONFIG_INVALID");
+  let input: S4MultiInput | undefined;
+  try {
+    input = await legacy.build();
+  } catch {
+    return failed("NATIVE_READ_FAILED");
+  }
+  // Legacy input is returned as-is (no configMeta): existing STATUS/Guidance stay byte-identical.
+  return input === undefined ? failed("ACTIVATION_FAILED") : Object.freeze({ ok: true as const, value: input });
+}
+
+/**
+ * Reads both layers on every ON (no registration-time caching), resolves and compiles the new format,
+ * or defers to the legacy builder only when both files are verified absent.
+ */
+export async function loadActivationInput(deps: ActivationDeps): Promise<ActivationResult> {
+  let loaded: Awaited<ReturnType<typeof loadConfig>>;
+  try {
+    loaded = await loadConfig(deps.configPort, deps.legacy.kind !== "unspecified");
+  } catch {
+    return failed("CONTEXT_UNAVAILABLE");
+  }
+  if (!loaded.ok) return failed(mapConfigReason(loaded.reason));
+  if (loaded.value.kind === "legacy") return activateLegacy(deps.legacy);
+
+  let effective: ReturnType<typeof resolveConfig>;
+  try {
+    effective = resolveConfig(loaded.value, deps.parseConcrete);
+  } catch {
+    return failed("ACTIVATION_FAILED");
+  }
+  if (!effective.ok) return failed(mapConfigReason(effective.reason));
+
+  let native: NativeSnapshot | undefined;
+  try {
+    native = await deps.readNative();
+  } catch {
+    return failed("NATIVE_READ_FAILED");
+  }
+  if (native === undefined) return failed("ACTIVATION_FAILED");
+
+  let compiled: ReturnType<typeof compileConfig>;
+  try {
+    compiled = compileConfig(effective.value, native);
+  } catch {
+    return failed("ACTIVATION_FAILED");
+  }
+  if (!compiled.ok) return failed(mapConfigReason(compiled.reason));
+  const configMeta: ModelConfigMeta = Object.freeze({
+    profile: effective.value.profile,
+    revision: effective.value.revision,
+    source: effective.value.source,
+  });
+  return Object.freeze({ ok: true as const, value: Object.freeze({ ...compiled.value, configMeta }) });
+}
+
+/** Read-only observation of the current two-layer revision for STATUS; never applied to a snapshot. */
+export function readCurrentRevision(port: ConfigReadPort): Promise<S4ConfigRevisionView> {
+  return readConfigRevision(port);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Native lists (public Agent.Info / Model.Info shapes, read structurally)
+// ---------------------------------------------------------------------------------------------
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const str = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+function listOf(value: unknown, directory: string): readonly unknown[] | undefined {
+  if (!isRecord(value) || !isRecord(value.location) || !Array.isArray(value.data)) throw new TypeError("malformed Native list");
+  return value.location.directory === directory ? value.data : undefined;
+}
+
+/**
+ * Native snapshot for the new format. Undefined when either list is for another Location.
+ * Catalog entries keep `enabled` and the public `type` (absent = chat; Core excludes explicit non-chat).
+ */
+export function nativeSnapshotFromLists(agents: unknown, models: unknown, directory: string): NativeSnapshot | undefined {
+  const agentData = listOf(agents, directory);
+  const modelData = listOf(models, directory);
+  if (agentData === undefined || modelData === undefined) return undefined;
+  const nativeAgents = new Set<string>();
+  const nativeModels = new Map<string, S4NativeModel>();
+  for (const agent of agentData) {
+    if (!isRecord(agent) || !str(agent.id)) continue;
+    if (agent.mode === "subagent" || agent.mode === "all") nativeAgents.add(agent.id);
+    const model = agent.model;
+    if (isRecord(model) && str(model.providerID) && str(model.id)) {
+      nativeModels.set(agent.id, Object.freeze({
+        provider: model.providerID, model: model.id,
+        ...(str(model.variant) ? { variant: model.variant } : {}),
+      }));
+    }
+  }
+  const catalog: NativeCatalogModel[] = [];
+  for (const model of modelData) {
+    if (!isRecord(model) || !str(model.providerID) || !str(model.id)) continue;
+    const common = { enabled: model.enabled === true, ...(typeof model.type === "string" ? { type: model.type } : {}) };
+    catalog.push(Object.freeze({ provider: model.providerID, model: model.id, ...common }));
+    const variants = Array.isArray(model.variants) ? (model.variants as unknown[]) : [];
+    for (const variant of variants) {
+      if (isRecord(variant) && str(variant.id)) catalog.push(Object.freeze({ provider: model.providerID, model: model.id, variant: variant.id, ...common }));
+    }
+  }
+  return Object.freeze({ nativeAgents, catalog: Object.freeze(catalog), nativeModels });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Location / root rules and the fixed-path read port
+// ---------------------------------------------------------------------------------------------
+
+export type ConfigStat = Readonly<{ isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean; size: number }>;
+/** Injected filesystem boundary (real implementation: node:fs + the existing S1-a bounded reader). */
+export type ConfigFsOps = Readonly<{
+  realpath(path: string): Promise<string>;
+  lstat(path: string): Promise<ConfigStat>;
+  /** Bounded, no-follow read of `relative` under an already canonical `root`. */
+  readFile(root: string, relative: string, maxBytes: number): Promise<Uint8Array>;
+}>;
+
+const s1a = createS1aReadOnlySource();
+const NODE_OPS: ConfigFsOps = Object.freeze({
+  realpath: (path: string) => nodeRealpath(path),
+  lstat: (path: string) => nodeLstat(path),
+  readFile: (root: string, relative: string, maxBytes: number) => s1a.readArtifact(root, relative, maxBytes),
+});
+
+export type ConfigEnv = Readonly<{ home?: string | undefined; xdgConfigHome?: string | undefined }>;
+
+const normalizedAbsolute = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && !value.includes("\0") && isAbsolute(value) && resolve(value) === value;
+
+/**
+ * Global configuration directory by the fixed upstream rule (`@opencode/util` 2.3.2 global-roots:
+ * `XDG_CONFIG_HOME || ~/.config`, then `opencode`). A non-absolute or unknown base is undefined.
+ */
+export function globalConfigDirectory(env: ConfigEnv): string | undefined {
+  const xdg = env.xdgConfigHome;
+  const home = env.home;
+  const base = xdg !== undefined && xdg !== "" ? xdg : home !== undefined && home !== "" ? join(home, ".config") : undefined;
+  if (base === undefined || base.includes("\0") || !isAbsolute(base)) return undefined;
+  return join(base, "opencode");
+}
+
+export type RootVerification = Readonly<{ ok: true; root: string }> | Readonly<{ ok: false }>;
+const UNVERIFIED: RootVerification = Object.freeze({ ok: false as const });
+
+/**
+ * The published Location.Info `project.directory`/`project.canonical` alone do not prove a safe root.
+ * Verified only when: no workspace; a non-global project id; both published roots are normalized
+ * absolute paths with the same canonical realpath (not a linked worktree); the root is not the
+ * filesystem root and holds a real `.git` directory (main worktree); and the session directory's
+ * realpath is the root or inside it. Anything else is ROOT_UNVERIFIED (never absent).
+ */
+export async function verifyProjectRoot(location: unknown, ops: ConfigFsOps = NODE_OPS): Promise<RootVerification> {
+  if (!isRecord(location) || location.workspaceID !== undefined || !isRecord(location.project)) return UNVERIFIED;
+  const { id, directory, canonical } = location.project;
+  if (!str(id) || id === "global") return UNVERIFIED;
+  if (!normalizedAbsolute(directory) || !normalizedAbsolute(canonical) || !normalizedAbsolute(location.directory)) return UNVERIFIED;
+  try {
+    const [root, canonicalRoot, session] = await Promise.all([ops.realpath(directory), ops.realpath(canonical), ops.realpath(location.directory)]);
+    if (root !== canonicalRoot || root === parsePath(root).root) return UNVERIFIED;
+    if (session !== root && !session.startsWith(root + sep)) return UNVERIFIED;
+    const git = await ops.lstat(join(root, ".git"));
+    if (git.isSymbolicLink() || !git.isDirectory()) return UNVERIFIED;
+    return Object.freeze({ ok: true as const, root });
+  } catch {
+    return UNVERIFIED;
+  }
+}
+
+const ABSENT: ReadResult = Object.freeze({ kind: "absent" as const });
+const unavailable = (reason: ConfigReason): ReadResult => Object.freeze({ kind: "unavailable" as const, reason });
+const isEnoent = (error: unknown): boolean => isRecord(error) && error.code === "ENOENT";
+
+/**
+ * Walks fixed relative components under a canonical root with lstat: ENOENT below a verified directory
+ * is absent; symlinks, non-directories, non-regular files and other errors are unavailable. The size
+ * limit is checked from metadata before any byte is read, then the bounded no-follow reader re-checks.
+ */
+async function readUnder(root: string, components: readonly string[], ops: ConfigFsOps): Promise<ReadResult> {
+  let at = root;
+  for (const [i, component] of components.entries()) {
+    at = join(at, component);
+    let stat: ConfigStat;
+    try {
+      stat = await ops.lstat(at);
+    } catch (error) {
+      return isEnoent(error) ? ABSENT : unavailable("READ_UNAVAILABLE");
+    }
+    if (stat.isSymbolicLink()) return unavailable("READ_UNAVAILABLE");
+    if (i < components.length - 1) {
+      if (!stat.isDirectory()) return unavailable("READ_UNAVAILABLE");
+      continue;
+    }
+    if (!stat.isFile()) return unavailable("READ_UNAVAILABLE");
+    if (stat.size > CONFIG_LIMITS.maxFileBytes) return unavailable("LIMIT_EXCEEDED");
+  }
+  try {
+    const bytes = await ops.readFile(root, components.join("/"), CONFIG_LIMITS.maxFileBytes);
+    return Object.freeze({ kind: "present" as const, bytes });
+  } catch (error) {
+    return error instanceof S1aReadError && error.kind === "over_limit" ? unavailable("LIMIT_EXCEEDED") : unavailable("READ_UNAVAILABLE");
+  }
+}
+
+/** The configuration base directory is trusted as a root (it may be a symlink); nothing below it may be. */
+async function readGlobal(directory: string, ops: ConfigFsOps): Promise<ReadResult> {
+  let root: string;
+  try {
+    root = await ops.realpath(directory);
+  } catch (error) {
+    if (!isEnoent(error)) return unavailable("READ_UNAVAILABLE");
+    // realpath ENOENT also happens for a dangling symlink: absent only when the entry itself is
+    // verified missing (lstat ENOENT) and its parent is a verified directory.
+    try {
+      try {
+        await ops.lstat(directory);
+        return unavailable("READ_UNAVAILABLE");
+      } catch (entryError) {
+        if (!isEnoent(entryError)) return unavailable("READ_UNAVAILABLE");
+      }
+      const parent = await ops.lstat(await ops.realpath(dirname(directory)));
+      return parent.isDirectory() ? ABSENT : unavailable("READ_UNAVAILABLE");
+    } catch {
+      return unavailable("READ_UNAVAILABLE");
+    }
+  }
+  const stat = await ops.lstat(root);
+  if (!stat.isDirectory()) return unavailable("READ_UNAVAILABLE");
+  return readUnder(root, ["justice.jsonc"], ops);
+}
+
+export type NodeConfigPortInput = Readonly<{ location: unknown; env: ConfigEnv; ops?: ConfigFsOps }>;
+
+/**
+ * Fixed-path read port: Global `<XDG config>/opencode/justice.jsonc`, Project `<verified root>/.opencode/justice.jsonc`.
+ * The project root is verified on every read (files and roots can change between ONs); an unverified
+ * root stops both layers with ROOT_UNVERIFIED before any configuration file is read.
+ */
+export function createNodeConfigReadPort(input: NodeConfigPortInput): ConfigReadPort {
+  const ops = input.ops ?? NODE_OPS;
+  const globalDirectory = globalConfigDirectory(input.env);
+  return Object.freeze({
+    async read(scope: "global" | "project"): Promise<ReadResult> {
+      try {
+        const verified = await verifyProjectRoot(input.location, ops);
+        if (!verified.ok) return unavailable("ROOT_UNVERIFIED");
+        if (scope === "project") return await readUnder(verified.root, [".opencode", "justice.jsonc"], ops);
+        if (globalDirectory === undefined) return unavailable("ROOT_UNVERIFIED");
+        return await readGlobal(globalDirectory, ops);
+      } catch {
+        return unavailable("READ_UNAVAILABLE");
+      }
+    },
+  });
+}

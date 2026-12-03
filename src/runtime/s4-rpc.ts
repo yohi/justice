@@ -33,6 +33,17 @@ export type S4UnavailableReason =
   | "DISPOSED"
   | "CONTEXT_UNAVAILABLE";
 
+/** Activation failures exposed by the input loader: a subset of S4UnavailableReason (internal ConfigReason never leaks). */
+export type ActivationFailure = Extract<S4UnavailableReason, "CONFIG_INVALID" | "CONTEXT_UNAVAILABLE" | "NATIVE_READ_FAILED" | "ACTIVATION_FAILED">;
+export type ActivationResult = Readonly<{ ok: true; value: S4MultiInput }> | Readonly<{ ok: false; reason: ActivationFailure }>;
+const ACTIVATION_FAILURES = new Set<unknown>(["CONFIG_INVALID", "CONTEXT_UNAVAILABLE", "NATIVE_READ_FAILED", "ACTIVATION_FAILED"]);
+
+/** Read-only observation of the current configuration files (never applied to an active snapshot). */
+export type S4ConfigRevisionView =
+  | Readonly<{ state: "PRESENT"; revision: string }>
+  | Readonly<{ state: "ABSENT" }>
+  | Readonly<{ state: "UNKNOWN" }>;
+
 /** Maximum response text in UTF-16 code units; larger output is UNAVAILABLE, never silently truncated. */
 export const S4_RPC_MAX_TEXT = 65536;
 
@@ -142,6 +153,51 @@ function consistent(snapshot: Extract<S4StatusSnapshot, { state: "ON" }>): boole
     snapshot.guidanceOmitted <= entries.length;
 }
 
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
+const PROFILE_LAYERS = new Set<unknown>(["global", "project", "implicit"]);
+const DEFINITION_LAYERS = ["global", "project", "profile"] as const;
+
+function revisionLabel(view: S4ConfigRevisionView | undefined): string {
+  if (!isRecord(view)) return "UNKNOWN";
+  if (view.state === "ABSENT") return "ABSENT";
+  return view.state === "PRESENT" && typeof view.revision === "string" && DIGEST_PATTERN.test(view.revision) ? view.revision : "UNKNOWN";
+}
+
+/** Bounded projection of new-format metadata: safe IDs, digests, layer names and counts only. */
+function renderConfigMeta(meta: unknown, current: S4ConfigRevisionView | undefined): string[] {
+  const m = isRecord(meta) ? meta : {};
+  const active = typeof m.revision === "string" && DIGEST_PATTERN.test(m.revision) ? m.revision : "UNKNOWN";
+  const source = isRecord(m.source) ? m.source : {};
+  const counts = new Map<unknown, number>(DEFINITION_LAYERS.map(layer => [layer, 0]));
+  const aliasRefs = new Set<string>();
+  let countable = true;
+  for (const key of ["aliases", "agents", "categories", "requests"]) {
+    const map = source[key];
+    if (!(map instanceof Map)) { countable = false; continue; }
+    for (const definition of map.values() as Iterable<unknown>) {
+      if (!isRecord(definition) || !(DEFINITION_LAYERS as readonly unknown[]).includes(definition.layer)) { countable = false; continue; }
+      counts.set(definition.layer, (counts.get(definition.layer) ?? 0) + 1);
+      if (Array.isArray(definition.aliasRefs)) for (const ref of definition.aliasRefs as unknown[]) if (safeId(ref)) aliasRefs.add(ref);
+    }
+  }
+  const lines = [
+    "Configuration: justice.jsonc (schemaVersion 1)",
+    `  Profile: ${show(m.profile)}`,
+    `  Profile Source: ${PROFILE_LAYERS.has(source.profileLayer) ? String(source.profileLayer) : "UNKNOWN"}`,
+    `  Active Snapshot Revision: ${active}`,
+    countable
+      ? `  Definition Sources: global=${counts.get("global") ?? 0} project=${counts.get("project") ?? 0} profile=${counts.get("profile") ?? 0} aliasRefs=${aliasRefs.size}`
+      : "  Definition Sources: UNKNOWN",
+  ];
+  if (current !== undefined) {
+    const file = revisionLabel(current);
+    const state = active === "UNKNOWN" || file === "UNKNOWN" ? "UNKNOWN" : file === active ? "CURRENT" : "CHANGED_REQUIRES_REON";
+    lines.push(`  Current File Revision: ${file}`, `  Revision State: ${state}`);
+    if (state === "CHANGED_REQUIRES_REON") lines.push("  Note: run justice-s4-on again to use the current files; this session keeps its snapshot.");
+  }
+  return lines;
+}
+
 function renderEntry(entry: S4StatusEntry): string[] {
   const lines = [`Request: ${show(entry.id)}`, `  Native Agent: ${show(entry.nativeAgent)}`, `  State: ${entry.state}`];
   if (entry.state === "UNAVAILABLE") {
@@ -153,8 +209,16 @@ function renderEntry(entry: S4StatusEntry): string[] {
   return lines;
 }
 
-/** Renders a STATUS snapshot; `ok` is false when the snapshot is inconsistent, UNAVAILABLE, or over budget. */
-export function renderS4Status(snapshot: S4StatusSnapshot, version: string): Readonly<{ ok: boolean; text: string }> {
+/**
+ * Renders a STATUS snapshot; `ok` is false when the snapshot is inconsistent, UNAVAILABLE, or over budget.
+ * Configuration lines are added only for a new-format snapshot (`configMeta`); legacy output is unchanged.
+ * `current` is a read-only observation of the files, shown only when supplied.
+ */
+export function renderS4Status(
+  snapshot: S4StatusSnapshot,
+  version: string,
+  current?: S4ConfigRevisionView,
+): Readonly<{ ok: boolean; text: string }> {
   const head = `${PREFIX} STATUS (version ${VERSION_PATTERN.test(version) ? version : "UNKNOWN"})`;
   const failed = (reason: string): Readonly<{ ok: boolean; text: string }> =>
     Object.freeze({ ok: false, text: [head, `state=UNAVAILABLE reason=${reason}`, NOTICE].join("\n") });
@@ -167,6 +231,7 @@ export function renderS4Status(snapshot: S4StatusSnapshot, version: string): Rea
     const lines = [
       head, "state=ON", NOTICE,
       `requests=${snapshot.entries.length} candidates=${snapshot.candidateCount} unavailable=${snapshot.unavailableCount} guidanceOmitted=${snapshot.guidanceOmitted}`,
+      ...("configMeta" in snapshot && snapshot.configMeta !== undefined ? renderConfigMeta(snapshot.configMeta, current) : []),
       ...snapshot.entries.flatMap(renderEntry),
     ];
     const text = lines.join("\n");
@@ -213,8 +278,13 @@ export type S4CommandDeps = Readonly<{
   projectID: string;
   version: string;
   getSession(sessionID: string): Promise<unknown>;
-  /** Reads Native agents/models and builds the activation input; undefined when the snapshot is not for this location. */
-  loadInput(): Promise<S4MultiInput | undefined>;
+  /**
+   * Reads configuration and Native agents/models and builds the activation input. Failures are the
+   * fixed ActivationFailure subset; a thrown error is treated as NATIVE_READ_FAILED.
+   */
+  loadInput(): Promise<ActivationResult>;
+  /** Optional read-only observation of the current configuration revision, used by STATUS of a new-format snapshot only. */
+  currentConfigRevision?(): Promise<S4ConfigRevisionView>;
   /** True only for a known "session does not exist" failure; other read failures are NATIVE_READ_FAILED. */
   isSessionNotFound?(error: unknown): boolean;
 }>;
@@ -286,21 +356,41 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     return unavailable(reason, "OFF");
   };
 
-  const statusResponse = (sessionID: string): S4RpcResponse => {
-    const snapshot = service.statusSnapshot(sessionID, directory);
-    const rendered = renderS4Status(snapshot, version);
+  const readRevision = async (): Promise<S4ConfigRevisionView> => {
+    try {
+      const view = await deps.currentConfigRevision?.();
+      return view === undefined ? { state: "UNKNOWN" } : view;
+    } catch {
+      return { state: "UNKNOWN" };
+    }
+  };
+
+  const statusResponse = async (sessionID: string): Promise<S4RpcResponse> => {
+    let snapshot = service.statusSnapshot(sessionID, directory);
+    let current: S4ConfigRevisionView | undefined;
+    // Legacy snapshots take no await here, so their STATUS path is unchanged.
+    if (snapshot.state === "ON" && snapshot.configMeta !== undefined && deps.currentConfigRevision !== undefined) {
+      current = await readRevision();
+      if (disposed) return unavailable("DISPOSED");
+      // Re-read the committed state after the await; the active snapshot itself is never recomputed.
+      snapshot = service.statusSnapshot(sessionID, directory);
+    }
+    const rendered = renderS4Status(snapshot, version, current);
     return response(rendered.ok && snapshot.state !== "UNAVAILABLE" ? "OK" : "UNAVAILABLE", rendered.text);
   };
 
   const activate = async (sessionID: string, order: number): Promise<S4RpcResponse> => {
-    let input: S4MultiInput | undefined;
+    let result: ActivationResult;
     try {
-      input = await deps.loadInput();
+      result = await deps.loadInput();
     } catch {
       return current(sessionID, order) ? failOff(sessionID, "NATIVE_READ_FAILED") : stale();
     }
+    // Current generation first: an older result (success or failure) never turns a newer ON off.
     if (!current(sessionID, order)) return stale();
-    if (input === undefined) return failOff(sessionID, "ACTIVATION_FAILED");
+    if (!isRecord(result) || (result.ok !== true && !ACTIVATION_FAILURES.has(result.reason))) return failOff(sessionID, "ACTIVATION_FAILED");
+    if (!result.ok) return failOff(sessionID, result.reason);
+    const input = result.value;
     // Final identity recheck after the awaited Native reads.
     const recheck = await validateSession(sessionID);
     if (!current(sessionID, order)) return stale();
@@ -326,7 +416,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       if (disposed) return unavailable("DISPOSED");
       if (failure !== undefined) return failure;
       // STATUS takes no number and no promotion: it reports the committed state after validation.
-      if (!mutation) return statusResponse(sessionID);
+      if (!mutation) return await statusResponse(sessionID);
       if (order < (activeGeneration.get(sessionID) ?? 0)) return rejected("SUPERSEDED");
       // Promotion: the previous entry is turned off for OFF and (Re-)ON alike.
       activeGeneration.set(sessionID, order);

@@ -11,6 +11,7 @@ import {
   formatS4Status,
   parseS4RpcRequest,
   parseS4RpcResponse,
+  type ActivationResult,
   type S4CommandName,
   type S4RpcResponse,
 } from "../../src/runtime/s4-rpc";
@@ -89,7 +90,12 @@ function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot
     projectID: "project",
     version: "6.1.0",
     getSession: (sessionID: string): Promise<unknown> => sessionImpl(sessionID, ++calls.session),
-    loadInput: (): Promise<S4MultiInput | undefined> => loadImpl(++calls.load),
+    // Legacy-shaped mocks are adapted to ActivationResult: undefined keeps its former ACTIVATION_FAILED
+    // meaning and a thrown error still propagates (NATIVE_READ_FAILED in the controller).
+    loadInput: async (): Promise<ActivationResult> => {
+      const value = await loadImpl(++calls.load);
+      return value === undefined ? { ok: false, reason: "ACTIVATION_FAILED" } : { ok: true, value };
+    },
     isSessionNotFound: (error: unknown): boolean => error === NOT_FOUND,
   });
   const send = (command: S4CommandName, sessionID = "parent", directory = DIRECTORY): Promise<S4RpcResponse> =>

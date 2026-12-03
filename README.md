@@ -124,6 +124,71 @@ S4は、利用者が定義した**複数の名前付きRequest**を、Agent・Ca
 - 設定が不正ならS4のGuidanceだけが停止し、通常のOpenCode動作は継続します。`ownerAllowed` 等の共有設定が構造的に不正な場合は全Requestが停止します。1件のRequestだけが解決できない場合（未許可モデル、利用可否不明など）は、そのRequestだけが `UNAVAILABLE`（理由付き）になり、他のRequestはそのまま案内されます。Request間で候補が混ざる・暗黙にFallbackされることはありません。
 - `billingRef` は利用者の識別子で、契約や課金を検証しません。`availability` は利用者が与える根拠で、Hostが残量や追加料金を確認した結果ではありません。未確認なら `UNKNOWN` としてください。
 
+#### 新形式: `justice.jsonc`（モデル構成・Alias・Profile）
+
+`options.s4` の代わりに、2層のJSONCファイルでモデル構成を書けます（Advisory-onlyのまま。Native実行モデルへの適用は未実装）。
+
+| 層 | 場所 | 内容 |
+| --- | --- | --- |
+| Global | `$XDG_CONFIG_HOME/opencode/justice.jsonc`（未設定・空なら `~/.config/opencode/justice.jsonc`。固定OpenCode v2.3.2と同じ規則） | 全項目。`policy` はGlobalだけに書けます |
+| Project | 検証済みProject root直下の `.opencode/justice.jsonc` | `policy` 以外。同じIDの定義を**定義単位で置換**します |
+
+Global（下の例は単体テストで実際に読み込み・解決しています。名前は説明用で、実在するNative subagentとモデルに置き換えてください）:
+
+<!-- s4-model-config-example:global -->
+```jsonc
+{
+  "schemaVersion": 1,
+  "modelAliases": {
+    "coding": { "models": ["example-a/model-a", "example-b/model-b"] },
+    "fast": { "model": "example-b/model-b" }
+  },
+  "agents": {
+    "example-coder": { "model": "@coding", "categories": ["implementation"] },
+    "example-reviewer": { "model": "@fast", "categories": ["review"] }
+  },
+  "categories": {
+    "implementation": { "model": "@coding", "agent": "example-coder" },
+    "review": { "model": "@fast", "agent": "example-reviewer" }
+  },
+  "requests": {
+    "implementer": { "category": "implementation", "allowFallback": true },
+    "reviewer": { "category": "review" }
+  },
+  "profiles": {
+    "economy": { "modelAliases": { "coding": { "model": "@fast" } } }
+  },
+  // 明示Policy: 許可・billingRef・availabilityの唯一の根拠（Globalのみ）
+  "policy": {
+    "models": {
+      "example-a/model-a": { "billingRef": "budget-a", "availability": "AVAILABLE" },
+      "example-b/model-b": { "billingRef": "budget-b", "availability": "UNKNOWN" }
+    },
+    "agents": {
+      "example-coder": { "models": ["example-a/model-a", "example-b/model-b"], "categories": ["implementation"] },
+      "example-reviewer": { "models": ["example-b/model-b"], "categories": ["review"] }
+    }
+  }
+}
+```
+
+Project（このProjectだけ `economy` Profileを選ぶ例）:
+
+<!-- s4-model-config-example:project -->
+```jsonc
+{ "schemaVersion": 1, "activeProfile": "economy" }
+```
+
+- **明示Policy**: 候補になれるのは `policy.models` にあるモデルだけです。`billingRef` / `availability` はPolicyからのみ取得し、Project・Profileで許可の追加、`billingRef` の変更、`UNKNOWN` から `AVAILABLE` への変更はできません。Agentごとの許可モデル・許可Categoryは `policy.agents` で明示し、Agent側の `categories` との積集合だけが有効です。モデル指定だけから許可は生成されません。Globalファイルも真正なOwner認可の証明ではありません（Agentが書き換え得ます）。
+- **Alias / Chain / Profile**: `@alias` はモデル候補の列を表し、外側から左→右の順に展開されます。未定義・循環・重複・上限超過は構成全体を拒否します。`activeProfile` はProjectの指定が優先され、選ばれたProfileの差分を一度だけ定義単位で適用します（継承なし、未知のProfileは拒否）。新形式のCategory指定は既存の `categoryAgentProfile: "IGNORE"` 相当です。
+- **Native Catalog**: ON時のNativeモデル一覧と照合します。`type` 未指定はchatとして扱い、明示的なchat以外・無効なモデル・Native側に無いVariantは候補から除外されます（肯定的な推薦になりません）。宣言したAgentがNative一覧に無い場合は構成全体が無効です。
+- **FallbackとUNKNOWN**: 後続候補へ進むのは、先行候補の `availability` が既知の `UNAVAILABLE` で、かつそのRequestが `allowFallback: true` の場合だけです。`UNKNOWN` は（`allowFallback` があっても）そこで停止し、`UNKNOWN_AVAILABILITY` を表示します。`explicit` は別モデルへFallbackしません。Chainの順序だけで実行時の再試行は起きません。
+- **旧形式との関係**: 新形式ファイルが**両方とも存在しないことを確認できた場合だけ**、従来の `options.s4` を従来どおり使います（旧形式のSTATUS・Guidanceは変わりません）。新形式ファイルと `options.s4` が同時にあると混在として `CONFIG_INVALID` になり、旧設定へ暗黙にFallbackしません。どちらも無い場合のONは `CONFIG_INVALID` です（プロジェクトrootを検証できない場合は `CONTEXT_UNAVAILABLE`）。どちらも無い場合のSTATUSは `state=OFF`、OFFは `OK` を返します（従来は3つとも固定の `CONFIG_INVALID` でした。表示の変更です）。
+- **読込みとrootの検証**: 設定ファイルは**ONごとに**読み直します（Hostの再起動は不要）。読取りはGlobal/Projectの固定パスだけで、1ファイル256 KiBを超えるものは読む前に拒否します。Projectは、公開Locationの `project.directory` と `project.canonical` が同じ実体で、実際の `.git` ディレクトリを持つ主Worktreeであり、Sessionのディレクトリがその内側にある場合だけ検証済みとします。別Worktree・Workspace・ディレクトリ不一致・root不明・設定パス配下のsymlinkや読取り不能は、ファイルが無いとはみなさず `CONTEXT_UNAVAILABLE` になります（この場合は旧形式の `options.s4` も使われません）。XDG / `~/.config` の基底ディレクトリが無い場合、`justice.jsonc` 自体がsymlinkの場合、Project側の `.opencode` がsymlinkの場合も読取り不能として扱い、`CONTEXT_UNAVAILABLE` になります。これは `options.s4` だけを使っている利用者にも適用されます。
+- **再ONで反映**: 有効なSnapshotは**ON時点**の構成（選択Profile・2層のrevision）に固定され、ファイルを変えても既存Sessionには反映されません。別Sessionや同じSessionでの明示的な再ONで新しいrevisionになります。不正な構成でONに失敗した場合は、そのSessionはOFFになり、古いSnapshotは復活しません。
+- **STATUSの追加行**（新形式のSnapshotだけ。旧形式の表示は変わりません）: `Profile` / `Profile Source`、`Active Snapshot Revision`（ON時）と `Current File Revision`（STATUS時点のファイルの読み取り観測であり、適用ではありません）、`Revision State`（`CURRENT` / `CHANGED_REQUIRES_REON` / `UNKNOWN`）、出所別の定義数を表示します。現在のファイルが読めなければ `UNKNOWN`、両方無ければ `ABSENT` です。表示は安全なID・digest・件数だけで、`billingRef`・絶対パス・生のエラーは出しません。
+- **非実行保証**: 新形式でも推薦だけです。Native Agentの設定変更・モデル上書き・自動委譲・実行時の再試行・新しい公開Toolの追加は行いません。設定解決に成功しても、Native実行に適用されたことを意味しません（Native execution `NOT_VERIFIED`）。
+
 #### 操作
 
 - S4の3コマンド `/justice-s4-on`・`/justice-s4-off`・`/justice-s4-status` は**Native TUIのみ**で提供します（TUI Plugin `@yohi/justice/tui` のslashコマンドとコマンドパレット）。TUIは専用Native RPC `justice-s4-advisory.execute` を1回だけ呼び、Server Pluginが唯一の状態保持者です。prompt・synthetic message・追加のLLM呼び出し・モデル上書きは行いません。
