@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Model } from "@opencode/plugin";
-import { parseConcreteRef, parseConcreteRefBounded, resolveVariant } from "../../src/runtime/s4-model-config/model-ref";
+import { createPublicParseConcrete, parseConcreteRefBounded, resolveVariant } from "../../src/runtime/s4-model-config/model-ref";
+
+const parseConcreteRef = createPublicParseConcrete(Model);
 
 const accepted: ReadonlyArray<readonly [string, { provider: string; model: string; variant?: string }]> = [
   ["p/m", { provider: "p", model: "m" }],

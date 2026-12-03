@@ -1,9 +1,20 @@
 import type { Plugin } from "@opencode/plugin";
+import { homedir } from "node:os";
 import * as z from "zod/v4";
+import type { ParseConcrete } from "../core/s4-model-config/resolve-config";
 import { candidateSchema, s4IdSchema } from "../core/s4-registry";
 import { S4_MAX_REQUESTS, type S4MultiInput, type S4NamedRequest, type S4NativeModel } from "../core/s4-guidance";
 import { createS4Advisory } from "./s4-advisory";
 import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse } from "./s4-rpc";
+import type { ConfigReadPort } from "./s4-model-config/loader";
+import { loadParseConcrete } from "./s4-model-config/model-ref";
+import {
+  createNodeConfigReadPort,
+  loadActivationInput,
+  nativeSnapshotFromLists,
+  readCurrentRevision,
+  type LegacySource,
+} from "./s4-model-config/service";
 
 const binding = z.strictObject({ agentId: s4IdSchema, categoryId: s4IdSchema, profileId: s4IdSchema });
 const workerBinding = z.strictObject({ categoryId: s4IdSchema, workerAgentId: s4IdSchema, profileId: s4IdSchema });
@@ -72,7 +83,17 @@ export type S4PluginOptions = Readonly<{
   version?: string;
   /** True only for a known "session does not exist" Host failure. */
   isSessionNotFound?: (error: unknown) => boolean;
+  /** Internal test seam only; production reads the fixed Global/Project paths through a verified-root port. */
+  configReadPort?: ConfigReadPort;
 }>;
+
+function safeHome(): string | undefined {
+  try {
+    return homedir();
+  } catch {
+    return undefined;
+  }
+}
 
 function rpcOf(context: Plugin.Context): S4RpcContext["rpc"] | undefined {
   const rpc = (context as unknown as { rpc?: { register?: unknown } }).rpc;
@@ -104,24 +125,28 @@ export async function registerS4Plugin(
   if (rpc === undefined) return undefined;
   const directory = context.location.directory;
   const projectID = context.location.project.id;
+  const legacySpecified = context.options?.s4 !== undefined;
   const parsed = configSchema.safeParse(context.options?.s4);
   // Public SessionInfo omits workspaceID, so a workspace-scoped location cannot be verified.
+  // A specified but malformed legacy `options.s4` is CONFIG_INVALID whatever the files contain (mixed or
+  // legacy-invalid), so its fixed responder is safe to keep. Without `options.s4` the new-format files are
+  // re-read on every ON, so a corrected file is picked up by the next ON of the same Host.
   const fixed = context.location.workspaceID !== undefined ? "WORKSPACE_UNSUPPORTED"
-    : !parsed.success ? "CONFIG_INVALID"
+    : legacySpecified && !parsed.success ? "CONFIG_INVALID"
     : !directory || !projectID ? "CONTEXT_UNAVAILABLE"
     : undefined;
-  if (fixed !== undefined || !parsed.success) {
+  if (fixed !== undefined) {
     // Safe fixed answer, no activation and no guidance.
     try {
-      const registration = await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: createS4FixedResponder(fixed ?? "CONFIG_INVALID") });
+      const registration = await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: createS4FixedResponder(fixed) });
       return { dispose: async (): Promise<void> => { await disposeAll([registration]); } };
     } catch {
       return undefined;
     }
   }
-  const config = parsed.data;
-  const requests = namedRequests(config);
-  const loadInput = async (): Promise<S4MultiInput | undefined> => {
+  /** Existing legacy builder, unchanged: reads Native agents/models and assembles the legacy input. */
+  const buildLegacyInput = (config: S4Config) => async (): Promise<S4MultiInput | undefined> => {
+    const requests = namedRequests(config);
     const [agents, models] = await Promise.all([context.agent.list(), context.model.list()]);
     if (agents.location.directory !== directory || models.location.directory !== directory) return undefined;
     const nativeAgents = new Set<string>(agents.data.filter(a => a.mode === "subagent" || a.mode === "all").map(a => a.id as string));
@@ -147,6 +172,24 @@ export async function registerS4Plugin(
       requests, nativeModels,
     };
   };
+  const legacy: LegacySource = !legacySpecified ? { kind: "unspecified" }
+    : parsed.success ? { kind: "valid", build: buildLegacyInput(parsed.data) }
+    : { kind: "invalid" };
+  const configPort = options.configReadPort ?? createNodeConfigReadPort({
+    location: context.location,
+    env: { home: safeHome(), xdgConfigHome: process.env["XDG_CONFIG_HOME"] },
+  });
+  let parser: Promise<ParseConcrete> | undefined;
+  const loadInput = async (): ReturnType<typeof loadActivationInput> => loadActivationInput({
+    configPort,
+    legacy,
+    readNative: async () => {
+      const [agents, models] = await Promise.all([context.agent.list(), context.model.list()]);
+      return nativeSnapshotFromLists(agents, models, directory);
+    },
+    // Lazy: the public parser is imported on first use and falls back to the bounded adapter.
+    parseConcrete: await (parser ??= loadParseConcrete()),
+  });
   const controller = createS4CommandController({
     service: createS4Advisory(),
     directory,
@@ -154,6 +197,7 @@ export async function registerS4Plugin(
     version: options.version ?? "UNKNOWN",
     getSession: (sessionID: string): Promise<unknown> => context.session.get({ sessionID }),
     loadInput,
+    currentConfigRevision: () => readCurrentRevision(configPort),
     ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
   });
   const registrations: Registration[] = [];

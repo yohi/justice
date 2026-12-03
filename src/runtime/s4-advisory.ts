@@ -2,6 +2,7 @@ import {
   formatS4Guidance,
   formatS4MultiGuidance,
   S4_MAX_REQUESTS,
+  type ModelConfigMeta,
   type S4BindingStatus,
   type S4Guidance,
   type S4MultiInput,
@@ -40,6 +41,8 @@ export type S4StatusSnapshot =
       candidateCount: number;
       unavailableCount: number;
       guidanceOmitted: number;
+      /** New-format activation metadata only; absent for legacy input (STATUS unchanged). */
+      configMeta?: ModelConfigMeta;
     }>
   | Readonly<{ state: "OFF"; advisoryOnly: true }>
   | Readonly<{ state: "UNAVAILABLE"; advisoryOnly: true; reason: S4StatusReason }>;
@@ -71,6 +74,26 @@ function project(entry: S4RequestGuidance, input: S4MultiInput): S4StatusEntry {
   });
 }
 
+/** Fresh immutable copy per projection, so a STATUS caller can never reach the stored session copy. */
+function copyMeta(meta: ModelConfigMeta): ModelConfigMeta {
+  type Definitions = ModelConfigMeta["source"]["aliases"];
+  const map = (source: Definitions): Definitions =>
+    new Map([...source].map(([id, d]) => [id, Object.freeze({ layer: d.layer, aliasRefs: Object.freeze([...d.aliasRefs]) })] as const));
+  const s = meta.source;
+  return Object.freeze({
+    profile: meta.profile,
+    revision: meta.revision,
+    source: Object.freeze({
+      profile: s.profile,
+      profileLayer: s.profileLayer,
+      aliases: map(s.aliases),
+      agents: map(s.agents),
+      categories: map(s.categories),
+      requests: map(s.requests),
+    }),
+  });
+}
+
 /** Read-only projection of a multi activation over the existing resolver; guidance text is never parsed. */
 function snapshotOf(input: S4MultiInput): S4StatusSnapshot {
   const result = formatS4MultiGuidance(input);
@@ -79,7 +102,11 @@ function snapshotOf(input: S4MultiInput): S4StatusSnapshot {
   const candidateCount = entries.filter(e => e.state === "CANDIDATE_ONLY").length;
   const unavailableCount = entries.filter(e => e.state === "UNAVAILABLE").length;
   if (candidateCount + unavailableCount !== entries.length) return unavailable("SNAPSHOT_INVALID");
-  return Object.freeze({ state: "ON", advisoryOnly: true, entries, candidateCount, unavailableCount, guidanceOmitted: result.omitted });
+  const meta = input.configMeta === undefined ? undefined : copyMeta(input.configMeta);
+  return Object.freeze({
+    state: "ON", advisoryOnly: true, entries, candidateCount, unavailableCount, guidanceOmitted: result.omitted,
+    ...(meta === undefined ? {} : { configMeta: meta }),
+  });
 }
 
 type Entry =

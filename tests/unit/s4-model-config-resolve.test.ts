@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { resolveConfig, type ConcreteModel, type ParseConcrete } from "../../src/core/s4-model-config/resolve-config";
 import { parseLayer, type ConfigResult, type RawLayer } from "../../src/core/s4-model-config/schema";
-import { parseConcreteRef } from "../../src/runtime/s4-model-config/model-ref";
+import { Model } from "@opencode/plugin";
+import { createPublicParseConcrete } from "../../src/runtime/s4-model-config/model-ref";
 import type { LoadedConfig } from "../../src/runtime/s4-model-config/loader";
+
+const parseConcreteRef = createPublicParseConcrete(Model);
 
 const bad = (): ConfigResult<never> => ({ ok: false, reason: "INVALID_MODEL_REF" });
 /** Fixed test-only parser (not a substitute proof of the real Native adapter). */

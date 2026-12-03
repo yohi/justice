@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createJusticeV2Plugin, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
 
+/** Legacy-only: both new-format files verified absent (the mock Host publishes no project root). */
+const LEGACY_ONLY = { read: async (): Promise<{ kind: "absent" }> => ({ kind: "absent" }) };
+
 const candidate = { provider: "fixture", model: "model", billingRef: "budget" };
 const config = {
   registry: {
@@ -45,6 +48,7 @@ describe("S4 plugin vertical slice", () => {
     const cleanup = await createJusticeV2Plugin({
       createAdapter: adapter,
       createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+      s4ConfigReadPort: LEGACY_ONLY,
     }).setup(context as never);
     // A-ROUTE (TUI exclusive): no Server slash commands; ON/OFF/STATUS only over the dedicated RPC.
     expect([...commands.keys()].filter(name => name.startsWith("justice-s4"))).toEqual([]);
@@ -100,6 +104,7 @@ describe("S4 plugin vertical slice", () => {
     const cleanup = await createJusticeV2Plugin({
       createAdapter: adapter,
       createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+      s4ConfigReadPort: LEGACY_ONLY,
     }).setup(context as never);
     const s4 = rpcs.get("justice-s4-advisory");
     if (s4 === undefined || hook === undefined) throw new Error("S4 RPC or context hook not registered");

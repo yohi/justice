@@ -20,6 +20,7 @@ import {
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
 import { registerS4Plugin } from "./runtime/s4-plugin";
+import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
 
 /**
  * OpenCode V2 (Promise API, `@opencode/plugin@2.3.2`) entry.
@@ -69,6 +70,8 @@ export interface JusticeV2PluginDeps {
   readonly createAdapter?: (init: OpenCodePluginInit) => JusticeV2AdapterPort;
   /** Internal test seam only; production always binds `createProductionDailyPorts`. */
   readonly createDailyRuntime?: (context: Plugin.Context) => Promise<DailyRuntimeResult>;
+  /** Internal test seam only; production reads S4 model configuration through the verified-root file port. */
+  readonly s4ConfigReadPort?: ConfigReadPort;
 }
 
 const PLUGIN_ID = "justice";
@@ -345,6 +348,7 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           s4 = await registerS4Plugin(context, {
             version: JUSTICE_PLUGIN_VERSION,
             isSessionNotFound: isSessionNotFoundError,
+            ...(deps.s4ConfigReadPort === undefined ? {} : { configReadPort: deps.s4ConfigReadPort }),
           });
         } catch {
           // S4 is independent and fail-open.

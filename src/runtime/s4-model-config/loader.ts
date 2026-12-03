@@ -162,7 +162,7 @@ export async function loadConfig(port: ConfigReadPort, legacySpecified: boolean)
   }
   const globalRevision = layerRevision("global", globalRead);
   const projectRevision = layerRevision("project", projectRead);
-  const revision = sha256("justice-s4-config-v1\n", `${globalRevision.length}:${globalRevision}`, `${projectRevision.length}:${projectRevision}`);
+  const revision = twoLayerRevision(globalRevision, projectRevision);
   const value: LoadedConfig = Object.freeze({
     kind: "modern" as const,
     ...(global === undefined ? {} : { global }),
@@ -172,4 +172,29 @@ export async function loadConfig(port: ConfigReadPort, legacySpecified: boolean)
     projectRevision,
   });
   return Object.freeze({ ok: true as const, value });
+}
+
+export type FileRevision =
+  | Readonly<{ state: "PRESENT"; revision: string }>
+  | Readonly<{ state: "ABSENT" }>
+  | Readonly<{ state: "UNKNOWN" }>;
+
+const twoLayerRevision = (globalRevision: string, projectRevision: string): string =>
+  sha256("justice-s4-config-v1\n", `${globalRevision.length}:${globalRevision}`, `${projectRevision.length}:${projectRevision}`);
+
+/**
+ * Read-only observation of the current two-layer revision (same digest as {@link loadConfig}),
+ * computed from raw bytes whether or not the content is valid. Unreadable is UNKNOWN, never absent.
+ */
+export async function readConfigRevision(port: ConfigReadPort): Promise<FileRevision> {
+  try {
+    const globalRead = await port.read("global");
+    const projectRead = await port.read("project");
+    if (globalRead.kind === "unavailable" || projectRead.kind === "unavailable") return Object.freeze({ state: "UNKNOWN" as const });
+    if (globalRead.kind === "absent" && projectRead.kind === "absent") return Object.freeze({ state: "ABSENT" as const });
+    const revision = twoLayerRevision(layerRevision("global", globalRead), layerRevision("project", projectRead));
+    return Object.freeze({ state: "PRESENT" as const, revision });
+  } catch {
+    return Object.freeze({ state: "UNKNOWN" as const });
+  }
 }

@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import packageJson from "../../package.json";
 import { createJusticeV2Plugin, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
 
+/** Legacy-only: both new-format files verified absent (the mock Host publishes no project root). */
+const LEGACY_ONLY = { read: async (): Promise<{ kind: "absent" }> => ({ kind: "absent" }) };
+
 const candidate = { provider: "fixture", model: "model", billingRef: "budget" };
 const config = {
   registry: {
@@ -67,6 +70,7 @@ async function harness(options: {
   const cleanup = await createJusticeV2Plugin({
     createAdapter: adapter,
     createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+    s4ConfigReadPort: LEGACY_ONLY,
   }).setup(context as never);
   return {
     commands,

@@ -1,4 +1,3 @@
-import { Model } from "@opencode/plugin";
 import { s4IdSchema } from "../../core/s4-registry";
 import type { ConfigResult } from "../../core/s4-model-config/schema";
 import type { ConcreteModel, ParseConcrete } from "../../core/s4-model-config/resolve-config";
@@ -13,19 +12,47 @@ function toConcrete(provider: string, model: string, variant: string | undefined
   return Object.freeze({ ok: true as const, value });
 }
 
+/** Structural view of the public `Model` export of the fixed host plugin API (`Model.Ref.parse`). */
+export type PublicModelApi = Readonly<{ Ref: Readonly<{ parse(ref: string): unknown }> }>;
+
 /** Primary path: public `Model.Ref.parse` of the fixed host plugin API (never the indirect schema package). */
-export const parseConcreteRef: ParseConcrete = (ref) => {
-  try {
-    const parsed = Model.Ref.parse(ref);
-    return toConcrete(String(parsed.providerID), String(parsed.id), parsed.variant === undefined ? undefined : String(parsed.variant));
-  } catch {
-    return invalid();
-  }
+export function createPublicParseConcrete(model: PublicModelApi): ParseConcrete {
+  return (ref) => {
+    try {
+      const parsed = model.Ref.parse(ref) as { providerID?: unknown; id?: unknown; variant?: unknown } | null;
+      if (parsed === null || typeof parsed !== "object") return invalid();
+      return toConcrete(String(parsed.providerID), String(parsed.id), parsed.variant === undefined ? undefined : String(parsed.variant));
+    } catch {
+      return invalid();
+    }
+  };
+}
+
+const isModelApi = (value: unknown): value is PublicModelApi => {
+  const ref = (value as { Ref?: { parse?: unknown } } | null)?.Ref;
+  return typeof ref?.parse === "function";
 };
 
 /**
+ * Loads the public parser lazily so the plugin never fails to load when `@opencode/plugin` is
+ * absent at runtime (the bundle keeps it external). Any failure falls back to the bounded adapter.
+ */
+export async function loadParseConcrete(
+  importer: () => Promise<unknown> = () => import("@opencode/plugin"),
+): Promise<ParseConcrete> {
+  try {
+    const module = await importer();
+    const model = (module as { Model?: unknown } | null)?.Model;
+    if (isModelApi(model)) return createPublicParseConcrete(model);
+  } catch {
+    /* fall through to the bounded adapter */
+  }
+  return parseConcreteRefBounded;
+}
+
+/**
  * Bounded fallback matching fixed-version rules (first "/" = provider boundary, then first "#" = variant boundary).
- * Used only if the public path is unavailable; same expected results as {@link parseConcreteRef}.
+ * Used only if the public path is unavailable; same expected results as {@link createPublicParseConcrete}.
  */
 export const parseConcreteRefBounded: ParseConcrete = (ref) => {
   const providerEnd = ref.indexOf("/");

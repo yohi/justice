@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createJusticeV2Plugin, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
 
+/** Legacy-only: both new-format files verified absent (the mock Host publishes no project root). */
+const LEGACY_ONLY = { read: async (): Promise<{ kind: "absent" }> => ({ kind: "absent" }) };
+
 const a = { provider: "fixture", model: "model-a", billingRef: "budget" };
 const b = { provider: "fixture", model: "model-b", billingRef: "budget" };
 const c = { provider: "fixture", model: "model-c", billingRef: "budget" };
@@ -93,6 +96,7 @@ async function harness(options: { s4?: unknown; agents?: unknown; modelList?: ()
   const cleanup = await createJusticeV2Plugin({
     createAdapter: adapter,
     createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+    s4ConfigReadPort: LEGACY_ONLY,
   }).setup(context as never);
   return {
     commands,
