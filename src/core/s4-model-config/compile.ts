@@ -26,6 +26,9 @@ const abort = (reason: ConfigReason, segments: ReadonlyArray<string | number> = 
 };
 
 const keyOf = (c: ConcreteModel): string => `${c.provider}/${c.model}${c.variant === undefined ? "" : `#${c.variant}`}`;
+/** Field-wise identity (never a joined string), so a `#` inside a Native model ID cannot be read as a variant separator. */
+const identityOf = (c: ConcreteModel): string => JSON.stringify([c.provider, c.model, c.variant ?? null]);
+const hasHash = (c: ConcreteModel): boolean => [c.provider, c.model, c.variant ?? ""].some((v) => v.includes("#"));
 const AGENT_PROFILE = "a:";
 const CATEGORY_PROFILE = "c:";
 
@@ -88,7 +91,8 @@ function compile(config: EffectiveConfig, native: NativeSnapshot): S4MultiInput 
   for (const a of config.agents.values()) a.candidates.forEach(learn);
   for (const c of config.categories.values()) c.candidates.forEach(learn);
   for (const r of config.requests.values()) if (r.explicit !== undefined) learn(r.explicit);
-  native.catalog.forEach(learn);
+  // A Native ID containing "#" is ambiguous in the canonical Policy key form; it can never match a Policy entry.
+  native.catalog.filter((m) => !hasHash(m)).forEach(learn);
 
   const candidates = new Map<string, Candidate>();
   const availabilityOf = new Map<string, "AVAILABLE" | "UNAVAILABLE" | "UNKNOWN">();
@@ -159,10 +163,11 @@ function compile(config: EffectiveConfig, native: NativeSnapshot): S4MultiInput 
   }
 
   // 4. Native catalog: exact Policy key (variant included), enabled, chat (absent type = chat).
+  const byIdentity = new Map([...candidates.values()].map((c) => [identityOf(c), c] as const));
   const catalog = native.catalog
     .filter((m) => m.enabled !== false && (m.type ?? "chat") === "chat")
     .flatMap((m) => {
-      const c = candidates.get(keyOf(m));
+      const c = byIdentity.get(identityOf(m));
       return c === undefined ? [] : [c];
     });
 

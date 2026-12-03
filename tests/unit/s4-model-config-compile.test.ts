@@ -258,6 +258,13 @@ describe("compileConfig: CONFIG_WIDE_INVALID", () => {
     expect(reason(compile(standardRaw(), native({ nativeAgents: new Set(["worker"]) })))).toBe("BASE_INVALID");
   });
 
+  it("a Native model ID containing '#' is not read as a variant separator (no false catalog match)", () => {
+    const hashed = { provider: "provider-a", model: "model-a#high", enabled: true };
+    const multi = ok(compile(standardRaw(), native({ catalog: [A, hashed, B] })));
+    expect(multi.base.catalog).toEqual([cA, cB]);
+    expect(entry(multi, "architect").state).toBe("UNAVAILABLE");
+  });
+
   it("BASE_INVALID when the Native catalog snapshot is self-conflicting (duplicate entries)", () => {
     expect(reason(compile(standardRaw(), native({ catalog: [A, A, AH, B] })))).toBe("BASE_INVALID");
   });
