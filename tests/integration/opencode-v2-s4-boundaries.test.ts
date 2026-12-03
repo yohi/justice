@@ -39,6 +39,8 @@ async function harness(options: {
   dispose(): Promise<void>;
   s4(command: string, sessionID: string): Promise<Response>;
   hasS4Rpc: boolean;
+  model(input: unknown): Promise<{ outcome: string; reason?: string; data?: { kind: string; format?: string } }>;
+  hasModelRpc: boolean;
 }> {
   const commands = new Map<string, Command>();
   let hook: ((event: Event) => Promise<void>) | undefined;
@@ -87,11 +89,42 @@ async function harness(options: {
       return execute({ command, sessionID, directory: "/fixture" });
     },
     hasS4Rpc: rpcs.has("justice-s4-advisory"),
+    hasModelRpc: rpcs.has("justice-model-config"),
+    model: async (input): Promise<{ outcome: string; reason?: string; data?: { kind: string; format?: string } }> => {
+      const execute = rpcs.get("justice-model-config");
+      if (execute === undefined) throw new Error("Model RPC not registered");
+      return (await execute(input)) as { outcome: string; reason?: string; data?: { kind: string; format?: string } };
+    },
     dispose: async (): Promise<void> => { if (typeof cleanup === "function") await cleanup(); },
   };
 }
 
 describe("S4 plugin request and lifecycle boundaries", () => {
+  it("serves the Model Manager RPC with S4 OFF, validates the Session, and never activates S4", async () => {
+    const h = await harness();
+    expect(h.hasModelRpc).toBe(true);
+    const read = await h.model({ op: "read", sessionID: "parent", directory: "/fixture" });
+    expect(read).toMatchObject({ outcome: "OK", data: { kind: "read", format: "LEGACY_ONLY" } });
+    expect((await h.s4("justice-s4-status", "parent")).text).toContain("state=OFF");
+    expect(await h.guidance("parent")).toBe("");
+    expect(await h.model({ op: "read", sessionID: "parent", directory: "/fixture", path: "/etc/x" })).toEqual({ outcome: "REJECTED", reason: "INVALID_REQUEST" });
+    const save = await h.model({ op: "save", sessionID: "parent", directory: "/fixture", token: "a".repeat(32) });
+    expect(save).toEqual({ outcome: "UNAVAILABLE", reason: "NO_SAFE_CONDITIONAL_UPDATE" });
+    await h.dispose();
+  });
+
+  it("rejects a Model Manager request for a Session in another location", async () => {
+    const h = await harness({ sessionDirectory: "/elsewhere" });
+    expect(await h.model({ op: "read", sessionID: "parent", directory: "/fixture" })).toEqual({ outcome: "REJECTED", reason: "LOCATION_MISMATCH" });
+    await h.dispose();
+  });
+
+  it("answers the Model Manager RPC with a fixed reason in a workspace-scoped location", async () => {
+    const h = await harness({ workspaceID: "w1" });
+    expect(await h.model({ op: "read", sessionID: "parent", directory: "/fixture" })).toEqual({ outcome: "UNAVAILABLE", reason: "WORKSPACE_UNSUPPORTED" });
+    await h.dispose();
+  });
+
   it.each([
     ["agent only", { ...config, agent: "worker", category: undefined }],
     ["agent and category", { ...config, agent: "worker" }],
