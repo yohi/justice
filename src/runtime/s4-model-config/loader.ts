@@ -34,6 +34,9 @@ export type LoadedConfig =
 const PARSE_OPTIONS: ParseOptions = { disallowComments: false, allowTrailingComma: true, allowEmptyContent: false };
 const BOM = "﻿";
 
+/** Thrown from a `visit` callback to stop parsing as soon as the depth limit is exceeded (avoids unbounded recursion). */
+class DepthExceeded extends Error {}
+
 const fail = (reason: ConfigReason, segments: ReadonlyArray<string | number> = []): ConfigResult<never> => {
   const at = safeAt(segments);
   return Object.freeze(at === undefined ? { ok: false as const, reason } : { ok: false as const, reason, at });
@@ -51,13 +54,17 @@ function inspectText(text: string): ConfigResult<true> {
   };
   const enter = (kind: "o" | "a") => {
     kinds.push(kind);
-    if (kinds.length > CONFIG_LIMITS.maxDepth) note(fail("LIMIT_EXCEEDED", path));
+    if (kinds.length > CONFIG_LIMITS.maxDepth) {
+      note(fail("LIMIT_EXCEEDED", path));
+      throw new DepthExceeded();
+    }
   };
   // After a value completes inside an object, drop its property key from the path.
   const valueDone = () => {
     if (kinds[kinds.length - 1] === "o") path.pop();
   };
-  visit(
+  try {
+    visit(
     text,
     {
       onObjectBegin: () => {
@@ -91,7 +98,10 @@ function inspectText(text: string): ConfigResult<true> {
       },
     },
     PARSE_OPTIONS,
-  );
+    );
+  } catch (error) {
+    if (!(error instanceof DepthExceeded)) throw error;
+  }
   if (errors.length > 0) return fail("JSONC_SYNTAX");
   if (violation) return violation;
   return { ok: true, value: true };

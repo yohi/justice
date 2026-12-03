@@ -179,6 +179,11 @@ describe("§8.1 activation conversion", () => {
     for (const [name, port] of cases) expect([name, failure(await loadActivationInput(deps(port)))]).toEqual([name, "CONFIG_INVALID"]);
   });
 
+  it("extreme nesting is LIMIT_EXCEEDED (CONFIG_INVALID), not a stack overflow", async () => {
+    const deep = "[".repeat(200_000);
+    expect(failure(await loadActivationInput(deps(new MemPort(deep))))).toBe("CONFIG_INVALID");
+  });
+
   it("MIXED_FORMAT (new file + legacy options.s4) is CONFIG_INVALID, not legacy", async () => {
     const legacy: LegacySource = { kind: "valid", build: async () => legacyInput };
     expect(failure(await loadActivationInput(deps(new MemPort("ABSENT", PROJECT_ECONOMY), { legacy })))).toBe("CONFIG_INVALID");
@@ -368,9 +373,9 @@ describe("Location / project root verification", () => {
     expect(await linked.read("project")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
     const dirAsFile = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs({ ...verifiedNodes, "/cfg/opencode/justice.jsonc": "dir" }, {}, reads) });
     expect(await dirAsFile.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
-    const denied: ConfigFsOps = { ...memFs(verifiedNodes), lstat: async () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); } };
+    const denied: ConfigFsOps = { ...memFs(verifiedNodes), lstat: async (p) => { if (p === "/cfg/opencode") throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return memFs(verifiedNodes).lstat(p); } };
     const deniedPort = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: denied });
-    expect((await deniedPort.read("global")).kind).toBe("unavailable");
+    expect(await deniedPort.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
     expect(reads).toEqual([]);
   });
 
