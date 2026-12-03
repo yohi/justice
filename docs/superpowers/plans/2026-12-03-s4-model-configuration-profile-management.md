@@ -7,13 +7,13 @@
 
 **Architecture:** 新形式をPure Coreで正規化して既存S4 Registry/Resolverへ入力し、ServerがSession Snapshotと設定I/Oを所有する。Native実行への接続は独立した条件付きAdapterとし、TUIは既存Native RPCを用いて閲覧・編集・確認を行う。既存Advisoryはそのまま残す。
 
-**Tech Stack:** TypeScript、Zod v4、Bun、Vitest、OpenCode Plugin/TUI 2.3.2、JSONC parser（既存利用可能なものを確認、必要な新規依存はOwner承認）、既存Node/native安全I/O。
+**Tech Stack:** TypeScript、Zod v4、Bun、Vitest、OpenCode Plugin/TUI 2.3.2、JSONC `jsonc-parser` 3.x候補（新規runtime直接依存、Owner採否待ち。独自Parserなし）、既存Node/native安全I/O。
 
 **Spec:** `docs/superpowers/specs/2026-12-03-s4-model-configuration-profile-management-design.md`（[Issue #440](https://github.com/yohi/justice/issues/440)）
 
-- Owner承認済み設計原本 SHA-256: `60cee19a82a0120c62da7ca95a6fd65696846824541c0543626be769cc217bca`（32,754 bytes）。設計書の旧状態表記は作成時点の記録として原本を保持。本計画における承認は設計と計画作成までであり、製品変更の承認ではない。
+- Owner承認済み設計原本 SHA-256: `60cee19a82a0120c62da7ca95a6fd65696846824541c0543626be769cc217bca`（32,754 bytes）。旧設計Blob `b8bb26ada0e4dbd773d6cb4dc3efbb063c94ab74`。旧計画 SHA-256 `4d9fa0160b21d3aa9fa4f3650356eada037e698f9950bcbf5194e337b1f65a10` / Blob `40251cf07e92d6c32fb569b84dbd988642c161a2`（44,538 bytes）。両原本はHEAD `5606416c912f61a71e359af012f85229568c957d` に保持。今回のF-001〜005限定是正後文書は別IdentityでOwner受入待ち。是正版Identityは実測とGit履歴で管理し旧hashを流用しない。設計・計画作成承認は製品変更承認ではない。
 - 基準: Justice v6.3.0 / `2e7b0b7d676df2c0482a886b3d54c8a07c3d8ffc`、OpenCode V2.3.2。以降のPRは直前の承認済みmerge HEADにrebase/派生し、実行前に差分を確認する。未知の変更を巻き戻さない。
-- 計画配置候補: `docs/superpowers/plans/2026-12-03-s4-model-configuration-profile-management.md`。本ファイルと設計書の保存・commit・pushは後続の明示承認範囲内。
+- 計画配置候補: `docs/superpowers/plans/2026-12-03-s4-model-configuration-profile-management.md`。今回の是正後文書のcommit・pushは別途明示承認範囲内。
 
 ## Global Constraints
 
@@ -26,6 +26,12 @@
 - 設定保存後は次の明示ONから適用。旧Session Snapshot維持、他Session/子Sessionへ暗黙伝播なし。新規Native適用は失効やPolicy変更を直前検証できる場合のみ。
 - `formalVerdict=UNKNOWN` / `ownerAuthorityStatus=NOT_PROVEN` / `coverageCompleteness=NOT_ESTABLISHED` / `trustLevel=OBSERVED`。P1/P3 DEFERRED、B1 CLOSED_WITH_LIMITATIONS、Strict/Production HOLD。OTEL Tokenの失効・ローテーション・影響確認が未確認の経路は新規利用停止。絶対Path・秘密値・billingRefをSTATUS/ログ/Guidanceに出さない（明示的なGlobal設定編集画面の非秘密識別子は必要な範囲のみ）。
 - `.devcontainer/` 内のBunで実施。既存依存・環境・認証を無断変更しない。テスト失敗・未実行・既存障害・未知を区別。既存成功CIを新HEADの証拠にしない。
+
+- F-001〜005の是正範囲: Parser/公開Model分解契約、拒否単位、Suite配置、metadata所有型、Activation Result。D-MCP-01〜07・AC01〜08は不変。Parser新規依存とPR 1着手はOwner承認待ち。T5の限定実証/T6の実装、PR 3の保存成立は後続の別判断。
+
+### Suite契約（F-003）
+
+固定base `vitest.config.ts`: `tests/**/*.test.ts` を収集し `tests/dist/**`, `tests/real-fs/**`, `**/node_modules/**` を除外。Pure/注入I/O/Mock Hostは `tests/unit/` に置く。`vitest.integration.config.ts`: `tests/real-fs/**/*.test.ts` のみ（実FS・実モジュール、`test:integration` はbuild前提）。`vitest.dist.config.ts`: `tests/dist/**/*.test.ts` のみ（`test:dist` はbuild前提）。実FSのRED/GREENは `bun run build && bun run vitest run --config vitest.integration.config.ts <正確な対象ファイル>`。buildエラーや未収集はREDではない。Mock Hostは通常Suiteであり固定Host実観測とは別。固定Host起動/観測は別途Owner承認の限定手順のみ。各コマンドの対象ファイル名・収集件数・実行件数・結果を確認し、suite成功のみで対象テスト実行済みとは主張しない。新規Suite/CI変更なし。
 
 ## Review Focus
 
@@ -51,10 +57,13 @@ PR 2/3はいずれもPR 1に依存するが互いに依存しない。PR 2を待
 
 | パス | 責務 / Task |
 | --- | --- |
-| `src/core/s4-model-config/schema.ts` | 新形式の型・厳密な検証 / T1 |
+| `src/core/s4-model-config/schema.ts` | 新形式の型・厳密な検証・ConfigReason / T1 |
+| `src/runtime/s4-model-config/model-ref.ts` | 公開Model.Ref.parse adapter・互換規則 / T1 |
+| `package.json`, `bun.lock` | JSONC runtime直接依存追加（Owner承認後のみ） / T1 |
 | `src/core/s4-model-config/resolve-config.ts` | Merge・Profile・Alias展開 / T2 |
 | `src/core/s4-model-config/compile.ts` | 既存Registry・Request・Policyへの変換 / T3 |
 | `src/runtime/s4-model-config/loader.ts` | JSONC読取・root/identity・revision・source選択 / T1 |
+| `src/core/s4-guidance.ts` | ModelConfigMeta / S4MultiInput.configMeta型追加のみ / T4 |
 | `src/runtime/s4-model-config/service.ts` | Native Catalog取得結果と正規化を統合、Session入力生成 / T4 |
 | `src/runtime/s4-plugin.ts`, `s4-advisory.ts`, `s4-rpc.ts` | 既存ON時入力・snapshot/statusの拡張（既存wire契約保持） / T4 |
 | `src/runtime/s4-model-native.ts` | 条件付きNative接続（実装承認・公開接続点確定後のみ作成） / T6 |
@@ -63,7 +72,10 @@ PR 2/3はいずれもPR 1に依存するが互いに依存しない。PR 2を待
 | `src/runtime/s4-model-tui.ts` | 統合TUI入口・Draft・選択・Preview / T9 |
 | `src/opencode-v2-plugin.ts`, `src/opencode-v2-tui.ts` | Model Manager登録・dispose、既存登録維持 / T7, T9 |
 | `tests/unit/s4-model-config-*.test.ts` | 純粋関数・注入I/O・RPC/TUIのunit test（新規予定、既存命名規約に必要なら合わせる） |
-| `tests/integration/s4-model-config-*.test.ts` | 実FS/固定Host限定検証（既存suite設定に従う） |
+| `tests/real-fs/s4-model-config-{activation,save}.test.ts` | 実FS・実モジュール / T4,T8（専用integration Suite） |
+| `tests/unit/s4-model-native-contract.test.ts` | 注入Mock Host / T5,T6（条件成立時） |
+| `tests/unit/s4-model-config-tui-rpc.test.ts` | Mock TUI/Server RPC連携 / T9 |
+| 固定Host観測（別承認、T5/T6/T9） | 既存隔離fixtureで限定観測。Mockや実FSのPASSで代替しない |
 | `README.md` | 各PRでその時点の実装済み能力・設定例・未検証境界を更新 |
 
 上記の新規名・型は実装計画者の提案。既存型は再exportまたはimportし重複定義しない。`src/core/s4-registry.ts` / `s4-resolution.ts` / `s4-guidance.ts` の意味は変更しない。必要な変更が発覚した場合は互換性差分を示し、権限・Fallback意味の変更は承認までHOLD。ファイル名を変更する必要があれば同一PRの対応表を更新する。
@@ -74,14 +86,19 @@ PR 2/3はいずれもPR 1に依存するが互いに依存しない。PR 2を待
 
 ### Task 1: 新形式Schema・JSONC読取・互換選択（Phase 1）
 
-**Files:** Create `src/core/s4-model-config/schema.ts`, `src/runtime/s4-model-config/loader.ts`; Test `tests/unit/s4-model-config-loader.test.ts`, `tests/unit/s4-model-config-schema.test.ts`.
+**Files:** Create `src/core/s4-model-config/schema.ts`, `src/runtime/s4-model-config/loader.ts`, `src/runtime/s4-model-config/model-ref.ts`; Modify `package.json`, `bun.lock`（JSONC依存のOwner承認後のみ）; Test `tests/unit/s4-model-config-loader.test.ts`, `tests/unit/s4-model-config-schema.test.ts`, `tests/unit/s4-model-config-model-ref.test.ts`.
 
 **Interfaces（本計画の新規契約）:**
 
 ```ts
 type ConfigResult<T> = Readonly<{ ok: true; value: T }> |
   Readonly<{ ok: false; reason: ConfigReason; at?: string }>;
-// ConfigReasonは固定理由語彙。atは安全な設定キーのみ、raw path/messageなし。
+type ConfigReason = 'INVALID_UTF8' | 'JSONC_SYNTAX' | 'DUPLICATE_KEY' |
+  'RESERVED_KEY' | 'LIMIT_EXCEEDED' | 'INVALID_SCHEMA' | 'MIXED_FORMAT' |
+  'UNKNOWN_PROFILE' | 'UNKNOWN_ALIAS' | 'ALIAS_CYCLE' | 'INVALID_MODEL_REF' |
+  'DUPLICATE_CANDIDATE' | 'POLICY_REFERENCE_MISSING' | 'STRUCTURE_INVALID' |
+  'BASE_INVALID' | 'ROOT_UNVERIFIED' | 'READ_UNAVAILABLE';
+// ConfigReasonは設計§7.1/8.1の固定理由語彙。atは安全な設定キーのみ、raw path/messageなし。
 type ModelRef = string | Readonly<{ model: string; variant?: string }>;
 type ModelSpec = Readonly<{ model: string; variant?: string }> |
   Readonly<{ models: readonly ModelRef[] }>;
@@ -97,6 +114,7 @@ type LoadedConfig = { kind: 'legacy' } | {
   globalRevision: string; projectRevision: string;
 };
 function loadConfig(port: ConfigReadPort, legacySpecified: boolean): Promise<ConfigResult<LoadedConfig>>;
+// Runtime model-ref.ts: parseConcreteRef: ParseConcrete（T2のPure Core型をtype-only import）。
 ```
 
 - [ ] Step 1 — failing tests。`parseLayer`でunknown field/version、Project policy、Profile内policy/requests、modelとmodelsの同時指定、空Chain、予約キー、深度32超過を拒否。JSONCはコメント/末尾カンマを受け入れ、duplicate keyをobject変換前に検出する。
@@ -110,11 +128,13 @@ expect(await loadConfig(absentBothPort, true)).toEqual({ok:true,value:{kind:'leg
 expect((await loadConfig(validGlobalPort, true)).ok).toBe(false);
 ```
 
-`unreadableGlobalPort`, `absentBothPort`, `validGlobalPort` はテスト内の固定注入fixture（それぞれunavailable/両方absent/有効Global+Project absent）。legacy無し両欠落もlegacy経路へ委ね従来のCONFIG_INVALID等を保持。256 KiB超過、UTF-8不正、duplicate key、予約key、absentとemptyを区別。revisionは対象層の存在/バイト列と順序を含め、二層の連結曖昧性を排除する。
+`unreadableGlobalPort`, `absentBothPort`, `validGlobalPort` はテスト内の固定注入fixture（それぞれunavailable/両方absent/有効Global+Project absent）。legacy無し両欠落もlegacy経路へ委ね従来のCONFIG_INVALID等を保持。256 KiB超過、UTF-8不正、duplicate key（escape同値key、ネストしたobject、別objectでは許可）、予約key、absentとemptyを区別。設計§6.1のroot深度32/33、コメント/末尾カンマ、空白のみ、BOM一つをfixture化。各層requestsの省略/空Mapは許容し、合成後のT2で拒否。revisionは対象層の存在/バイト列と順序を含め、二層の連結曖昧性を排除する。
 
-- [ ] Step 2 — `bun run test tests/unit/s4-model-config-schema.test.ts tests/unit/s4-model-config-loader.test.ts`。新規関数未実装またはassertion failureをREDとして記録（環境エラーはREDでない）。
-- [ ] Step 3 — Zod strict schemaとJSONC parserを用意。`package.json`/lockと既存parserを確認し、新規依存が必要なら承認まで導入しない。loaderのOS I/Oは注入port、Native/Nodeでroot/pathを検証してからreadする。ENOENTのみ安全な欠落（parent/locationが検証済みの場合）、アクセス拒否・symlink等はunavailable。予約keyは`__proto__`/`constructor`/`prototype`、map own keys。ファイル上限は読込前後で検証。layer構文診断を安全なreason/キー位置に変換。上流Model.Ref.parseの固定版規則はadapterで確認し、Pure Coreには文字列分解を注入する。
-- [ ] Step 4 — Step 2のコマンドを再実行しPASS。`bun run typecheck` PASS。
+`model-ref.test.ts` は設計§6.3の固定例（`p/org/model#high`のmodel内`/`保持、`p/m#`、`p/m#v#x`、`p#/m`、`/m`、`p/`、`p`拒否）、variant同値/競合を固定する。公開 `Model.Ref.parse` とadapterの対応を確認し、公開経路が利用不能の場合のbounded adapterも同一期待値を用いる。
+
+- [ ] Step 2 — `bun run test tests/unit/s4-model-config-schema.test.ts tests/unit/s4-model-config-loader.test.ts tests/unit/s4-model-config-model-ref.test.ts`。新規関数未実装またはassertion failureをREDとして記録（環境エラーはREDでない）。
+- [ ] Step 3 — Zod strict schemaと設計§6.1のJSONC Parser契約を実装する。固定baseのpackage.json/bun.lockを静的確認済み（`jsonc-parser`なし）。第一候補 `jsonc-parser` 3.xのruntime直接依存追加はOwnerが採否と具体版を承認した場合のみ `package.json` / `bun.lock` を変更。未承認時は依存変更・installを行わずJSONC実装をHOLD。`visit`（onError、objectごとのonObjectProperty、object/array開始終了で深度）でObject変換前検査、コメント・末尾カンマ可、空入力不可。同じoptionsの`parseTree`診断と`getNodeValue`は前段成功後のみ。範囲編集用`findNodeAtLocation`/`offset,length`/`modify`/`applyEdits`をT8で再利用する。独自Parserなし。loaderのOS I/Oは注入port、Native/Nodeでroot/pathを検証してからreadする。ENOENTのみ安全な欠落（parent/locationが検証済みの場合）、アクセス拒否・symlink等はunavailable。予約keyは`__proto__`/`constructor`/`prototype`、map own keys。ファイル上限は読込前後で検証。layer構文診断を安全なreason/キー位置に変換。`model-ref.ts` は公開 `import { Model } from "@opencode/plugin"` の `Model.Ref.parse` を用い、既存s4IdSchema境界も検査して `ConcreteModel` に変換。公開exportsの静的根拠は設計§6.3。実installで利用不能が確認された場合のみ同節の固定版規則に準拠したbounded adapterへ縮退。Private API・間接依存の直接import禁止。Pure CoreにはParseConcreteを注入する。
+- [ ] Step 4 — Step 2のコマンドを再実行し全対象ファイルが収集・実行されPASS。`bun run typecheck` PASS。Owner承認された依存差分以外のLockfile変更なし。
 - [ ] Step 5 — 承認範囲内で対象ファイルのみcommit `feat: add S4 model config schema and loader`。
 
 ### Task 2: Profile・Alias・候補Chain正規化（Phase 2/3 pure）
@@ -141,7 +161,7 @@ function resolveConfig(input: Extract<LoadedConfig,{kind:'modern'}>,
   parseConcrete: ParseConcrete): ConfigResult<EffectiveConfig>;
 ```
 
-- [ ] Step 1 — RED fixture（設計§6.2をテストfixture化）。Globalのcoding chain=[a,b]、Projectがcoding=[b]なら[b]のみ、economyでcoding=@fastなら[b]のみ。`standard`省略時の空Profile、明示standard定義、未知Profile拒否。Profile map自体も定義全体置換。Project/Profile policy拒否。
+- [ ] Step 1 — RED fixture（設計§6.2をテストfixture化）。Globalのcoding chain=[a,b]、Projectがcoding=[b]なら[b]のみ、economyでcoding=@fastなら[b]のみ。`standard`省略時の空Profile、明示standard定義、未知Profile拒否。Global/Project合成後requests省略/空Map→INVALID_SCHEMA、1/16件→成功、17件→LIMIT_EXCEEDED（自動Request生成/切捨てなし）。Profile map自体も定義全体置換。Project/Profile policy拒否。
 
 ```ts
 // profile_replaces_chain_and_rejects_policy
@@ -153,7 +173,7 @@ expect(resolveConfig(duplicateExpandedCandidateFixture, parseFixtureRef).ok).toB
 
 fixtureのa/bはprovider-a/model-a, provider-b/model-b。`parseFixtureRef`は固定テスト用Concrete parser（実Native実装の代替証明に使わない）。ネスト `[ @chain, c ]` を `[a,b,c]` に展開、未使用Aliasも循環/未定義なら拒否、16/17・1024/1025境界、各64/65、model/Variant二重指定同値と競合、単一AliasのVariant上書き、複数候補Aliasへの上書き拒否、直接ModelRefとAliasの同一候補重複拒否。`provider/model#variant`の分解をportに委譲し、parse失敗を別モデルとして推測しない。入力を変更しない・結果をimmutableとして公開することを検証。
 - [ ] Step 2 — `bun run test tests/unit/s4-model-config-resolve.test.ts` RED。
-- [ ] Step 3 — merge→Profile→DFS→構造/参照検証。Mapの同一IDを値全体で置換、配列連結/null削除なし。`standard`暗黙定義は存在しない場合だけ。DFS visiting/visitedと総展開カウンタ（memoized結果の再利用でも出力件数を計上）。Agent/Category/Request参照、明示worker、非空Chain、Candidate identity重複を確認。SourceProjectionは内部構造・安全なID、Policyは変更不可。Profileでrequests/activeProfile/policyを変更しない。Native parserはRuntimeの公開契約を利用。Pure CoreはNative importなし。
+- [ ] Step 3 — merge→Profile→DFS→構造/参照検証。Mapの同一IDを値全体で置換、配列連結/null削除なし。`standard`暗黙定義は存在しない場合だけ。DFS visiting/visitedと総展開カウンタ（memoized結果の再利用でも出力件数を計上）。宣言レベルのAgent/Category/Policy参照、明示worker、非空Chain、Candidate identity重複、合成後requests 1〜16件を設計§7.1で検査。Requestの存在しないagent/category IDは共通定義が正常なら保持し、T3の既存Resolverへ委ねる。explicitの構造（具体候補1件）を検査。SourceProjectionは内部構造・安全なID、Policyは変更不可。Profileでrequests/activeProfile/policyを変更しない。Native parserはT1のRuntime adapterを利用（公開入口または固定版bounded adapter）。Pure CoreはNative importなし。
 - [ ] Step 4 — Step 2 PASS、T1回帰PASS、typecheck PASS。
 - [ ] Step 5 — `feat: resolve model aliases and configuration profiles` commit。
 
@@ -172,9 +192,22 @@ type NativeSnapshot = Readonly<{
 function compileConfig(config: EffectiveConfig, native: NativeSnapshot): ConfigResult<S4MultiInput>;
 ```
 
-既存 `Candidate`, `RegistryInput`, `RequestInput`, `S4MultiInput`, `S4NamedRequest`, `S4NativeModel` を使用する。構成Profileと既存候補Profileは別namespace。生成候補Profile IDは型付きの衝突しない決定的ID（例`a:`/`c:` + ID、256上限を超える場合は拒否または固定長の決定的IDに衝突検査を付ける）。
+既存 `Candidate`, `RegistryInput`, `RequestInput`, `S4MultiInput`, `S4NamedRequest`, `S4NativeModel` を使用する。構成Profileと既存候補Profileは別namespace。生成候補Profile IDは型付きの決定的ID `a:`/`c:` + ID、256上限を超える場合は`STRUCTURE_INVALID`、衝突も同reasonで拒否。設計§7.1の決定表（CONFIG_WIDE_INVALID / REQUEST_UNAVAILABLE / CANDIDATE_EXCLUDED）を唯一の拒否単位契約とし、全Global Policy具体参照検証→既存共通base検証→既存Resolverの順。
 
-- [ ] Step 1 — failing tests。設計例でAgent-only/Category-only/Agent+Category/明示pinを `resolveRequest({...compiled.base,...request})` または `formatS4MultiGuidance(compiled)` で実際に検査する。Agent-onlyはa、Category優先はb、指定Agent維持、Category-onlyは明示worker。Variant高と無指定を別候補。agent policyからcategoryを外せばUNAVAILABLE、別Agentへの切替なし。許可集合にbがなければbを生成しない。Policy.billingRef不明/複数解釈、未登録Native Agent、無効Variant、Native Catalog欠落を診断。legacyのRESTRICTを変更しない。
+- [ ] Step 1 — failing tests。設計§6.2の`standard`例（a=provider-a/model-a, ah=provider-a/model-a#high, b=provider-b/model-b。全3件をGlobal Policy/Native Catalogに登録、利用可否AVAILABLE）をそのままfixture化。元Request 3件にテスト用の明示的な追加Requestを入力し、以下の期待値を`formatS4MultiGuidance(compiled)`で完全一致させる。製品によるRequest自動生成ではない。
+
+| Request fixture | 期待状態 / 具体候補（billingRefも一致） | Native Agent |
+| --- | --- | --- |
+| `agentOnly: {agent:"worker"}` | CANDIDATE_ONLY: provider-a/model-a、variantなし、subscription-a | worker |
+| `implementer: {category:"implementation",allowFallback:true}` | CANDIDATE_ONLY: provider-a/model-a、variantなし、subscription-a | worker |
+| `architect: {agent:"worker",category:"architecture"}` | CANDIDATE_ONLY: provider-a/model-a#high、variant=high、subscription-a | worker |
+| `reviewer: {category:"review"}` | CANDIDATE_ONLY: provider-b/model-b、variantなし、subscription-b | reviewer |
+| `pinned: {agent:"worker",category:"implementation",explicit:"provider-b/model-b"}` | CANDIDATE_ONLY: provider-b/model-b、variantなし、subscription-b | worker |
+| `pinWrongVariant: {agent:"worker",category:"implementation",explicit:"provider-a/model-a#high"}` | UNAVAILABLE / UNAPPROVED（Global Policyには存在、implementation Chainにない） | worker |
+| `unknownAgent: {agent:"unknown"}` | UNAVAILABLE / UNKNOWN_REFERENCE | unknown（要求ID、Native実在を意味しない） |
+| `forbiddenCategory: {agent:"reviewer",category:"architecture"}` | UNAVAILABLE / UNAPPROVED | reviewer |
+
+共有Category fixture: reviewerのAgent宣言・Global Policyのcategoriesに`implementation`を明示追加し、許可モデルはbのみ。`{agent:"worker",category:"implementation"}`→a、`{agent:"reviewer",category:"implementation"}`→b（aの候補除外、allowFallback未指定でも可）、`{agent:"reviewer",category:"implementation",explicit:"provider-a/model-a"}`→UNAVAILABLE/UNAPPROVED。同一compiled snapshotの正常Requestを維持し、別Agentへ切替しない。Global Policyからbの定義だけを削除するfixtureは`POLICY_REFERENCE_MISSING`で共通拒否し、偽のbillingRef/availabilityを作らない。共通定義不整合・未登録Native Agentで既存base検証が拒否すれば`BASE_INVALID`。各行を設計§7.1の決定表に対応付け、既存Resolver理由と結果をassertする。legacyのRESTRICTを変更しない。
 
 ```ts
 // unknown_stops_even_with_fallback
@@ -184,29 +217,36 @@ expect(resolveRequest(unavailableFirstNoFallbackInput)).toEqual({state:'UNAVAILA
 // variant_and_billing_are_exact: 明示pinのvariantまたはbillingRefを変更→UNAVAILABLE。
 ```
 
-fixtureはcompile済みのagent/category/chain/ownerAllowed/catalog/availabilityから構築し、第1候補は有効Native Catalog・許可済みでAvailabilityのみ切り替える。Catalog外・disabled・許可外の除外と、既知UNAVAILABLE時だけのFallbackを区別。許可外参照はcompileエラーまたは対象Requestの診断とし、既存Resolverの意味は変えない。UNKNOWNの次にbがあっても選ばない。明示pinではFallbackしない。
+fixtureはcompile済みのagent/category/chain/ownerAllowed/catalog/availabilityから構築し、第1候補は有効Native Catalog・許可済みでAvailabilityのみ切り替える。Catalog外・disabled・許可外の除外と、既知UNAVAILABLE時だけのFallbackを区別。Global Policyに存在しない具体参照（explicit含む）は`POLICY_REFERENCE_MISSING`。Global Policyに存在するが特定Agentに許可されない候補は候補除外、explicitの選択不成立は当該RequestのUNAPPROVED。設計§7.1の各条件を固定fixtureにし、既存Resolverの意味を変えない。UNKNOWNの次にbがあっても選ばない。明示pinではFallbackしない。
 - [ ] Step 2 — `bun run test tests/unit/s4-model-config-compile.test.ts` RED。
-- [ ] Step 3 — Policy.modelsの具体IDを完全照合してbillingRef/availabilityを取得。ownerAllowedとAgent.allowedを明示Policyからのみ生成。Agent宣言とPolicyのcategories積集合、worker/Bindingの明示関係のみ正規化。Native catalogはPolicyとの完全一致、enabled/chat/variantを確認。新形式のみcategoryAgentProfile=IGNORE。`validateRegistry`、`validateRequestBase`、`formatS4MultiGuidance` の既存契約を通し、共通不正とRequest固有解決不能を区別。RequestのexplicitはPolicy由来の完全Candidateに正規化、任意参照が複数候補なら拒否。既存の `allowFallback` を保持。診断は固定reason・安全なIDのみ。
+- [ ] Step 3 — Policy.modelsの具体IDを完全照合してbillingRef/availabilityを取得。ownerAllowedとAgent.allowedを明示Policyからのみ生成。Agent宣言とPolicyのcategories積集合、worker/Bindingの明示関係のみ正規化。Native catalogはPolicyとの完全一致、enabled、`(type ?? "chat") === "chat"`、variant完全一致を確認。未指定typeを拒否せず、明示非chatは除外。新形式のみcategoryAgentProfile=IGNORE。`validateRegistry`、`validateRequestBase`、`formatS4MultiGuidance` の共通失敗は`BASE_INVALID`。正常baseの個別Request失敗は既存reasonのUNAVAILABLE、許可済み集合外は候補除外（§7.1）。RequestのexplicitはPolicy由来の完全Candidateに正規化、任意参照が複数候補なら拒否。既存の `allowFallback` を保持。診断は固定reason・安全なIDのみ。
 - [ ] Step 4 — Step 2 PASS、T1/T2と既存S4 registry/resolution/guidanceの全回帰PASS（実行前に`git ls-files tests | grep 's4-'`で対象確認）。typecheck PASS。
 - [ ] Step 5 — `feat: compile model configuration into S4 resolver input` commit。
 
 ### Task 4: Runtime ON・Session Snapshot・STATUS・利用案内（Phase 1〜3統合）
 
-**Files:** Create `src/runtime/s4-model-config/service.ts`; Modify `src/runtime/s4-plugin.ts`, `src/runtime/s4-advisory.ts`, `src/runtime/s4-rpc.ts`, `README.md`; Test `tests/unit/s4-model-config-runtime.test.ts`, `tests/integration/s4-model-config-activation.test.ts`.
+**Files:** Create `src/runtime/s4-model-config/service.ts`; Modify `src/core/s4-guidance.ts`（型追加のみ）, `src/runtime/s4-plugin.ts`, `src/runtime/s4-advisory.ts`, `src/runtime/s4-rpc.ts`, `README.md`; Test `tests/unit/s4-model-config-runtime.test.ts`, `tests/real-fs/s4-model-config-activation.test.ts`.
 
 **Interfaces:**
 
 ```ts
+// src/core/s4-guidance.ts 所有。SourceProjectionはPure Core resolve-config.tsからtype-only import。
 type ModelConfigMeta = Readonly<{profile: string; revision: string; source: SourceProjection}>;
-// S4MultiInputにoptional metadataを追加するか、既存ON入力に並ぶ専用型で保持。
-// 本計画ではS4MultiInputのoptional configMeta?: ModelConfigMeta を採用。
+// 既存S4MultiInputへ readonly configMeta?: ModelConfigMeta を追加。
+// s4-advisory.tsのON S4StatusSnapshotにもoptional configMetaを追加（既存immutable copy）。
 // 旧入力でconfigMetaなしの場合、従来のSTATUS/Guidanceを不変にする。
-function loadActivationInput(deps: ActivationDeps): Promise<ConfigResult<S4MultiInput>>;
+// src/runtime/s4-rpc.ts 所有（既存S4UnavailableReasonの部分集合）。
+type ActivationFailure = 'CONFIG_INVALID' | 'CONTEXT_UNAVAILABLE' |
+  'NATIVE_READ_FAILED' | 'ACTIVATION_FAILED';
+type ActivationResult = Readonly<{ok:true;value:S4MultiInput}> |
+  Readonly<{ok:false;reason:ActivationFailure}>;
+function loadActivationInput(deps: ActivationDeps): Promise<ActivationResult>;
+// S4CommandDeps.loadInput(): Promise<ActivationResult> に統一。
 // ActivationDeps: ConfigReadPort、legacy input builder、NativeSnapshot取得、ParseConcrete、
 // verified project/directory identity。Host詳細をPure Coreへ渡さない。
 ```
 
-- [ ] Step 1 — RED。`rejects_unverified_project_root`（別Worktree、workspace、directory mismatch、root未証明）。Global/Project pathは固定・Native公開root契約の検証。legacy-onlyは従来schema/requests/RESTRICT/STATUS、両欠落+legacy無しは従来挙動。新形式をONごとに再読込し、有効Global/Projectを変更してもSession Aは旧revision、Session B/明示再ONは新revision。S4 OFF時はGuidanceなし、Daily state不変、runtime failureはNative動作継続。`late_on_cannot_publish_after_off`、後着ON、Location mismatch、dispose、ON失敗で旧epochを復活させない。構成revisionと現在のファイルrevision、configured/recommendedを区別。Native Catalogのread location mismatch、利用不可モデル、Variant、モデルtypeの異常に肯定結果なし。全ログ/Guidance/STATUSの秘密値・絶対Path・billingRef非表示。
+- [ ] Step 1 — RED。`rejects_unverified_project_root`（別Worktree、workspace、directory mismatch、root未証明）。Global/Project pathは固定・Native公開root契約の検証。legacy-onlyは従来schema/requests/RESTRICT/STATUS、両欠落+legacy無しは従来挙動。新形式をONごとに再読込し、有効Global/Projectを変更してもSession Aは旧revision、Session B/明示再ONは新revision。S4 OFF時はGuidanceなし、Daily state不変、runtime failureはNative動作継続。`late_on_cannot_publish_after_off`、後着ON、Location mismatch、dispose、ON失敗で旧epochを復活させない。構成revisionと現在のファイルrevision、configured/recommendedを区別。Native Catalogのread location mismatch、利用不可モデル、Variant、明示非chatに肯定結果なし。type未指定はchatとして有効Catalogへ。全ログ/Guidance/STATUSの秘密値・絶対Path・billingRef非表示。
 
 ```ts
 // 既存controller/service fixtureを拡張、テスト用deferredで到着順を制御。
@@ -217,10 +257,12 @@ expect(snapshotB.configMeta?.revision).toBe(rev2);
 expect(await controller.contextGuidance(sessionA)).toBeUndefined();
 ```
 
-- [ ] Step 2 — `bun run test tests/unit/s4-model-config-runtime.test.ts tests/integration/s4-model-config-activation.test.ts` RED（suiteのincludeに従いintegrationを別実行してよい）。
-- [ ] Step 3 — 旧configの既存解析/組立てをlegacy builderとして維持。登録時に不正新形式を確定させて永続的にfixed responderへ閉じ込めない（同一Hostの次回ONで修正設定が読めること）。location/workspace検証の固定拒否は維持。`loadInput`のactivation直前読込へT1〜T3を接続し、CONFIG_INVALID/CONTEXT_UNAVAILABLE等の既存安全理由への変換を行う。新形式に必要なProject rootの公開根拠がなければProject読取り停止（未知をabsentにしない）。上流XDG探索規則も固定版確認。Native Snapshotを既存context.agent.list/model.listで取得、chat型の確認可能な公開型を使用。設定revisionは二層digest、選択Profile・出所をSession immutable Snapshotへ追加。既存S4 RPCの `{outcome,text}` / command / sessionID / directory schemaは変更しない。STATUSの既存ON/OFF・candidate数・並び・上限を維持し、modernのみ追加行。現在のrevision読取不能はUNKNOWN表示、active snapshotは再計算しない。ON/OFF generationの既存同期区間を守る。read-only current file revision表示は再読込結果の観測であり適用ではない。`README.md`に動作する設計例、明示Policy、旧形式、再ON、FallbackとUNKNOWN、非実行保証を記載。
+追加RED: 設計§8.1のActivation変換表全行をfixture化。`CONFIG_WIDE_INVALID`→CONFIG_INVALID、ROOT_UNVERIFIED/READ_UNAVAILABLE→CONTEXT_UNAVAILABLE、Native一覧例外→NATIVE_READ_FAILED、一覧Location不一致/legacy undefined→ACTIVATION_FAILED、legacy schema不正→CONFIG_INVALID、legacy例外→NATIVE_READ_FAILED。currentな失敗はUNAVAILABLE＋confirmed OFF、後着ON/OFF/disposeで古い成功・失敗とも新Snapshotを変更しない。最終Session再検証、onMulti=false、snapshot不正、既存wire keysをassert。既存`loadInput` mockを`ActivationResult`へ移行して従来結果を回帰確認。実FS testは専用temp dirの2層JSONCを実loaderで読み、改変前後revisionと既存Snapshot、境界外root拒否を確認する。Native一覧は注入mock（固定Host観測ではない）。
+
+- [ ] Step 2 — `bun run test tests/unit/s4-model-config-runtime.test.ts` と `bun run build && bun run vitest run --config vitest.integration.config.ts tests/real-fs/s4-model-config-activation.test.ts` を別々に実行してRED。未収集/build失敗はREDではない。
+- [ ] Step 3 — 旧configの既存解析/組立てをlegacy builderとして維持。登録時に不正新形式を確定させて永続的にfixed responderへ閉じ込めない（同一Hostの次回ONで修正設定が読めること）。location/workspace検証の固定拒否は維持。`loadActivationInput` / `S4CommandDeps.loadInput` をActivationResultへ統一し、T1〜T3のConfigReasonを設計§8.1の表どおり変換する。current generation確認→失敗なら既存failOff→成功なら既存最終Session検証→同期onMulti。旧undefined/例外の意味を保持し、旧結果による新ONのOFF化を防止。固定版Location.Info.project.directory/canonicalは存在するが安全なroot選択・Worktree隔離の証明ではない。新形式に必要なProject rootの公開根拠と境界検証が成立しなければROOT_UNVERIFIEDで停止（未知をabsentにしない）。上流XDG探索規則も固定版確認。Native Snapshotを既存context.agent.list/model.listで取得、公開Model.Infoに従い `(type ?? "chat") === "chat"` とenabled/Variant一致を使用。設定revisionは二層digest、選択Profile・出所をCore所有のModelConfigMetaとしてS4MultiInputとON StatusSnapshotへ追加。Pure CoreからRuntimeへのimportは禁止。既存Guidance生成・推薦・Fallbackロジックを変更しない。既存S4 RPCの `{outcome,text}` / command / sessionID / directory schemaは変更しない。STATUSの既存ON/OFF・candidate数・並び・上限を維持し、modernのみ追加行。現在のrevision読取不能はUNKNOWN表示、active snapshotは再計算しない。ON/OFF generationの既存同期区間を守る。read-only current file revision表示は再読込結果の観測であり適用ではない。`README.md`に動作する設計例、明示Policy、旧形式、再ON、FallbackとUNKNOWN、非実行保証を記載。
 - [ ] Step 4 — Step 2 PASS。T1〜T4および既存S4/Daily関連test、`bun run test`、`bun run typecheck`、`bun run lint`、`bun run build`、`bun run test:dist`、`bun run test:integration`、`git diff --check`をfresh実行。固定版SDK/Hostのread-only確認（許可済みのローカル・mock環境のみ）、実環境の検証は別承認。未実行をPASSにしない。
-- [ ] Step 5 — `feat: activate S4 model configuration snapshots` commit。承認済み設計・計画をリポジトリへ配置する場合も原本hashを保持。PR 1の成果・AC01〜05/08・Native非適用を報告。
+- [ ] Step 5 — `feat: activate S4 model configuration snapshots` commit。是正後文書をOwnerが受け入れた版のIdentityで配置し、旧承認原本のhashを新Identityとして流用しない。PR 1の成果・AC01〜05/08・Native非適用を報告。
 
 **PR 1停止条件:** 完全な新形式の設定解決と既存S4推薦を提供し、旧形式回帰が成立すれば終了。実行モデル適用の欠如はPR 2の既知残余。Phase 4/5の未成立だけでPR 1を不合格扱いしない。重大な設定許可拡張、path境界破壊、旧形式回帰があれば該当機能を閉じる。PRのPush/Create/Merge/Releaseは各承認範囲に従う。
 
@@ -230,7 +272,7 @@ expect(await controller.contextGuidance(sessionA)).toBeUndefined();
 
 ### Task 5: 固定Host公開契約の限定実証と接続方式判定
 
-**Files:** Test `tests/integration/s4-model-native-contract.test.ts`（既存固定Host fixtureを再利用可能な場合のみ）。必要な結果は同じPR本文または短い証拠記録へ。新規文書だけのPRは必須にしない。
+**Files:** Test `tests/unit/s4-model-native-contract.test.ts`（注入Mock Host、既存fixture再利用可能な場合のみ）。固定Host限定観測は別承認の既存fixture/起動手順で行い、Mock Suiteとは別に証拠を記録する。必要な結果は同じPR本文または短い証拠記録へ。新規文書だけのPRは必須にしない。
 
 **Interfaces:**
 
@@ -245,15 +287,15 @@ type NativeContractResult = Readonly<{
 
 これは判断・証拠の契約であって、新規Runtime APIの存在や認可を主張しない。既存Native経路の選択、Agent Transform、Category単位のInvocation-local接続の順に比較。
 
-- [ ] Step 1 — 事前にHost 2.3.2、公開SDK型、既存mock fixture、起動方法、許可済み実証範囲を確認。`AgentDomain.transform/reload` は存在するがaddやSession局所性は未証明。Native `subagent.model` はuser明示要求条件。既存のR01/R02/R06 dispositionと矛盾する操作は実行しない。
+- [ ] Step 1 — 事前にHost 2.3.2、公開SDK型、既存mock fixture、起動方法、許可済み実証範囲を確認。`AgentDomain.transform/reload` は存在、AgentEditorにaddなし。Session局所性、公開Invocation-local接続、認可は未成立。Native `subagent.model` はuser明示要求条件。既存のR01/R02/R06 dispositionと矛盾する操作は実行しない。
 - [ ] Step 2 — Owner承認された隔離Mock Hostのみで、同一Agent・Category A/B・異なるモデル/Variant、Session A/Bの並行、Agent-only、明示モデル要求と非要求、Permission deny、親子Session、継続、取消、Background、失敗・二重実行を検査できるfixtureを用意。モデルの証拠は公開Session/Invocation/Provider観測の由来を区別する。実LLM・課金・共有Agent書換え・本番接続なし。接続点未確立ならfixtureで推測を代用しない。
-- [ ] Step 3 — `bun run test:integration` の該当suiteを実行（利用可能なfixtureと承認がある場合のみ）。上記各条件にVERIFIED / NOT_VERIFIED / OBSERVED_FAILUREを付ける。Provider Request相関がなければ実Provider実行モデルはUNKNOWN。静的ソース確認、mock test、実Host観測を区別する。
+- [ ] Step 3 — 承認済みMock fixtureがある場合 `bun run test tests/unit/s4-model-native-contract.test.ts` を対象収集・実行。固定Host観測は別承認の既存手順で行い、未承認/未成立時はNOT_VERIFIED。上記各条件にVERIFIED / NOT_VERIFIED / OBSERVED_FAILUREを付ける。Provider Request相関がなければ実Provider実行モデルはUNKNOWN。静的ソース確認、mock test、実Host観測を区別する。
 - [ ] Step 4 — 既存Native Agentで十分な範囲はそのまま採用。Transformは固定構成・安全な適用境界が実証できた場合に限り候補。Invocation-localの公開接続点・明示指定条件・権限・Scope・revocationが成立しない場合は `BLOCKED_NATIVE_CONTRACT` または `NOT_AUTHORIZED` としてT6を実施しない。単なる設定申告を明示user要求へ読み替えない。
 - [ ] Step 5 — 実装すべき最小接続点が見つかった場合のみ、正確な公開APIの署名、影響Scope、許可が必要な操作、テスト結果を一度のOwner Checkpointで提示。成立しない場合は該当Native経路をHOLD、既存Advisoryを維持してPR 2を終了可能。追加レビューや新規Issueを自動発生させない。
 
 ### Task 6: Native Adapter接続（T5で成立し別承認された場合のみ）
 
-**Files:** 条件成立後 Create `src/runtime/s4-model-native.ts`; Modify `src/runtime/s4-plugin.ts` またはT5で証明した公開登録点; Test `tests/unit/s4-model-native.test.ts` およびT5の固定Host suite; README.md。
+**Files:** 条件成立後 Create `src/runtime/s4-model-native.ts`; Modify `src/runtime/s4-plugin.ts` またはT5で証明した公開登録点; Test `tests/unit/s4-model-native.test.ts` および `tests/unit/s4-model-native-contract.test.ts`（T5のMock回帰）; README.md。固定Host観測は別途承認済みの既存手順。
 
 **Interfaces:** 以下はJustice内部の予定境界。公開Native APIを偽造せず、T5の実署名と照合して最小変更を確定する。
 
@@ -266,8 +308,8 @@ interface NativeApplyPort { apply(input: VerifiedInvocation): Promise<NativeAppl
 // これらの入手方法が未成立なら、このinterfaceの実装自体を行わない。
 ```
 
-- [ ] Step 1 — RED。同一Agent A/Bのモデル・Variantが各Invocationで異なっても他Sessionへの影響なし。明示pinは有効候補と承認が一致する場合のみ。Permission denyを緩和しない。OFF/失効/Policy revision変化/Location変更/後着generationでNOT_APPLIED、継続中モデルを黙って変更しない、失敗時にNative再実行なし。`APPLIED`はNative受付を示すのみ、Provider Request未観測ならobserved=NOT_VERIFIED。実HostでのAC06検証をT5 fixtureに追加する。
-- [ ] Step 2 — `bun run test tests/unit/s4-model-native.test.ts` RED。
+- [ ] Step 1 — RED。同一Agent A/Bのモデル・Variantが各Invocationで異なっても他Sessionへの影響なし。明示pinは有効候補と承認が一致する場合のみ。Permission denyを緩和しない。OFF/失効/Policy revision変化/Location変更/後着generationでNOT_APPLIED、継続中モデルを黙って変更しない、失敗時にNative再実行なし。`APPLIED`はNative受付を示すのみ、Provider Request未観測ならobserved=NOT_VERIFIED。Mock契約のREDをT5 fixtureに追加し、固定HostでのAC06観測は別承認の証拠として扱う。
+- [ ] Step 2 — `bun run test tests/unit/s4-model-native.test.ts tests/unit/s4-model-native-contract.test.ts` RED（対象ファイルの収集確認）。
 - [ ] Step 3 — T5で確認した最小公開接続点を一つだけ採用。NativeのPermission・Session・Background・取消・実行を再実装しない。`s4-authority-boundary.ts` の未接続portをmock成功だけで有効化しない。既存Agent設定変換の承認済み固定構成以外のグローバル変更なし。新Tool・内部サービス・model hook無断注入なし。Default OFF、明示opt-in、直前のauthority/policy/location/generation照合、失効/競合時の停止。証拠が成立しない側の経路は非適用。
 - [ ] Step 4 — Step 2 PASS、固定Host AC06の公開証拠、PR 1と既存S4/Daily回帰、全体4コマンド・dist/integration・diff check。Native適用とProvider実モデルを別に報告。
 - [ ] Step 5 — `feat: apply resolved S4 models through verified native contract` commit。公開能力・非適用条件をREADMEに記載。Owner Checkpointで終了。
@@ -319,7 +361,7 @@ fixtureのvalidRead/Preview/Saveは同じ検証済みSession・directory、最�
 
 ### Task 8: JSONC保存・競合・原本保全（条件付き書込み）
 
-**Files:** Create `src/runtime/s4-model-config/store.ts`; Modify `manager-rpc.ts`; Test `tests/unit/s4-model-config-store.test.ts`, `tests/integration/s4-model-config-save.test.ts`.
+**Files:** Create `src/runtime/s4-model-config/store.ts`; Modify `manager-rpc.ts`; Test `tests/unit/s4-model-config-store.test.ts`, `tests/real-fs/s4-model-config-save.test.ts`.
 
 **Interfaces:**
 
@@ -336,7 +378,7 @@ interface ModelConfigStore {
 
 `SavePreview`をClientから直接受け付けない。安全なread/write/条件付き更新の能力判定をRuntimeに集約。既存native安全I/Oは適合性を確認し、適用できないplatform/pathは書込み不可。
 
-- [ ] Step 1 — RED。JSONCのコメント、末尾カンマ、BOMの扱い（許容形式は既存parser規則に従う）、対象外byte範囲の保全。既存mode保全、新規作成時の安全mode、symlink/特殊file/Hardlink、root identity変化、未存在parent、rename直前外部更新、二層の片方だけ変更、token期限/再利用/別Session/Location、Cancel、Server内同一対象の直列化、rename前失敗、rename成功後readback/fsync不明、timeoutの自動再送なし。Global Policy編集は明示確認対象、Model追加から自動許可なし。
+- [ ] Step 1 — RED。JSONCのコメント、末尾カンマ、BOM一つの許容・有無の保全（設計§6.1）、対象外byte範囲の保全。既存mode保全、新規作成時の安全mode、symlink/特殊file/Hardlink、root identity変化、未存在parent、rename直前外部更新、二層の片方だけ変更、token期限/再利用/別Session/Location、Cancel、Server内同一対象の直列化、rename前失敗、rename成功後readback/fsync不明、timeoutの自動再送なし。Global Policy編集は明示確認対象、Model追加から自動許可なし。
 
 ```ts
 // stale_revision_and_replay_never_write
@@ -348,14 +390,14 @@ expect(renameSpy).toHaveBeenCalledTimes(1);
 ```
 
 fixtureは専用temp dirまたは注入I/O。外部Editor競合テストはhash再確認とrenameの間も故意に変更。これを検出できない実装で「原子的CAS」を主張しない。適合した条件付き更新/排他契約が存在しない通常の非協調Editor環境はread-only/手動編集案内を期待値にする。成功テストは実際に成立した書込み能力でのみ実行し、fake portだけで実FS能力を証明しない。
-- [ ] Step 2 — `bun run test tests/unit/s4-model-config-store.test.ts tests/integration/s4-model-config-save.test.ts` RED。
-- [ ] Step 3 — JSONC AST/range編集（必要parser依存は承認後）、対象定義全体の置換をコメント保全と両立。Serverで再解析/compile/preview結果照合。元byte digest比較、同一対象の直列化、固定root/pathの再検証、安全なtemp mode、write/fsync/atomic rename/directory sync/readback。原本破壊・競合を排除できる公開/OS契約が成立した経路だけwrite能力を有効にする。hash+rename単独では外部EditorとのCASではない。条件不足時に無理な保存実装を追加せずread-onlyにする。tokenはcommit開始前にconsumeし、UNKNOWN時は再読込のみ。成功でもSession Snapshotを更新しない。認証済み人間専用書込みの保証が必要な環境で証拠なしならwrite不可。
+- [ ] Step 2 — `bun run test tests/unit/s4-model-config-store.test.ts` と `bun run build && bun run vitest run --config vitest.integration.config.ts tests/real-fs/s4-model-config-save.test.ts` を別々に実行してRED。未収集/build失敗はREDではない。
+- [ ] Step 3 — T1と同じ承認済みParserで `visit`→`parseTree` の前段検証、`findNodeAtLocation`・nodeのoffset/length・`modify`・`applyEdits`による範囲編集。対象定義全体の置換、UTF-16 offsetとbyte範囲/BOM/改行を照合し、対象外コメント・byteを保全。全体整形不可。Serverで再解析/compile/preview結果照合。元byte digest比較、同一対象の直列化、固定root/pathの再検証、安全なtemp mode、write/fsync/atomic rename/directory sync/readback。原本破壊・競合を排除できる公開/OS契約が成立した経路だけwrite能力を有効にする。hash+rename単独では外部EditorとのCASではない。非協調外部Editorとの競合を排除できない経路は常にread-onlyにする（hash比較とatomic renameだけではCAS不可）。tokenはcommit開始前にconsumeし、UNKNOWN時は再読込のみ。成功でもSession Snapshotを更新しない。認証済み人間専用書込みの保証が必要な環境で証拠なしならwrite不可。
 - [ ] Step 4 — Step 2 PASS（安全な縮退のtestもPASSとして別に報告）。T7回帰、実FS fixtureでsymlink/Hardlink/競合/原本比較。書込み成立した場合だけSAVEDの成功証拠を収集。read-onlyの場合AC07の保存をNOT_IMPLEMENTED/BLOCKEDとして記録。
 - [ ] Step 5 — `feat: add bounded model configuration persistence` commit（read-onlyのみの場合は実際の変更に即したmessage）。
 
 ### Task 9: `/justice-model` TUIとドキュメント・統合
 
-**Files:** Create `src/runtime/s4-model-tui.ts`; Modify `src/opencode-v2-tui.ts`, `README.md`; Test `tests/unit/s4-model-config-tui.test.ts`, `tests/integration/s4-model-config-tui.test.ts`.
+**Files:** Create `src/runtime/s4-model-tui.ts`; Modify `src/opencode-v2-tui.ts`, `README.md`; Test `tests/unit/s4-model-config-tui.test.ts`, `tests/unit/s4-model-config-tui-rpc.test.ts`.
 
 **Interfaces:**
 
@@ -377,8 +419,8 @@ expect(promptCalls).toHaveLength(0);
 expect(sessionCreateCalls).toHaveLength(0);
 ```
 
-既存8コマンドの集合比較とRPC payloadのschema検査も追加。UI fixtureは公開API相当の注入mockであり、実Hostのレンダリング成功と同一視しない。
-- [ ] Step 2 — `bun run test tests/unit/s4-model-config-tui.test.ts tests/integration/s4-model-config-tui.test.ts` RED。
+既存8コマンドの集合比較とRPC payloadのschema検査も追加。UI fixtureとTUI/Server RPC連携fixtureは公開API相当の注入mockで通常Suiteに配置。実Hostのレンダリング成功と同一視しない。
+- [ ] Step 2 — `bun run test tests/unit/s4-model-config-tui.test.ts tests/unit/s4-model-config-tui-rpc.test.ts` RED。
 - [ ] Step 3 — Native TUI command+dialog/selectorを利用、Serverを唯一の設定管理者としDraft以外を永続化しない。read/preview/saveを厳密にparse。Save前に差分・target・Policy編集内容・既存Session非適用を確認。45秒の既存RPC timeout方針に従いUNKNOWNなら再読込を案内し、自動再試行なし。Public APIで不足する編集機能はread-only/手動案内に縮退、prompt/synthetic/LLM/toolへの代替呼出しは禁止。READMEに実装された操作・保存制約・手動編集例・次回ON反映・Native実行非適用範囲を記載。
 - [ ] Step 4 — Step 2 PASS、T1〜T9の対象回帰（PR 2未実装の場合は該当testを未実行扱い）、全体4コマンド、dist/integration、diff check。許可済み固定Hostで公開TUI表示を限定検証、未確認画面操作はNOT_VERIFIED。read-onlyを編集・保存完成と報告しない。
 - [ ] Step 5 — `feat: add unified S4 model manager TUI` commit。Owner Checkpointで終了。
@@ -400,14 +442,14 @@ expect(sessionCreateCalls).toHaveLength(0);
 
 ## PR完了時の共通手順（毎Taskの独立レビューではない）
 
-1. 承認された範囲・base/final HEAD・差分・clean状態を記録。`git diff --check` と `.devcontainer` 内 `bun run test` / `bun run typecheck` / `bun run lint` / `bun run build` / 関連 `bun run test:dist` / `bun run test:integration` を新HEADに対して実行。承認範囲内のCIを確認。実行不能なら具体原因と未実行範囲を記録。
+1. 承認された範囲・base/final HEAD・差分・clean状態を記録。`git diff --check` と `.devcontainer` 内 `bun run test` / `bun run typecheck` / `bun run lint` / `bun run build` / 関連 `bun run test:dist` / `bun run test:integration` を新HEADに対して実行。承認範囲内のCIを確認。Suite契約に従い新規各ファイルの収集/実行件数・実行結果を出力で照合。T4/T8の実FSは専用integration、T5/T6/T7/T9のMockは通常Suite。固定Host観測は別承認の実観測と区別。実行不能・未収集なら具体原因と未実行範囲を記録。
 2. 対応ACの達成/未成立/観測失敗を分離し、影響のある危険操作を停止。初回レビューをPR単位で実施する場合は、実害と証拠に基づく限定是正のみ。レビュー結果がREVISION_REQUIREDでも自動再レビューを起動しない。既存の無関係Findingを理由に全面停止しない。
 3. Ownerに成果、残余リスク、未承認操作、次の選択肢を報告しSTOP。Merge/Release/Issue更新・次PR・追加Taskは別途明示承認。安全に利用できる増分が完成した段階で終了可能とする。
 
 ## 計画の完成と未承認事項
 
-本計画は承認済み設計のAC01〜08を上記Taskに対応付けた。PR 1は実装可能なインターフェースと検証を指定。PR 2の公開Native接続点、PR 3の公開TUI入力機構・外部Editorとの競合を安全に防げる書込み能力は未証明のため、条件付きTaskとして明記した。T5の具体接続APIを先に決めつけず、T6が必要になった時だけ最小のOwner判断を求める。T7〜T9のread-only成果はPR 2に依存しない。
+本計画は旧承認済み設計のAC01〜08を維持し、F-001〜005限定是正後のインターフェースと検証を上記Taskに対応付けた。PR 1はParser依存の採否・文書是正受入・実装GOのOwner判断後に着手可能。PR 2の公開Native接続点、PR 3の公開TUI入力機構・外部Editorとの競合を安全に防げる書込み能力は未証明のため、条件付きTaskとして明記した。T5の具体接続APIを先に決めつけず、T6が必要になった時だけ最小のOwner判断を求める。T7〜T9のread-only成果はPR 2に依存しない。
 
 本計画で具体化した内部ファイル名・型・固定reason・token TTL 60秒・PR分割は設計者提案。実装時に既存命名/公開契約に合わせる範囲の調整は可能だが、安全境界や受入条件の変更は無断で行わない。新規JSONC依存、実Host起動・環境変更、GitHub書込み、ブランチ、実装、PR、Merge、Releaseは今回未承認。全テストコマンドは後続作業の指示であり、今回実行していない。
 
-**Owner Checkpoint:** 計画確認後、PR 1の範囲と実行方法を明示承認するか、ここで終了する。推奨は既存インターフェースを順に接続するNative/inline実行とPR単位の限定確認（コストと再レビュー回避）。外部AIエージェント実行を選ぶ場合も本設計・計画をそのまま渡し、T1〜T4以外を自動開始しない。
+**Owner Checkpoint:** Parser新規依存の採否、是正後文書の受入、Commit/Push、PR 1の範囲と実行方法を明示判断するか、ここで終了する。推奨は既存インターフェースを順に接続するNative/inline実行とPR単位の限定確認（コストと再レビュー回避）。外部AIエージェント実行を選ぶ場合も本設計・計画をそのまま渡し、T1〜T4以外を自動開始しない。
