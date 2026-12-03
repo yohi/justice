@@ -2,7 +2,8 @@
 
 - 対象: [Issue #440](https://github.com/yohi/justice/issues/440)
 - 基準: v6.3.0 / `2e7b0b7d676df2c0482a886b3d54c8a07c3d8ffc`、OpenCode V2.3.2
-- 状態: D-MCP-01〜07 要求・方向性採択済み。本書は設計承認待ち。実装・実行制御・外部書込みは未承認。
+- 状態: D-MCP-01〜07および旧設計原本はOwner採択済み。F-001〜005限定是正版はOwner受入待ち。実装・実行制御・Commit/Pushは未承認。
+- 旧承認済み設計原本: SHA-256 `60cee19a82a0120c62da7ca95a6fd65696846824541c0543626be769cc217bca` / Blob `b8bb26ada0e4dbd773d6cb4dc3efbb063c94ab74`（32,754 bytes）。固定基準HEAD `5606416c912f61a71e359af012f85229568c957d`。今回の版は別Identity。新Identityは配布時の実測と将来のGit履歴で管理し、旧ハッシュを新Identityに流用しない。
 - リポジトリ配置候補: `docs/superpowers/specs/2026-12-03-s4-model-configuration-profile-management-design.md`
 
 ## 1. 目的と完成像
@@ -27,7 +28,7 @@ Runtime Fallback、自動Retry/Dispatch、Quota自動取得・推定・自動Pro
 | D-MCP-06 | Native First、Categoryモデル適用に不足する部分のみJusticeが補完。接続方式の成立は未検証。 |
 | D-MCP-07 | `/justice-model` にモデル選択、Alias、Profile、設定編集・保存を集約。 |
 
-以下のSchema名、`@alias` 構文、制限値、競合規則、適用時点、保存トランザクション、Phase境界は本書で具体化する設計者の提案であり、Ownerによる既採択の詳細と同一視しない。本書承認時にまとめて判断する。
+旧設計原本で具体化・承認されたSchema名、`@alias` 構文、制限値、競合規則、適用時点、保存トランザクション、Phase境界を維持する。今回追加するParser選択、拒否単位、型/Activation契約、テスト配置・固定版根拠はF-001〜005の是正であり、是正後文書のOwner受入および依存採否は未決定。
 
 ## 3. 現行コードと技術制約
 
@@ -39,6 +40,9 @@ Runtime Fallback、自動Retry/Dispatch、Quota自動取得・推定・自動Pro
 - `AGENTS.md`: Pure Core、Fail-open、immutable state、atomic JSON persistence、公開Tool制約（原則justice_reviewのみ）、秘密値の保護。現行SPECと併せて維持。
 - 固定OpenCode V2.3.2の公開 `AgentDomain` は `transform` と `reload` を提供するが、`AgentEditor` はlist/get/default/update/removeのみでaddを提供しない。Session局所のAgent変更・安全なreloadは静的確認のみでは証明できない。
 - Native Subagentの引数にCategoryはない。新規子Sessionは明示model > Agent.model > 親model。継続時は明示modelまたはAgent切替時のmodelが使われる。明示modelは利用者が特定モデル/Variantを明示要求した場合だけというNative指示がある。`justice.jsonc` の一般設定を、その要求や認証済み実行認可と自動的にみなさない。
+
+- 固定V2.3.2の [公開Plugin入口](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/plugin/src/promise/index.ts) / [package exports](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/plugin/package.json) / [Model.Ref.parse・Model.Info](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/schema/src/model.ts) を確認。Model.Info.type未指定はchat、明示chat以外は除外（[Native Model.available](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/model.ts)）。`enabled`とVariant完全一致を維持。
+- [Location.Info](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/schema/src/location.ts) は `project.directory` と `project.canonical` を公開するが、その存在だけではWorktree root・隔離・安全なroot選択を証明しない。検証済みLocationと安全なProject rootの対応が不明なら読取り停止。固定版ソースの静的確認のみであり実Host観測ではない。
 
 根拠（固定参照）: [README](https://github.com/yohi/justice/blob/v6.3.0/README.md#L55-L164)、[Registry](https://github.com/yohi/justice/blob/v6.3.0/src/core/s4-registry.ts)、[Resolver](https://github.com/yohi/justice/blob/v6.3.0/src/core/s4-resolution.ts)、[Plugin](https://github.com/yohi/justice/blob/v6.3.0/src/runtime/s4-plugin.ts)、[Advisory](https://github.com/yohi/justice/blob/v6.3.0/src/runtime/s4-advisory.ts)、[TUI](https://github.com/yohi/justice/blob/v6.3.0/src/runtime/advisory-tui.ts)、[AGENTS](https://github.com/yohi/justice/blob/v6.3.0/AGENTS.md)、[SPEC](https://github.com/yohi/justice/blob/v6.3.0/SPEC.md)、[AgentDomain](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/plugin/src/promise/agent.ts)、[Native Subagent](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/tool/plugin/subagent.ts)、[Native Agent config](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/schema/src/config/agent.ts)。実Hostでの新規検証は未実施。
 
@@ -88,6 +92,12 @@ Pure Coreで層合成、Alias展開、Profile選択、Candidate/Binding生成と
 - どちらも存在しない場合のみ、従来の `options.s4` を従来どおり処理する。新形式が一つでも存在し、旧 `options.s4` も指定される場合は曖昧な混在として新規S4解決を停止し、明示的移行案内を返す。新形式の読込み失敗を旧設定への黙示的Fallbackにしない。通常Native動作とDaily Advisoryは継続。
 - 新形式は `schemaVersion: 1`。未知のVersion/field、重複JSON key、予約キー（prototype汚染に関係するキー）、不正型、過大入力は拒否。JSONCコメント・末尾カンマを許容するが任意コード/環境変数展開/外部includeを導入しない。
 - 提案上限: 各ファイル256 KiB、JSON深度32、IDは既存s4IdSchema以下、Alias/Agent/Category/Profile各64、候補展開後1 Chain最大16、展開総数1024、Request最大16・既存Guidance 8192文字。上限超過で切捨て肯定しない。実装者は既存Host制約に合わせて根拠のある範囲で調整できる。
+
+**JSONC Parser契約（F-001、採否はOwner判断）:** 固定baseの`package.json`はruntime直接依存がeffect/yaml/zod、`bun.lock`にも`jsonc-parser`なし。既存JSONC専用Parserを再利用できる根拠はないため第一候補を `jsonc-parser` 3.x（runtime直接依存、具体版は承認時に固定）とする。同等の既存直接依存が確認できる場合だけ再利用し、独自JSONC Parserは採用しない。依存追加は別途Owner承認後のT1で `package.json` と `bun.lock` のみ必要な差分を変更する。本是正で依存追加・install・Lockfile更新はしない。
+
+- `visit(text, visitor, { disallowComments: false, allowTrailingComma: true, allowEmptyContent: false })` の `onError` を収集。`onObjectBegin/onObjectProperty/onObjectEnd` のobjectごとのkey集合でdecode済みkeyの重複・予約keyを、`onObjectBegin/onArrayBegin` と対応するEndでcontainer深度（root=1、object/array共通、32以下）をObject変換前に検証する。`onError`、重複、深度/サイズ違反が一つでもあれば復元された部分ASTを採用しない。
+- 検査成功後に同じoptionsで `parseTree(text, errors, options)` と `getNodeValue(root)` を用いて厳密Schemaへ渡す。`errors` 非空、rootなしを拒否。`parse`による先行Object化はしない。UTF-8不正を拒否、先頭BOMは一つのみ許容し除去したtextを一貫して解析、保存時はBOM有無とoffset基準を保持。空白のみの入力は不正。
+- 将来T8では同Parserの `findNodeAtLocation(root, path)` / nodeの`offset,length` / `modify(text,path,value,options)` / `applyEdits(text,edits)` を範囲編集候補にする。変更範囲外のbyteとコメントを比較し、不要な全体整形や原本書換えは不可。UTF-16 offset→byte境界、BOM/改行の保全と再解析を確認。安全な保存契約が成立しない場合はread-only。
 
 ### 6.2 使用例（新形式の設計案。v6.3.0でそのまま動作しない）
 
@@ -140,9 +150,11 @@ Pure Coreで層合成、Alias展開、Profile選択、Candidate/Binding生成と
 
 `ModelRef`: `provider/model`（Nativeと同じ形式、Variantを `#variant` で付記可能）または `@alias`。文字列または `{ "model": "...", "variant": "..." }` の形。明示Variantの二重指定は同値のみ許容、競合は拒否。Nativeの識別子分解規則を使用し、末尾分割など独自推測をしない。
 
+具体モデル分解は、固定V2.3.2の`@opencode/plugin`公開ルート（`packages/plugin/package.json` の `exports["."]` → `src/promise/index.ts` の `export { Model } from "@opencode/schema/model"`）から `Model.Ref.parse` を使うRuntime adapterを第一経路とする。既存直接/peer依存2.3.2で静的export連鎖を確認済み（実際のinstall環境でのimport/typecheckは未実行）。`@opencode/schema`はlock上の間接依存であり直接importしない。公開ルートが実装時に利用不能と確認された場合のみ、固定版 `packages/schema/src/model.ts` に準拠したbounded adapterを用い、公開APIのない内部パスへ依存しない。最初の `/` をprovider境界、以後最初の `#` をVariant境界とする。providerが空/`#`を含む、modelが空、Variantが空/追加`#`を含む、`/`がない場合は拒否。model内の追加 `/` は保持する。既存s4IdSchemaの制限も満たすこと。例 `p/org/model#high`→`{provider:"p",model:"org/model",variant:"high"}`、`p/m#`、`p/m#v#x`、`p#/m`、`/m`、`p/`、`p` は拒否。Pure Coreは注入された`ParseConcrete`のみ使用しNative importなし。互換fixtureをT1/T2で固定し、公開経路が利用可能なら同じfixtureで照合する。
+
 `ModelSpec`: `model` または `models` のどちらか一方。`models` は順序付きModelRef配列（非空）。単一`model` がAlias Chainを参照した場合もChain全体をその位置に展開する。単一参照にVariant上書きを付ける場合は、展開後の具体候補が1件のときのみ許容し、Chain全体に同じVariantを暗黙適用しない。Aliasはモデル選択を表し、Permission/Prompt/利用認可を含まない。
 
-Agent定義にはモデル設定と利用可能Category宣言、Categoryにはモデル設定・Category-only時のNative worker Agent、Requestにはagent/category/explicit/allowFallbackを持つ。既存の任意Request IDを維持する。Agent+Categoryは指定Agentを維持する。Category-onlyは明示workerが必要。自動Agent生成や権限コピーは行わない。無効・不明なAgent/Categoryは解決不能。
+Agent定義にはモデル設定と利用可能Category宣言、Categoryにはモデル設定・Category-only時のNative worker Agent、Requestにはagent/category/explicit/allowFallbackを持つ。既存の任意Request IDを維持する。Agent+Categoryは指定Agentを維持する。Category-onlyは明示workerが必要。自動Agent生成や権限コピーは行わない。宣言レベルの不整合と個別Requestの解決不能は§7.1で区別する。
 
 PolicyはGlobalのみから明示的に定義する（初期設計）。Project/Profileで許可集合の追加、billingRefの変更、UNKNOWNをAVAILABLEへ変更する操作を許さない。Project/Profileは許可済み候補の選択・並べ替え・参照の変更に限定し、Policyの編集が必要ならGlobalを明示編集する。Global fileも真正なOwner認可源ではなく、Agentが書き得る点を明示する。新形式では従来の詳細設定に相当する許可を簡潔に一箇所に集約し、単なるモデル指定から許可を生成しない。
 
@@ -152,7 +164,7 @@ PolicyはGlobalのみから明示的に定義する（初期設計）。Project/
 2. Globalの各Map（modelAliases/agents/categories/requests/profiles）へProjectの同一IDを**定義全体で置換**。他IDは維持。配列連結・暗黙deep merge・null削除は行わない。`activeProfile` はProject指定を優先する。Policyは前節のGlobal専用。
 3. 選択Profile（設定で指定、または予約された空の `standard` 既定）を一度だけ適用。Profile差分はmodelAliases/agents/categoriesのMapで同一IDを全体置換する。Profile内のProfileやactiveProfile、policy、requestsの変更は初期対象外。Profile間継承なし。未知Profileは拒否。`standard` の明示定義は許容する。
 4. 全AliasをDFSで検査・展開し、未定義・循環・制限超過を拒否。候補順は外側から左→右、内側Chainも左→右。重複provider/model/variantは既存Registry互換のため競合として拒否（暗黙dedupeやbillingRef変更なし）。
-5. Agent/Category/Request参照を検証し、Policyの具体モデルと完全照合。生成したProfile名は決定的かつ衝突を検査する。既存Registry/Resolverの型へ変換。
+5. Agent/Categoryの宣言参照、最終requestsの形・件数、Global Policyの具体参照を§7.1に従い検証。Request固有のagent/category解決は既存Resolverに委ねる。生成したProfile名は決定的かつ衝突を検査する。既存Registry/Resolverの型へ変換。
 6. Native Catalogと照合し、既存Resolverで解決する。設定由来・Policy由来・Native由来の情報を区別し、immutable Snapshotを生成。
 
 Profile差分は共通設定を継承するが、同じ定義のフィールドが暗黙に残ることはない。TUIでモデル候補だけ編集する場合は、編集先の完全な定義を生成し差分で確認する。
@@ -167,7 +179,38 @@ Profile差分は共通設定を継承するが、同じ定義のフィールド�
 - 明示Model/Variant: 利用者の明示指定を優先するが、有効候補とPolicyの完全一致・Nativeの明示指定条件が必要。失敗時に別モデルに変更しない。
 - 解決不能: S4 UNAVAILABLE/UNKNOWNと理由を表示。誤って別Agent/Category/高価モデルを選択しない。既存Native-only動作は継続し得るが、Justiceがモデル適用に成功したとは扱わない。
 
-既存Resolverの候補選択規則をそのまま利用する。既存実装はdisabled/許可外/Catalog外の候補を選択集合から除外し、許可済み候補の明示UNAVAILABLEに対してRequestのallowFallback=trueなら後続候補を評価する。UNKNOWNの候補は停止し、明示モデルはFallbackしない。この差をTUIで説明し、カタログ欠落をQuota枯渇と同一視しない。新形式の許可範囲外参照はコンパイル段階で診断し、選択可能な候補を広げない。Chainの順序設定だけで実行中の再試行を許可しない。
+既存Resolverの候補選択規則をそのまま利用する。既存実装はdisabled/許可外/Catalog外の候補を選択集合から除外し、許可済み候補の明示UNAVAILABLEに対してRequestのallowFallback=trueなら後続候補を評価する。UNKNOWNの候補は停止し、明示モデルはFallbackしない。この差をTUIで説明し、カタログ欠落をQuota枯渇と同一視しない。新形式の許可範囲外参照は§7.1で共通不正・Request失敗・候補除外を一意に分類し、選択可能な候補を広げない。Chainの順序設定だけで実行中の再試行を許可しない。
+
+### 7.1 拒否単位・固定Reason（F-002）
+
+処理順は構文・共通構造検証 → 選択Profile/Alias展開 → Global Policy参照検証 → 既存共通base検証 → Requestごとの既存Resolverとする。最初の共通失敗でS4全体を停止する。個別Request失敗は他Requestを無効化しない。候補除外はResolverの既存意味を維持する。下表のConfigReasonは内部の文書契約、Resolution.reasonは既存型であり、公開RPCには§8の固定理由へ変換する。
+
+| 拒否単位 | 入力条件 | 固定Reason / 結果 |
+| --- | --- | --- |
+| CONFIG_WIDE_INVALID | UTF-8不正、JSONC構文エラー、重複key、予約key、サイズ/深度/件数上限 | `INVALID_UTF8` / `JSONC_SYNTAX` / `DUPLICATE_KEY` / `RESERVED_KEY` / `LIMIT_EXCEEDED` |
+| CONFIG_WIDE_INVALID | Schema不正（未知field/version、model/models競合、Requestにagent/categoryなし、Profile内policy等） | `INVALID_SCHEMA` |
+| CONFIG_WIDE_INVALID | 新旧形式混在 | `MIXED_FORMAT` |
+| CONFIG_WIDE_INVALID | 未定義Profile、未定義Alias、循環Alias | `UNKNOWN_PROFILE` / `UNKNOWN_ALIAS` / `ALIAS_CYCLE` |
+| CONFIG_WIDE_INVALID | 具体モデル分解失敗、Variant指定競合、単一候補必須の参照が複数候補へ展開（explicitを含む） | `INVALID_MODEL_REF` |
+| CONFIG_WIDE_INVALID | 展開した同一provider/model/variantがChain内で重複 | `DUPLICATE_CANDIDATE` |
+| CONFIG_WIDE_INVALID | 有効構成のAlias/Agent/Category/Request.explicitまたはPolicy.agents.modelsの具体参照がGlobal policy.modelsに存在しない（billingRef/availabilityを作れない） | `POLICY_REFERENCE_MISSING` |
+| CONFIG_WIDE_INVALID | 宣言レベルの参照不整合（Agent/PolicyのCategory参照、Category workerが未宣言等）、生成Profile IDの衝突 | `STRUCTURE_INVALID` |
+| CONFIG_WIDE_INVALID | `validateRegistry` / `validateRequestBase` / `formatS4MultiGuidance` の共通検証がINVALID/CONFLICT/UNKNOWN_REFERENCE等を返す（宣言済みAgentがNative一覧にない場合を含む） | `BASE_INVALID`（既存の共通reasonは安全な内部診断に保持可能、公開はCONFIG_INVALID） |
+| CONFIG_WIDE_INVALID | 合成後requests省略・空Map・17件以上 | `INVALID_SCHEMA`（省略/空） / `LIMIT_EXCEEDED`（17件以上） |
+| REQUEST_UNAVAILABLE | 有効構成のRequestが存在しないAgent/Category IDを指定 | 既存 `UNKNOWN_REFERENCE`（共通定義自体が正常である場合） |
+| REQUEST_UNAVAILABLE | Agentの宣言CategoryとPolicy許可Categoryの積集合に指定Categoryがない | 既存 `UNAPPROVED` |
+| REQUEST_UNAVAILABLE | 個別のworker/Bindingなし、許可Bindingなし、無効Category/Binding/Profile | 既存 `UNKNOWN_BINDING` / `UNAPPROVED_BINDING` / `DISABLED` / `AGENT_PROFILE_DISABLED`（Resolverの判定順のまま） |
+| REQUEST_UNAVAILABLE | Global Policyに存在するexplicitが選択Chainにない、Agent.allowed/Catalog等により選択集合から外れる、または明示pinのVariant/billingRefが一致しない | 既存 `UNAPPROVED`。別候補へFallbackしない |
+| CANDIDATE_EXCLUDED | Global Policyに存在する候補だが当該Agentの許可外、disabled、Native Catalog外（Variant未対応を含む） | 既存の許可済み集合から除外。全候補が除外されれば当該Request `UNAPPROVED`。Catalog欠落を明示UNAVAILABLEに変換しない |
+| REQUEST_UNAVAILABLE | 選択集合中の先行候補のAvailabilityがUNKNOWN/欠落 | 既存 `UNKNOWN_AVAILABILITY`（allowFallback=trueでも停止） |
+| REQUEST_UNAVAILABLE | 選択集合中の先行候補が既知UNAVAILABLEで後続許可済み候補があるがallowFallback≠true | 既存 `FALLBACK_DISABLED` |
+| REQUEST_UNAVAILABLE | 既知UNAVAILABLEの明示pin、又は後続許可済み候補なし | 既存 `NO_CANDIDATE` |
+
+`CANDIDATE_EXCLUDED`は新しいResolution.reasonではない。候補が除外され、既存Resolverが残りの選択集合を評価することと、既知UNAVAILABLEからのFallbackを区別する。許可外候補を含むCategoryを複数Agentで共有しても、Global Policyに参照が存在する限り構成全体を拒否しない。候補はGlobal Policyから正規化し、Agentごとのallowedとcategoriesで絞る。許可Categoryの積集合にないBindingは生成しない。正常なAgent/Category RequestはCANDIDATE_ONLY、別のAgentの許可が成立しないRequestはUNAVAILABLEのみ。Category-onlyは明示workerのみを使う。別Agent/Requestから候補を借りない。
+
+明示pinはGlobal Policy上の完全なCandidateに変換できることが構造契約である。未定義AliasやGlobal Policyにない具体IDをexplicitに置いた場合は共通不正（偽のbillingRefやpin省略で個別診断を作らない）。変換済みpinの個別選択条件の不成立はREQUEST_UNAVAILABLE。通常のRequestのagent/category IDは共有定義の参照妥当性検査と分け、存在しないIDもそのRequestに保持して既存Resolverに診断させる。新規のGuidance生成ロジックは導入しない。
+
+`requests`の件数はGlobal/Projectの定義単位合成後に検査する。各層で省略/空Mapを許容しても、最終省略/空Mapは`INVALID_SCHEMA`。1件・16件は他条件が正常なら有効（既存Guidance文字数上限を維持し、STATUSでは全件）。17件は`LIMIT_EXCEEDED`。未指定Requestの自動生成、暗黙default、切捨ては新形式で行わない。従来単一Request→defaultの正規化はlegacyのみ従来どおり。
 
 ### 正規化時の権限境界
 
@@ -182,6 +225,25 @@ RegistryのAgent/Category Binding、Category worker、S4 AgentPolicy.allowed、o
 - 既存ON中にPolicyが狭まった場合、旧Snapshotから新しい実行許可を作らない（Phase 1〜3は推薦のみ）。Phase 4で実行を接続する場合は直前再検証、revocation、generation、適用範囲を別の安全ゲートとして必須にする。真正なOwner Authorityが必要な操作は未成立のまま停止。
 - OFF/再ON/終了/dispose、後着操作、古いDialog/RPC応答、Location変更を既存境界で扱う。他Sessionや子Sessionに暗黙伝播しない。S4とDailyは独立。Host再起動でS4 OFFを維持。
 - configured/recommended、設定ファイルrevision、active Session revision、Profile、Alias由来、Native application状態を分ける。実モデル観測は未証明なら `NOT_VERIFIED`。Statusの表示値はboundedなIDのみとし、秘密値・billingRef・絶対パス・raw errorを出さない。
+
+### 8.1 Activation Result・既存RPCへの変換（F-004/F-005）
+
+`src/core/s4-guidance.ts` が `ModelConfigMeta = Readonly<{profile: string; revision: string; source: SourceProjection}>` と `S4MultiInput.configMeta?: ModelConfigMeta` を所有する。`SourceProjection`はPure Coreの`src/core/s4-model-config/resolve-config.ts`の型をtype-only import（逆Runtime依存なし）。`s4-advisory.ts` のON型 `S4StatusSnapshot` のみoptional `configMeta` を追加し、既存Sessionコピーを利用する。公開STATUSの追加行は安全なID・digest・層/出所のbounded projectionのみ。旧入力にmetadataなし、既存推薦・Fallback・Guidance生成ロジックは不変。
+
+内部ServiceとControllerの境界は同じ `ActivationResult` に統一する。`src/runtime/s4-rpc.ts` が `type ActivationResult = Readonly<{ok:true;value:S4MultiInput}> | Readonly<{ok:false;reason:ActivationFailure}>` を所有し、`ActivationFailure = 'CONFIG_INVALID' | 'CONTEXT_UNAVAILABLE' | 'NATIVE_READ_FAILED' | 'ACTIVATION_FAILED'` とする（既存S4UnavailableReasonの部分集合）。Serviceは`ConfigResult`を下表で変換し、`S4CommandDeps.loadInput(): Promise<ActivationResult>` に接続する。ConfigReasonを公開RPCへ漏らさない。
+
+| 入力・失敗 | ActivationFailure / 処理 |
+| --- | --- |
+| §7.1 CONFIG_WIDE_INVALIDの全ConfigReason | `CONFIG_INVALID` |
+| `ROOT_UNVERIFIED`（root/Location/Worktreeの安全性不明）、`READ_UNAVAILABLE`（設定ファイルI/O失敗・欠落未証明） | `CONTEXT_UNAVAILABLE` |
+| Native Agent/Model一覧取得の例外・失敗 | `NATIVE_READ_FAILED` |
+| Native一覧Location不一致（既存loadInputのundefined相当） | `ACTIVATION_FAILED` |
+| legacy schema不正/未指定 | `CONFIG_INVALID`（従来fixed responder相当） |
+| legacy builderのundefined / 例外 | `ACTIVATION_FAILED` / `NATIVE_READ_FAILED`（従来の意味） |
+| 既存Session検証失敗・workspace・dispose・SUPERSEDED | 既存Controllerの判定を変更しない。新Serviceに移さない |
+| service.onMulti=false / status projection不正 | 既存 `ACTIVATION_FAILED` / `SNAPSHOT_INVALID` |
+
+有効化前に旧ONをOFFにする既存昇格処理、後着ON/OFF・dispose時のgeneration確認、await後の最終Session確認と同期commitを維持する。loadInputの例外は従来どおり`NATIVE_READ_FAILED`に縮退。待機後はcurrent generationを先に検査し、古い失敗結果で新しいONをOFFにしない。currentな失敗のみ既存failOff（UNAVAILABLE、confirmed OFF）、成功時だけ最終Session再検証してonMulti。旧来の初期不正schemaのfixed responderは、両ファイル欠落が検証済みで再読込不要と断定できない場合には永続化しない。次のONで再読込し、legacy無効時のCONFIG_INVALID意味は維持。公開RPCの `{outcome,text}`、commands/request shape、既存SESSION_MISMATCH/LOCATION_MISMATCH/WORKSPACE_UNSUPPORTED/SUPERSEDED、DISPOSEDを変更しない。
 
 ## 9. Native Integration（Phase 4 条件付き設計）
 
@@ -216,9 +278,9 @@ Phase 4の完了条件は、代表的Agent-onlyと同一Agent×異なるCategory
 
 Serverで既知Global/Project pathのみを解決。安全なparent/root、symlink/特殊ファイル/予期しないHardlink・権限、サイズを確認し、任意Path入力や秘匿値の読み書きを拒否する。新規作成・既存更新とも既存の安全なI/O境界を優先。サポートできないPlatform/pathで書込みはUNAVAILABLE。
 
-JSONCは構文木・範囲を利用した編集で変更対象以外のコメント/内容を保全する。利用可能な既存parserを優先し、必要な依存追加は根拠を記録。元バイト列からrevisionを計算し、読込時・preview時・保存直前の一致を要求。Server内で同一対象のwriteを直列化、同一ディレクトリの一時ファイルへ書込み、検証・fsync・atomic rename（安全な既存mode維持、必要なdirectory sync）を用いる。rename成功後のdurability不明はUNKNOWNとして再読込を促す。Save結果は新revisionのreadbackで照合し、二重送信/timeoutで自動再試行しない。
+JSONCは§6.1の承認済みParser契約を再利用し、構文木・範囲を利用した編集で変更対象以外のコメント/内容を保全する。依存の採否が未承認の間は追加しない。元バイト列からrevisionを計算し、読込時・preview時・保存直前の一致を要求。Server内で同一対象のwriteを直列化、同一ディレクトリの一時ファイルへ書込み、検証・fsync・atomic rename（安全な既存mode維持、必要なdirectory sync）を用いる。rename成功後のdurability不明はUNKNOWNとして再読込を促す。Save結果は新revisionのreadbackで照合し、二重送信/timeoutで自動再試行しない。
 
-一般の外部Editorが同時に書く状況で、hash確認とrenameだけでは原子的compare-and-swapを保証できない。外部編集競合を完全排除すると主張しない。安全な排他/条件付き更新の契約が成立しない場合、検出可能な競合で停止し、保証できない保存経路をread-only/手動編集に制限する。競合時に無断merge・強制上書き・他ファイルの復元をしない。秘密値・原本全体・絶対Pathをログへ出さない。部分成功時は実際の保存状態と適用状態を分けて報告。
+一般の外部Editorが同時に書く状況で、hash確認とrenameだけでは原子的compare-and-swapを保証できない。外部編集競合を完全排除すると主張しない。非協調外部Editorとの競合を排除できる安全な排他/条件付き更新の契約が成立しない場合、検出可能な競合で停止し、その保存経路を常にread-only/手動編集に制限する。競合時に無断merge・強制上書き・他ファイルの復元をしない。秘密値・原本全体・絶対Pathをログへ出さない。部分成功時は実際の保存状態と適用状態を分けて報告。
 
 ## 11. Phaseと増分の境界（設計者提案）
 
@@ -245,6 +307,8 @@ Phase 1〜3を一つの実用的な設定管理PR候補とする。Phase 4とPha
 | AC07 | TUIの単一入口、Nativeモデル/Variant選択、Alias/Chain/Profile編集、保存先とPreview、Cancel、古いrevision、timeout、設定原本の保全 | TUI/RPC/Real-FS test（Phase 5のみ） |
 | AC08 | Default OFF、Daily/S4独立、既存8コマンド、Advisory境界、No new LLM、秘密値なし、既存保証値とStrict/Production HOLD | 既存回帰＋必要な統合test |
 
+試験配置は固定baseの既存Suite契約に従う。`vitest.config.ts` は `tests/**/*.test.ts`（`tests/dist/**`、`tests/real-fs/**`、node_modules除外）でPure/注入I/O/Mock Hostを収集、`vitest.integration.config.ts` は `tests/real-fs/**/*.test.ts` で実FS・実モジュール（build前提）、`vitest.dist.config.ts` は `tests/dist/**/*.test.ts`（build前提）。固定Host観測は別承認下の限定証拠でありmock/実FSの成功を代用しない。各対象ファイル名とtest件数/実行結果を確認し、suite成功だけで収集を証明したとしない。
+
 試験は既存 `.devcontainer` 内Bunで `bun run test` / `bun run typecheck` / `bun run lint` / `bun run build`、関連dist/integration、`git diff --check` を実施する。これは後続実装時の要件であって、今回実行した結果ではない。既存障害・今回回帰・未実行・環境不整合を区別し、既存成功CIを新HEADの検証に流用しない。WBS・テスト名・変更ファイルの確定は実装計画で行う。
 
 ## 13. 保証・互換性・停止条件
@@ -257,6 +321,6 @@ Phase 1〜3を一つの実用的な設定管理PR候補とする。Phase 4とPha
 
 ## 14. 今回の成果物とOwner Checkpoint
 
-D-MCP-01〜07を具体化した全体設計を提示する。残る主要な条件は (a) Phase 4の公開Native接続点と認可・隔離の実現性、(b) Phase 5の公開TUI入力/保存APIと外部編集競合時の安全な保存範囲、(c) Global専用Policyと新旧形式の排他、Profileの反映時点という本書の提案の採否。a/bは未検証であり観測済み失敗とは区別する。通常の内部命名・モジュール分割・テスト構成は後続の実装計画で決定できる。
+D-MCP-01〜07とAC01〜08を維持し、F-001〜005の限定是正を行った。残る条件は (a) Phase 4の公開Native接続点と認可・隔離の実現性、(b) Phase 5の公開TUI入力/保存APIと非協調Editor競合を排除できる保存契約、(c) JSONC Parser依存のOwner採否と是正後文書のOwner受入・PR 1開始判断。a/bは未検証であり、観測済み失敗ではない。PR 1に無関係な条件はPR 1の完了条件にしない。
 
-本書の承認後に限り `superpowers:writing-plans` による実装計画を作成する。今回の完了条件は設計書提示と既存契約との静的整合性確認。製品コード・テスト・ブランチ・Commit・Push・Issue/PR・Release・環境変更は行わない。独立したBuilderレビューは未実施（利用可能な独立Subagent実行手段なし）；本書内で一度の静的自己確認を行う。設計承認と実装承認は別であり、後続Taskを自動開始しない。
+旧原本に対応する実装計画書は作成済み。今回の完了条件はF-001〜005の文書限定是正と対応計画の静的整合性確認。製品コード・テスト・依存・Lockfile・CI・実行環境・Issue/PR・Releaseは変更しない。是正後文書のCommit/Pushと実装は別途Owner承認。独立再レビュー・追加是正・後続Taskを自動開始しない。
