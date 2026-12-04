@@ -85,6 +85,8 @@ describe("parseDraft", () => {
   it.each([
     ["extra key", { ...putAlias("x", {}), path: "/etc/passwd" }],
     ["arbitrary path edit", { scope: "global", edits: [{ kind: "put", section: "modelAliases", id: "x", def: {}, path: "/x" }] }],
+    ["omitted put definition", { scope: "global", edits: [{ kind: "put", section: "modelAliases", id: "x" }] }],
+    ["undefined put definition", putAlias("x", undefined)],
     ["unknown edit kind", { scope: "global", edits: [{ kind: "exec", command: "rm" }] }],
     ["unknown section", { scope: "global", edits: [{ kind: "put", section: "requests", id: "x", def: {} }] }],
     ["reserved id", { scope: "global", edits: [{ kind: "remove", section: "agents", id: "constructor" }] }],
@@ -108,6 +110,12 @@ describe("parseDraft", () => {
 
   it("orders stable JSON object keys with locale-aware comparison", () => {
     expect(stableStringify({ A: 1, a: 2 })).toBe('{"a":2,"A":1}');
+  });
+
+  it("includes an own __proto__ key in stable draft digests", () => {
+    const a = putAlias("x", JSON.parse('{"__proto__":{"model":"p/big"}}') as Record<string, unknown>);
+    const b = putAlias("x", JSON.parse('{"__proto__":{"model":"p/small"}}') as Record<string, unknown>);
+    expect(draftDigest(a)).not.toBe(draftDigest(b));
   });
 });
 
@@ -148,6 +156,28 @@ describe("store.preview — JSONC range edits", () => {
     expect(after.startsWith("﻿")).toBe(true);
     expect(after.slice(1).startsWith("﻿")).toBe(false);
     expect(after.replaceAll("\r\n", "")).not.toContain("\n");
+  });
+
+  it("omits undefined object members when rendering a JSON value", async () => {
+    const { store } = harness({ global: enc(GLOBAL) });
+    const preview = await store.preview(putAlias("deep", { model: "p/big", ignored: undefined }), await revisionOf(store), false);
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    const after = dec(preview.value.after);
+    expect(after).toContain('"deep": { "model": "p/big" }');
+    expect(after).not.toContain('"ignored"');
+  });
+
+  it("renders undefined array elements as JSON null before schema validation", async () => {
+    const { store } = harness({ global: enc(GLOBAL) });
+    const preview = await store.preview(putAlias("deep", { models: ["p/big", undefined] }), await revisionOf(store), false);
+    expect(preview).toMatchObject({ ok: false, reason: "INVALID_SCHEMA" });
+  });
+
+  it("does not interpret an undefined put definition as a removal", async () => {
+    const { store } = harness({ global: enc(GLOBAL) });
+    const preview = await store.preview(putAlias("spare", undefined), await revisionOf(store), false);
+    expect(preview).toMatchObject({ ok: false, reason: "INVALID_DRAFT" });
   });
 
   it("keeps manual-edit key paths unambiguous for ids containing dots, slashes and colons (F-003)", async () => {
@@ -223,6 +253,35 @@ describe("store.preview — JSONC range edits", () => {
       const nested = await prev(text, { scope: "global", edits: [{ kind: "put", section: "agents", profile: "eco", id: "worker", def: { model: "p/big" } }] });
       expect(JSON.parse(nested).profiles).toEqual({ eco: { agents: { worker: { model: "p/big" } } } });
       expect(nested.startsWith(text.slice(0, text.indexOf('"policy"')))).toBe(true);
+    });
+
+    it("inserts after a multiline final value without consuming the closing brace", async () => {
+      const text = GLOBAL.replace(
+        '    "fast": { "model": "p/small" }, /* trailing comma follows */',
+        '    "fast": {\n      "model": "p/small"\n    }',
+      );
+      const after = await prev(text, putAlias("deep", { model: "p/big" }));
+      expect(after).toContain('"deep": { "model": "p/big" }');
+      expect((await harness({ global: enc(after) }).store.observe(false)).format).toBe("MODERN");
+    });
+
+    it("removes the separator comma after an intervening JSONC comment", async () => {
+      const text = GLOBAL.replace(
+        '    "spare": { "model": "p/big" },\n    "fast": { "model": "p/small" }, /* trailing comma follows */',
+        '    "spare": { "model": "p/big" } // keep separator comment\n    , "fast": { "model": "p/small" }',
+      );
+      const { store } = harness({ global: enc(text) });
+      const result = await store.preview(
+        { scope: "global", edits: [{ kind: "remove", section: "modelAliases", id: "spare" }] },
+        await revisionOf(store),
+        false,
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const after = dec(result.value.after);
+      expect(after).toContain("// keep separator comment");
+      expect(after).toContain('"fast"');
+      expect(after).not.toMatch(/\/\/ keep separator comment\s*,/);
     });
 
     it("renders a long chain on several lines inside the edited value only", async () => {

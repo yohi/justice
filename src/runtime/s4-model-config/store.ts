@@ -45,7 +45,7 @@ const id = s4IdSchema.refine((v) => !RESERVED_KEYS.has(v));
 const refString = z.string().min(1).max(1024).refine((v) => !RESERVED_KEYS.has(v) && !v.includes("\0"));
 const section = z.enum(EDIT_SECTIONS);
 const editSchema = z.union([
-  z.strictObject({ kind: z.literal("put"), section, id, profile: id.optional(), def: z.unknown() }),
+  z.strictObject({ kind: z.literal("put"), section, id, profile: id.optional(), def: z.unknown().refine((value) => value !== undefined) }),
   z.strictObject({ kind: z.literal("remove"), section, id, profile: id.optional() }),
   z.strictObject({ kind: z.literal("activeProfile"), value: id.nullable() }),
   z.strictObject({
@@ -66,9 +66,11 @@ export function stableStringify(value: unknown): string {
     if (depth > CONFIG_LIMITS.maxDepth) throw new RangeError("too deep");
     if (Array.isArray(v)) return v.map((x) => norm(x, depth + 1));
     if (typeof v === "object" && v !== null) {
-      const out: Record<string, unknown> = {};
-      for (const k of Object.keys(v).sort((a, b) => a.localeCompare(b))) out[k] = norm((v as Record<string, unknown>)[k], depth + 1);
-      return out;
+      return Object.fromEntries(
+        Object.keys(v)
+          .sort((a, b) => a.localeCompare(b))
+          .map((k) => [k, norm((v as Record<string, unknown>)[k], depth + 1)]),
+      );
     }
     return v;
   };
@@ -228,6 +230,10 @@ function editValue(edit: ConfigEdit): unknown {
   }
 }
 
+function isRemoval(edit: ConfigEdit): boolean {
+  return edit.kind === "remove" || (edit.kind === "activeProfile" && edit.value === null) || (edit.kind === "policyModel" && edit.op === "remove");
+}
+
 const dotted = (path: ReadonlyArray<string>): string => safeAt(path) ?? path.join(".").slice(0, 200);
 
 type Style = Readonly<{ unit: string; eol: string }>;
@@ -287,12 +293,13 @@ const onlyBlankBefore = (text: string, offset: number): boolean => /^[ \t]*$/.te
 
 /** `{ "k": v }` / `["a", "b"]` on one line. */
 function oneLine(value: unknown): string {
+  if (value === undefined) return "null";
   if (Array.isArray(value)) return `[${value.map(oneLine).join(", ")}]`;
   if (isRecord(value)) {
-    const keys = Object.keys(value);
+    const keys = Object.keys(value).filter((key) => value[key] !== undefined);
     return keys.length === 0 ? "{}" : `{ ${keys.map((k) => `${JSON.stringify(k)}: ${oneLine(value[k])}`).join(", ")} }`;
   }
-  return JSON.stringify(value);
+  return JSON.stringify(value) ?? "null";
 }
 
 /** One line when short, otherwise indented; only ever used for the text of the edited value itself. */
@@ -304,7 +311,9 @@ function render(value: unknown, indent: string, style: Style): string {
     return `[${style.eol}${value.map((v) => inner + render(v, inner, style)).join(`,${style.eol}`)}${style.eol}${indent}]`;
   }
   if (isRecord(value)) {
-    const body = Object.keys(value).map((k) => `${inner}${JSON.stringify(k)}: ${render(value[k], inner, style)}`);
+    const body = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .map((k) => `${inner}${JSON.stringify(k)}: ${render(value[k], inner, style)}`);
     return `{${style.eol}${body.join(`,${style.eol}`)}${style.eol}${indent}}`;
   }
   return flat;
@@ -368,14 +377,39 @@ function setAt(text: string, path: readonly string[], value: unknown, style: Sty
   return applyEdits(text, insertProperty(text, parent, key, nest(keys.slice(1), value), style));
 }
 
+function commaAfterTrivia(text: string, offset: number): number | undefined {
+  let at = offset;
+  while (at < text.length) {
+    if (/\s/.test(text[at] ?? "")) {
+      at += 1;
+      continue;
+    }
+    if (text.startsWith("//", at)) {
+      const newline = text.indexOf("\n", at + 2);
+      if (newline === -1) return undefined;
+      at = newline + 1;
+      continue;
+    }
+    if (text.startsWith("/*", at)) {
+      const close = text.indexOf("*/", at + 2);
+      if (close === -1) return undefined;
+      at = close + 2;
+      continue;
+    }
+    return text[at] === "," ? at : undefined;
+  }
+  return undefined;
+}
+
 function removeAt(text: string, path: readonly string[]): string {
   const root = parseRoot(text);
   const valueNode = findNodeAtLocation(root, [...path]);
   const property = valueNode?.parent;
   if (valueNode === undefined || property === undefined || property.type !== "property") throw new SyntaxError("target");
   let end = property.offset + property.length;
-  const comma = /^[ \t]*,/.exec(text.slice(end));
-  if (comma !== null) end += comma[0].length;
+  const immediateComma = /^[ \t]*,/.exec(text.slice(end));
+  const commaOffset = commaAfterTrivia(text, end);
+  if (immediateComma !== null) end += immediateComma[0].length;
   let start = property.offset;
   const restOfLine = /^[ \t]*(\r?\n|$)/.exec(text.slice(end));
   if (onlyBlankBefore(text, start) && restOfLine !== null) {
@@ -383,11 +417,12 @@ function removeAt(text: string, path: readonly string[]): string {
     end += restOfLine[0].length;
   }
   const edits: Edit[] = [{ offset: start, length: end - start, content: "" }];
+  if (commaOffset !== undefined && immediateComma === null) edits.push({ offset: commaOffset, length: 1, content: "" });
   // Removing the last property without a trailing comma: drop the now-dangling comma of its previous sibling
   // when nothing but whitespace lies between them (a comment in between keeps the comma: still valid JSONC).
   const siblings = property.parent?.children ?? [];
   const previous = siblings[siblings.indexOf(property) - 1];
-  if (comma === null && previous !== undefined) {
+  if (commaOffset === undefined && previous !== undefined) {
     const previousEnd = previous.offset + previous.length;
     const between = text.slice(previousEnd, property.offset);
     if (/^\s*,\s*$/.test(between)) edits.push({ offset: previousEnd + between.indexOf(","), length: 1, content: "" });
@@ -405,9 +440,11 @@ function applyDraftText(original: string, draft: ModelConfigDraft): Applied | Pr
       const path = editPath(edit);
       const present = getAt(parseValue(text), path) !== undefined;
       const value = editValue(edit);
-      if (value === undefined && !present) return "TARGET_NOT_FOUND";
-      text = value === undefined ? removeAt(text, path) : setAt(text, path, value, style);
-      const change: ChangeKind = value === undefined ? "REMOVED" : present ? "REPLACED" : "ADDED";
+      const removal = isRemoval(edit);
+      if (removal && !present) return "TARGET_NOT_FOUND";
+      if (!removal && value === undefined) return "INVALID_DRAFT";
+      text = removal ? removeAt(text, path) : setAt(text, path, value, style);
+      const change: ChangeKind = removal ? "REMOVED" : present ? "REPLACED" : "ADDED";
       changes.push(Object.freeze({ edit, path: dotted(path), segments: Object.freeze([...path]), change }));
     }
   } catch {
@@ -494,9 +531,11 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
   async function observeFrom(global: ReadResult, project: ReadResult, legacySpecified: boolean, native: NativeSnapshot | undefined): Promise<Observation> {
     const files = Object.freeze({ global: fileState(global), project: fileState(project) });
     const base = { files, ...(native === undefined ? {} : { native }) };
-    const unavailable = global.kind === "unavailable" ? global : project.kind === "unavailable" ? project : undefined;
-    if (unavailable !== undefined) {
-      return Object.freeze({ ...base, format: "UNAVAILABLE" as const, reason: unavailable.reason });
+    if (global.kind === "unavailable") {
+      return Object.freeze({ ...base, format: "UNAVAILABLE" as const, reason: global.reason });
+    }
+    if (project.kind === "unavailable") {
+      return Object.freeze({ ...base, format: "UNAVAILABLE" as const, reason: project.reason });
     }
     const gr = layerRevision("global", global);
     const pr = layerRevision("project", project);
