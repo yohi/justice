@@ -723,14 +723,26 @@ describe("STATUS rendering", () => {
 // ---------------------------------------------------------------------------------------------
 
 type Handler = (input: unknown) => Promise<S4RpcResponse>;
-async function plugin(options: { s4?: unknown; port: ConfigReadPort; models?: unknown }) {
+async function plugin(options: {
+  s4?: unknown;
+  port: ConfigReadPort;
+  models?: unknown;
+  location?: { directory?: string; project?: { id?: string }; workspaceID?: string };
+}) {
   let execute: Handler | undefined;
+  let managerExecute: ((input: unknown) => Promise<unknown>) | undefined;
   let hook: ((event: { sessionID: string; system: Array<{ type: string; text: string }> }) => Promise<void>) | undefined;
   const handle = { dispose: async (): Promise<void> => undefined };
   const context = {
-    location: { directory: DIRECTORY, project: { id: "project" } },
+    location: options.location ?? { directory: DIRECTORY, project: { id: "project" } },
     options: options.s4 === undefined ? {} : { s4: options.s4 },
-    rpc: { register: async (_d: unknown, handlers: { execute: Handler }) => { execute = handlers.execute; return handle; } },
+    rpc: {
+      register: async (definition: unknown, handlers: { execute: (input: unknown) => Promise<unknown> }) => {
+        if ((definition as { id?: unknown }).id === "justice-model-config") managerExecute = handlers.execute;
+        else execute = handlers.execute as Handler;
+        return handle;
+      },
+    },
     session: {
       get: async ({ sessionID }: { sessionID: string }) => validSession(sessionID),
       hook: async (_name: string, cb: typeof hook) => { hook = cb; return handle; },
@@ -742,6 +754,10 @@ async function plugin(options: { s4?: unknown; port: ConfigReadPort; models?: un
   return {
     registration,
     send: (command: string, sessionID = "parent"): Promise<S4RpcResponse> => (execute as Handler)({ command, sessionID, directory: DIRECTORY }),
+    managerSend: (input: unknown): Promise<unknown> => {
+      if (managerExecute === undefined) throw new Error("Model Manager RPC was not registered");
+      return managerExecute(input);
+    },
     guidance: async (sessionID = "parent"): Promise<string> => {
       const event = { sessionID, system: [] as Array<{ type: string; text: string }> };
       await hook?.(event);
@@ -807,6 +823,25 @@ describe("registerS4Plugin with model configuration", () => {
     const on = await p.send("justice-s4-on");
     expect(on).toEqual({ outcome: "UNAVAILABLE", text: "Justice S4 Advisory: UNAVAILABLE reason=CONFIG_INVALID (no change applied by this request; advisory only, not authorization)" });
     expect(port.reads).toBe(0);
+  });
+
+  it("fixes the Model Manager for missing location even when malformed legacy options fix S4 as CONFIG_INVALID", async () => {
+    const port = new MemPort(GLOBAL);
+    const p = await plugin({
+      s4: { invalid: true },
+      port,
+      location: { directory: "", project: { id: "" } },
+    });
+    expect(await p.send("justice-s4-on")).toEqual({
+      outcome: "UNAVAILABLE",
+      text: "Justice S4 Advisory: UNAVAILABLE reason=CONFIG_INVALID (no change applied by this request; advisory only, not authorization)",
+    });
+    expect(await p.managerSend({ op: "read", sessionID: "parent", directory: "/fixture" })).toEqual({
+      outcome: "UNAVAILABLE",
+      reason: "CONTEXT_UNAVAILABLE",
+    });
+    expect(port.reads).toBe(0);
+    await p.registration?.dispose();
   });
 
   it("runtime failure keeps Native operation: a throwing port yields UNAVAILABLE and the hook never throws", async () => {

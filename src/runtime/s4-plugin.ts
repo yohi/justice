@@ -147,6 +147,9 @@ export async function registerS4Plugin(
     : legacySpecified && !parsed.success ? "CONFIG_INVALID"
     : !directory || !projectID ? "CONTEXT_UNAVAILABLE"
     : undefined;
+  const managerFixed = context.location.workspaceID !== undefined ? "WORKSPACE_UNSUPPORTED"
+    : !directory || !projectID ? "CONTEXT_UNAVAILABLE"
+    : undefined;
   const configPort = options.configReadPort ?? createNodeConfigReadPort({
     location: context.location,
     env: { home: safeHome(), xdgConfigHome: process.env["XDG_CONFIG_HOME"] },
@@ -159,8 +162,8 @@ export async function registerS4Plugin(
    */
   const registerManager = async (): Promise<{ registration: Registration; dispose(): void } | undefined> => {
     try {
-      if (fixed === "WORKSPACE_UNSUPPORTED" || fixed === "CONTEXT_UNAVAILABLE") {
-        const registration = await rpc.register(MODEL_CONFIG_RPC_DEFINITION, { [MODEL_CONFIG_RPC_METHOD]: createModelConfigFixedResponder(fixed) });
+      if (managerFixed !== undefined) {
+        const registration = await rpc.register(MODEL_CONFIG_RPC_DEFINITION, { [MODEL_CONFIG_RPC_METHOD]: createModelConfigFixedResponder(managerFixed) });
         return { registration, dispose: (): void => undefined };
       }
       const store = createModelConfigStore({
