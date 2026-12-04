@@ -343,7 +343,9 @@ function catalogView(native: NativeSnapshot | undefined): CatalogView {
     byModel.set(key, row);
   }
   const all = [...byModel.values()].sort((a, b) => `${a.provider}/${a.model}`.localeCompare(`${b.provider}/${b.model}`));
-  const configured = [...native.nativeModels].filter(([agent, m]) => safe(agent) && safe(m.provider) && safe(m.model))
+  const configured = [...native.nativeModels].filter(([agent, m]) =>
+    safe(agent) && safe(m.provider) && safe(m.model) && (m.variant === undefined || safe(m.variant)),
+  )
     .map(([agent, m]) => Object.freeze({ agent, model: modelLabel(m) })).sort((a, b) => a.agent.localeCompare(b.agent)).slice(0, 128);
   return Object.freeze({
     state: "AVAILABLE" as const,
@@ -575,7 +577,6 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
           arrive(request.sessionID, order);
           const gone = stale(request.sessionID, order);
           if (gone !== undefined) return gone;
-          releaseValidation();
           switch (request.op) {
             case "read": return await read(request, order);
             case "preview": return await preview(request, order);

@@ -1339,6 +1339,9 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     h.answer(false);
     h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
     await open(h);
+    expect(h.log.confirms).toHaveLength(1);
+    expect(h.log.confirms[0]?.title).toBe("Save changes");
+    expect(h.remaining().confirms).toBe(0);
     expect(h.rpcCalls.map((c) => c.input.op)).not.toContain("save");
   });
 

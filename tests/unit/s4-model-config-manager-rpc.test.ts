@@ -131,6 +131,16 @@ describe("read", () => {
     expect(data.catalog.nativeAgents).toEqual(["a", "A"]);
   });
 
+  it("omits configured models with an unsafe Native variant", async () => {
+    const native: NativeSnapshot = {
+      ...NATIVE,
+      nativeModels: new Map([["worker", { provider: "p", model: "small", variant: "unsafe\nvariant" }]]),
+    };
+    const data = await readOk(setup(undefined, {}, undefined, native));
+
+    expect(data.catalog.nativeConfigured).toEqual([]);
+  });
+
   it("returns effective configuration, sources, revisions, catalog and capability while S4 stays OFF", async () => {
     const h = setup();
     const data = await readOk(h);
@@ -333,7 +343,7 @@ describe("Session / Location boundaries and lifecycle", () => {
     expect((await validInFlight).outcome).toBe("OK");
   });
 
-  it("does not evict tracked valid sessions when unvalidated sessions arrive", async () => {
+  it("keeps an in-flight session tracked while its request is in store I/O", async () => {
     let release: (() => void) | undefined;
     let reachedResolve: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -341,11 +351,7 @@ describe("Session / Location boundaries and lifecycle", () => {
     let observations = 0;
     const h = setup(
       undefined,
-      {
-        getSession: async (id: string) => id.startsWith("bad_")
-          ? { id: "mismatch", projectID: "project", location: { directory: DIR } }
-          : { id, projectID: "project", location: { directory: DIR } },
-      },
+      {},
       (base) => ({
         ...base,
         observe: async (legacy: boolean) => {
@@ -364,7 +370,7 @@ describe("Session / Location boundaries and lifecycle", () => {
     const oldestInFlight = h.handle({ sessionID: "ses_0", directory: DIR, op: "read" });
     await reached;
     for (let i = 0; i < 256; i += 1) {
-      expect((await h.handle({ sessionID: `bad_${i}`, directory: DIR, op: "read" })).reason).toBe("SESSION_MISMATCH");
+      expect((await h.handle({ sessionID: `ses_later_${i}`, directory: DIR, op: "read" })).outcome).toBe("OK");
     }
     release?.();
     expect((await oldestInFlight).outcome).toBe("OK");
