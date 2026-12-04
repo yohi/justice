@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+## [6.4.0](https://github.com/yohi/justice/compare/v6.3.0...v6.4.0) (2026-12-04)
+
+
+### Features
+
+* activate S4 model configuration snapshots ([96e423a](https://github.com/yohi/justice/commit/96e423a969f7c6324b62c26405f3d11dc82f5645))
+* add S4 model config schema and loader ([1d1849b](https://github.com/yohi/justice/commit/1d1849b025ee8206cd781dced0cb6fea880f3cb0))
+* compile model configuration into S4 resolver input ([d7d1d5f](https://github.com/yohi/justice/commit/d7d1d5f8c0e2adc07f41d9172355c3c25f11fed9))
+* resolve model aliases and configuration profiles ([741c213](https://github.com/yohi/justice/commit/741c213e9649d009eeee7f19024260934f924470))
+* **s4:** add bounded configuration preview and persistence capability ([48a80ff](https://github.com/yohi/justice/commit/48a80ffc850858b35f8085693c5ef0c202578d46))
+* **s4:** add model configuration, aliases and profile management ([#440](https://github.com/yohi/justice/issues/440)) ([e600b25](https://github.com/yohi/justice/commit/e600b2522596918c9eded117050b40060302a715))
+* **s4:** add native TUI model manager with configuration preview ([#440](https://github.com/yohi/justice/issues/440)) ([efbfa66](https://github.com/yohi/justice/commit/efbfa66780617a2d107bb799898585625dbe435c))
+* **s4:** add unified native model manager TUI ([34c1c70](https://github.com/yohi/justice/commit/34c1c700112c35b2d0699e4a2dd3fcbeb73360bc))
+* **s4:** expose model manager read and preview RPC ([f0a3253](https://github.com/yohi/justice/commit/f0a325303325b652d9324a8998069da0bc0fcd24))
+
+
+### Bug Fixes
+
+* address unresolved OpenCodeReview findings ([5e2b9b6](https://github.com/yohi/justice/commit/5e2b9b6769fe86cf2f68f3087e1cfb272ab6a29b))
+* Compiler検証状態をPreviewに表示 ([3d55388](https://github.com/yohi/justice/commit/3d55388bd151cb681c613503471ce85b1d13cb15))
+* exclude non-catalog policy models without rejecting config ([446dc9d](https://github.com/yohi/justice/commit/446dc9dbaf5ccf8a93d8fd287fcc73521bee12e8))
+* JSONCコメント後の挿入位置を検証 ([da7d10b](https://github.com/yohi/justice/commit/da7d10b6cea75e551f3b9786f5524bd806870d55))
+* Model Manager RPCの応答上限とrequest順序を修正 ([8286c56](https://github.com/yohi/justice/commit/8286c567adfbbac2ca1cd400f66fe300e7117d84))
+* Model Managerのfixed context判定を独立 ([8d8d1f2](https://github.com/yohi/justice/commit/8d8d1f28b6356e2f182b8c32b364c00e5b4e9c70))
+* Model Managerのprofile draft表示と入力検証を修正 ([145e207](https://github.com/yohi/justice/commit/145e20774b711f9362a04dfbbc238f484a9e16ef))
+* PR443のCodecovとSonarCloud失敗を修正 ([06a6930](https://github.com/yohi/justice/commit/06a6930dfe8b48ad4a4d61964adc5313ba56536b))
+* RPCの旧リクエスト再登録を防止 ([c82baa7](https://github.com/yohi/justice/commit/c82baa73187c8eff4ae3e592edc37ea818ba9475))
+* S4 Model ConfigのドラフトとJSONC編集を堅牢化 ([7c34af2](https://github.com/yohi/justice/commit/7c34af2891b5913b6e9f5627302cd2946b1a277a))
+* **s4:** correct model manager edit-layer attributes, stale preview reuse and manual guidance paths ([d758877](https://github.com/yohi/justice/commit/d7588778331ebeed9fb705a8aadb1e6d636e698a))
+* **s4:** Native カタログ照合をフィールド単位にして model ID 内の # を variant 区切りと誤認しない ([a11e66b](https://github.com/yohi/justice/commit/a11e66bfe448ef5aa1b7037dbdbe9b39c97430c9))
+* **s4:** reject dangling global config directory symlinks ([b13b459](https://github.com/yohi/justice/commit/b13b459d459ba0feff504a4528496350fb7b3522))
+* **s4:** supersede earlier preview tokens when a newer preview arrives ([8f08f51](https://github.com/yohi/justice/commit/8f08f51a426ac36defa65567c3e12f1732c6ed29))
+* S4モデル設定のレビュー指摘を修正 ([cace26b](https://github.com/yohi/justice/commit/cace26be8645eff980863c11bfbca5cd3f86f5b1))
+* **s4:** 設定ファイルの深すぎるネストを LIMIT_EXCEEDED として即時中断 ([71d81ef](https://github.com/yohi/justice/commit/71d81effc2084b1937c47bedd64d58f5d3460276))
+* S4設定レイヤーのRevisionをfail-closed化 ([4ce7b57](https://github.com/yohi/justice/commit/4ce7b571e100b7b8325c6a6ac3eab4f80c811b66))
+* SonarCloudの残存S2871指摘を修正 ([2691c5c](https://github.com/yohi/justice/commit/2691c5c389271da673ca848c95877ae757d64023))
+* stale revision案内とAlias選択を修正 ([83cb3c9](https://github.com/yohi/justice/commit/83cb3c961dc90260e81dc3e74cf77f0b6a6848bd))
+* プロファイル編集時の未定義チェーンを空で開始 ([c80390a](https://github.com/yohi/justice/commit/c80390a0a617ccd5e93a659347b095eb3a621290))
+
 ## [6.3.0](https://github.com/yohi/justice/compare/v6.2.0...v6.3.0) (2026-12-02)
 
 
