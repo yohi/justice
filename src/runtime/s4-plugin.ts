@@ -5,6 +5,13 @@ import type { ParseConcrete } from "../core/s4-model-config/resolve-config";
 import { candidateSchema, s4IdSchema } from "../core/s4-registry";
 import { S4_MAX_REQUESTS, type S4MultiInput, type S4NamedRequest, type S4NativeModel } from "../core/s4-guidance";
 import { createS4Advisory } from "./s4-advisory";
+import {
+  MODEL_CONFIG_RPC_DEFINITION,
+  MODEL_CONFIG_RPC_METHOD,
+  createModelConfigFixedResponder,
+  createModelConfigManager,
+} from "./s4-model-config/manager-rpc";
+import { createModelConfigStore } from "./s4-model-config/store";
 import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse } from "./s4-rpc";
 import type { ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
@@ -75,6 +82,11 @@ interface S4RpcContext {
       definition: typeof S4_RPC_DEFINITION,
       handlers: Readonly<Record<typeof S4_RPC_METHOD, S4RpcHandler>>,
     ): Promise<Registration>;
+    /** Model Manager RPC (`justice-model-config`): a separate definition; the S4 wire contract is unchanged. */
+    register(
+      definition: typeof MODEL_CONFIG_RPC_DEFINITION,
+      handlers: Readonly<Record<typeof MODEL_CONFIG_RPC_METHOD, (input: unknown) => Promise<unknown>>>,
+    ): Promise<Registration>;
   };
 }
 
@@ -135,12 +147,64 @@ export async function registerS4Plugin(
     : legacySpecified && !parsed.success ? "CONFIG_INVALID"
     : !directory || !projectID ? "CONTEXT_UNAVAILABLE"
     : undefined;
+  const managerFixed = context.location.workspaceID !== undefined ? "WORKSPACE_UNSUPPORTED"
+    : !directory || !projectID ? "CONTEXT_UNAVAILABLE"
+    : undefined;
+  const configPort = options.configReadPort ?? createNodeConfigReadPort({
+    location: context.location,
+    env: { home: safeHome(), xdgConfigHome: process.env["XDG_CONFIG_HOME"] },
+  });
+  let parser: Promise<ParseConcrete> | undefined;
+  const service = createS4Advisory();
+  /**
+   * Model Manager RPC (read/preview only; Save is UNAVAILABLE without a proven safe update contract).
+   * Registered independently of S4 ON/OFF and fail-open: a failure here never affects S4 or Daily.
+   */
+  const registerManager = async (): Promise<{ registration: Registration; dispose(): void } | undefined> => {
+    try {
+      if (managerFixed !== undefined) {
+        const registration = await rpc.register(MODEL_CONFIG_RPC_DEFINITION, { [MODEL_CONFIG_RPC_METHOD]: createModelConfigFixedResponder(managerFixed) });
+        return { registration, dispose: (): void => undefined };
+      }
+      const store = createModelConfigStore({
+        configPort,
+        parseConcrete: () => (parser ??= loadParseConcrete()),
+        readNative: async () => {
+          const [agents, models] = await Promise.all([context.agent.list(), context.model.list()]);
+          return nativeSnapshotFromLists(agents, models, directory);
+        },
+      });
+      const manager = createModelConfigManager({
+        directory, projectID, store, legacySpecified,
+        getSession: (sessionID: string): Promise<unknown> => context.session.get({ sessionID }),
+        snapshotOf: (sessionID: string) => service.statusSnapshot(sessionID, directory),
+        ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
+      });
+      try {
+        const registration = await rpc.register(MODEL_CONFIG_RPC_DEFINITION, { [MODEL_CONFIG_RPC_METHOD]: manager.handle });
+        return { registration, dispose: manager.dispose };
+      } catch {
+        manager.dispose();
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  };
   if (fixed !== undefined) {
     // Safe fixed answer, no activation and no guidance.
+    const manager = await registerManager();
     try {
       const registration = await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: createS4FixedResponder(fixed) });
-      return { dispose: async (): Promise<void> => { await disposeAll([registration]); } };
+      return {
+        dispose: async (): Promise<void> => {
+          manager?.dispose();
+          await disposeAll([registration, ...(manager === undefined ? [] : [manager.registration])]);
+        },
+      };
     } catch {
+      manager?.dispose();
+      if (manager !== undefined) await disposeAll([manager.registration]);
       return undefined;
     }
   }
@@ -175,11 +239,6 @@ export async function registerS4Plugin(
   const legacy: LegacySource = !legacySpecified ? { kind: "unspecified" }
     : parsed.success ? { kind: "valid", build: buildLegacyInput(parsed.data) }
     : { kind: "invalid" };
-  const configPort = options.configReadPort ?? createNodeConfigReadPort({
-    location: context.location,
-    env: { home: safeHome(), xdgConfigHome: process.env["XDG_CONFIG_HOME"] },
-  });
-  let parser: Promise<ParseConcrete> | undefined;
   const loadInput = async (): ReturnType<typeof loadActivationInput> => loadActivationInput({
     configPort,
     legacy,
@@ -191,7 +250,7 @@ export async function registerS4Plugin(
     parseConcrete: await (parser ??= loadParseConcrete()),
   });
   const controller = createS4CommandController({
-    service: createS4Advisory(),
+    service,
     directory,
     projectID,
     version: options.version ?? "UNKNOWN",
@@ -201,6 +260,8 @@ export async function registerS4Plugin(
     ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
   });
   const registrations: Registration[] = [];
+  const manager = await registerManager();
+  if (manager !== undefined) registrations.push(manager.registration);
   try {
     registrations.push(await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: controller.handle }));
     registrations.push(await context.session.hook("context", async event => {
@@ -212,12 +273,14 @@ export async function registerS4Plugin(
     }));
   } catch {
     controller.dispose();
+    manager?.dispose();
     await disposeAll(registrations);
     return undefined;
   }
   return {
     dispose: async (): Promise<void> => {
       controller.dispose();
+      manager?.dispose();
       await disposeAll(registrations);
     },
   };

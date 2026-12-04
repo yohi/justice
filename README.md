@@ -200,6 +200,35 @@ Project（このProjectだけ `economy` Profileを選ぶ例）:
 - Session ID・Project ID・Directoryが一致しない場合は供給しません。Workspace付きのPlugin LocationではS4は登録されません。
 - Snapshotは**ON時点**のものです。後の変更は反映されないため、必要ならOFF後にONし直してください。
 
+#### `/justice-model`（Model Manager、Native TUIのみ）
+
+`/justice-model` は、上記 `justice.jsonc` のモデル構成を**閲覧・Draft編集・Previewする**単一のNative TUIコマンドです（slashコマンドとコマンドパレット。既存のDaily 5コマンド・S4 3コマンドは変わりません）。TUIは専用Native RPC `justice-model-config`（`read` / `preview` / `save`）だけを呼び、Server Pluginが設定管理の唯一の正本です。TUIが持つのは**未保存のDraftだけ**で、独自の設定ストアはありません。prompt・synthetic message・LLM・公開Tool・Session作成は使いません。
+
+> **現在の制約（重要）**: **設定ファイルへの保存（Save）は利用できません**。hash比較とatomic renameだけでは、通常の外部Editorとの競合を排除する原子的なcompare-and-swapにならず、それを排除できる安全な契約が成立していないためです。Serverは書込み能力を持たず、`Save` 操作はメニューに出ません（Saveは `UNAVAILABLE`、理由 `NO_SAFE_CONDITIONAL_UPDATE`）。代わりに **Manual Edit Guidance** が、Previewで検証済みの「どのファイルのどのキーをどう変えるか」を表示します。Native実行モデルへの適用・強制も**未実装**です（Native application `NOT_ENABLED`）。
+
+**使い方**
+
+1. 対象Sessionで `/justice-model` を実行します（Sessionを選択していないhome画面ではRPCもSession作成も行わず、案内のToastだけです）。S4がOFFでも使え、開くだけでS4はONになりません。
+2. メニュー: `Status / Effective Configuration`・`Model Aliases`・`Agents`・`Categories`・`Profiles`・`Native Model Catalog`・`Save target`・`Preview Changes`・`Manual Edit Guidance`・`Discard Draft`・`Reload`・`Close`。
+3. **モデルの選択**: Native Model Catalog（Provider → Model → Variant）、既存のAlias参照（`@alias`）、または手入力（Serverが検証）から選びます。無効なモデル・Native Catalogに無いVariant・Policy未許可・利用可否 `UNKNOWN` は区別して表示します。
+4. **Alias / Agent / Category**: 定義ごとに「単一モデルの設定」「候補Chainの編集（追加・上下の並べ替え・削除、最大16）」「定義の削除」ができます。Agent/Categoryの既存の `categories` / `agent` の紐付けは保持されます（紐付け自体の編集は手動編集です）。Aliasは他のAlias/Agent/Categoryから参照できます。
+5. **Profile**: 選択Profileの切り替え（Draft）、Profile差分（overlay）の閲覧と、overlay内のAlias/Agent/Category定義の編集ができます。Profile選択は**次回の明示S4 ON**から有効です。
+6. **保存先（Global / Project）**: Globalは全Projectの既定になり得るため、他Projectへ影響し得ます（全Projectを監査したとは言いません）。Projectはそのプロジェクトだけです。保存先を切り替えると、確認のうえDraftを破棄します。Draftは1つの保存先に対する編集です。
+7. **Preview**: ServerがDraftを既存のParser・Schema・Alias Resolverで検証し、Native catalogが利用可能な場合に限ってCompiler検証も行います。PreviewにはCompiler検証の状態（`COMPILED` / `SKIPPED`）が表示され、catalogが利用できない場合もPreview自体は維持されますが、Compiler検証済みとは扱いません。定義の変更、有効構成の変更（変更前後）、Profileの変更、手動編集の手順も返します。ファイルへは書き込みません。無効なDraftは理由付きで拒否します（未定義Alias・循環・Policy不足など）。旧形式の `options.s4` だけがある場合は無断で変換せず、移行案内を表示します。
+8. **Global Policy**: モデルを選んでもPolicy・`billingRef`・`availability` は**自動生成されません**。Policy不足で拒否された場合に限り、Globalの編集でのみ、独立した確認のうえ、利用者が入力した `billingRef` と `availability` でPolicy項目をDraftに追加できます（Projectでは不可）。`billingRef` はPreviewにも手順のJSONにも表示されず、手順には「billingRef is not displayed: enter your own value」と示されます。手動で反映するときは、利用者自身の実際の `billingRef` をJSONへ追加してください。
+9. **手動編集**: `Manual Edit Guidance` の `SET <キー> = <JSON>` / `REMOVE <キー>` を、Global（`$XDG_CONFIG_HOME/opencode/justice.jsonc`、未設定なら `~/.config/opencode/justice.jsonc`）またはProject（`<project root>/.opencode/justice.jsonc`）へ手で反映します。対象ファイルがまだ無い場合は、先にそのファイルを作成し、`{"schemaVersion":1}` を書いてから `SET` を反映してください。既存ファイルではコメントや編集対象以外の内容をそのまま残してください。反映後に `Reload` で保存済み設定を再読込できます。
+10. **反映**: 保存済み設定の変更は、**既存のSession Snapshotには適用されません**。次回の明示的な `/justice-s4-on`（OFF後の再ONを含む）で新しいrevisionとして取り込まれます。
+
+**表示の区別**: `Saved Configuration`（ファイルとrevision）、`Draft Configuration`（未保存の編集）、`Effective Configuration`（合成・Profile適用後。出所付き）、`Active Session Snapshot`（ON時点のProfile・revisionと、現在の保存済みrevisionとの関係 `CURRENT` / `DIFFERENT` / `LEGACY`）、`Recommended Model`（`/justice-s4-status` のAdvisory）、`Native Agent Configured Model`、`Observed Execution Model`（観測証拠が無いため常に `NOT_VERIFIED`）を混同しません。設定値を「Native実行に適用された」とは表示しません。
+
+**既知の制約**
+
+- Saveは上記のとおり**無効**です。書込み機能（AC07の保存）は未成立で、外部Editorとの競合を排除できる契約が成立した場合に別途検討します。
+- RPCのタイムアウト（45秒）・切断時は結果を `UNKNOWN` とし、自動再試行しません。応答を表示する時点で、選択中のSession IDまたはLocationの作業ディレクトリが呼出し時と異なる場合、その応答は画面へ反映しません。古い応答やdispose後の応答も表示しませんが、別クライアントによる変更や、一時的に離れて応答前に戻った場合まで検知する保証はありません。
+- Host画面は公開 `dialog.select` / `prompt` / `confirm` / `alert` だけで構成します。`select` が無いHostでは読み取り専用のテキスト表示に縮退します。一覧の表示は、Hostが提供するスクロール可能な選択リストを使います。固定Hostでの実画面操作は `NOT_VERIFIED` です（Mock Hostの契約テストのみ）。
+- Workspace付きのLocationでは使えません（固定の `UNAVAILABLE`）。Home画面からの利用（Sessionの自動作成）は行いません。
+- 設定は新形式（`justice.jsonc`）が対象です。`options.s4` のみの構成は閲覧のみで、編集・移行はしません。Native実行モデルへの適用・Runtime Fallback・利用枠の取得は行いません。
+
 #### Guidanceの内容（例）
 
 ```text
@@ -407,7 +436,7 @@ V2 プラグインは、日常作業向けの助言専用モード Daily Advisor
 | エントリ | 役割 |
 | --- | --- |
 | `@yohi/justice/server` | 状態の唯一の保持者。観測フック、Git スナップショット、診断レポート、レビュー要約、Strict Assurance。Native RPC (`justice-daily-advisory`、S4 は別定義の `justice-s4-advisory`) でコマンドを受け付けます |
-| `@yohi/justice/tui` | 人間向け画面のみ。スラッシュコマンド、コマンドパレット、Native RPC 呼び出し、Toast / Dialog。観測・診断・ON/OFF 状態は持ちません。S4 の 3 コマンド (`/justice-s4-on`・`/justice-s4-off`・`/justice-s4-status`) も別の layer で提供します (前述の「S4 model guidance」の「操作」を参照) |
+| `@yohi/justice/tui` | 人間向け画面のみ。スラッシュコマンド、コマンドパレット、Native RPC 呼び出し、Toast / Dialog。観測・診断・ON/OFF 状態は持ちません。S4 の 3 コマンド (`/justice-s4-on`・`/justice-s4-off`・`/justice-s4-status`) と Model Manager (`/justice-model`) も別の layer で提供します (前述の「S4 model guidance」の「操作」と「`/justice-model`」を参照) |
 
 | コマンド | 意味 | 表示 |
 | --- | --- | --- |
