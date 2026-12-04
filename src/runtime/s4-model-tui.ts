@@ -414,7 +414,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         const aliasIds = (): readonly string[] => {
           const ids = new Set<string>(read?.effective?.aliases.map((a) => a.id) ?? []);
           for (const e of draft.edits) if (e.kind === "put" && e.section === "modelAliases") ids.add(e.id);
-          return [...ids].sort();
+          return [...ids].sort((a, b) => a.localeCompare(b));
         };
 
         const pickNative = async (): Promise<string | undefined> => {
@@ -423,7 +423,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             const typed = await ask("Model reference", "Native catalog unavailable. Enter provider/model or provider/model#variant (validated by the Server).", "provider/model#variant");
             return typed !== undefined && typed.length > 0 && typed.length <= 1024 ? typed : undefined;
           }
-          const providers = [...new Set(catalog.models.map((m) => m.provider))].sort();
+          const providers = [...new Set(catalog.models.map((m) => m.provider))].sort((a, b) => a.localeCompare(b));
           const provider = await choose<string>("Provider", providers.map((p) => ({ title: p, value: p, description: `${catalog.models.filter((m) => m.provider === p).length} model(s)` })), "Select a provider");
           if (provider === undefined) return undefined;
           const models = catalog.models.filter((m) => m.provider === provider);
