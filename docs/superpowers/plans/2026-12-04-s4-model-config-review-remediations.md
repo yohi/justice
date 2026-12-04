@@ -57,9 +57,9 @@
 - Consumes: the `compilerValidation` behavior from Task 1 and the actual `ManualStep` / `renderManual` output.
 - Produces: accurate conditional Compiler-validation text, missing-file initialization steps for both scopes, explicit `billingRef` insertion guidance, and response-time-only Session/directory mismatch wording.
 
-- [ ] Update the Preview, Global Policy, Manual Edit, and stale-response paragraphs without weakening existing-file preservation guidance.
-- [ ] Review the edited paragraphs against the store/TUI output and verify Markdown formatting.
-- [ ] Commit this task.
+- [x] Update the Preview, Global Policy, Manual Edit, and stale-response paragraphs without weakening existing-file preservation guidance.
+- [x] Review the edited paragraphs against the store/TUI output and verify Markdown formatting.
+- [x] Commit this task.
 
 ### Task 3: Correct stale-revision guidance and extract `aliasIds`
 
