@@ -4,7 +4,7 @@ import type { S4MultiInput } from "../../src/core/s4-guidance";
 import { formatS4MultiGuidance } from "../../src/core/s4-guidance";
 import type { ConfigReason } from "../../src/core/s4-model-config/schema";
 import type { ParseConcrete } from "../../src/core/s4-model-config/resolve-config";
-import { loadConfig, type ConfigReadPort, type ReadResult } from "../../src/runtime/s4-model-config/loader";
+import { layerRevision, loadConfig, type ConfigReadPort, type ReadResult } from "../../src/runtime/s4-model-config/loader";
 import { createPublicParseConcrete, loadParseConcrete, parseConcreteRefBounded } from "../../src/runtime/s4-model-config/model-ref";
 import {
   createNodeConfigReadPort,
@@ -28,6 +28,14 @@ import { registerS4Plugin } from "../../src/runtime/s4-plugin";
 
 const DIRECTORY = "/fixture";
 const enc = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+describe("layerRevision", () => {
+  it("rejects an unavailable read result instead of hashing it as absent", () => {
+    const unavailable: ReadResult = { kind: "unavailable", reason: "READ_UNAVAILABLE" };
+    const revision = layerRevision as (scope: "global" | "project", result: ReadResult) => string;
+    expect(() => revision("global", unavailable)).toThrow();
+  });
+});
 
 const GLOBAL = `{
   // Global layer (JSONC): policy is Global-only.

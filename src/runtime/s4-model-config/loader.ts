@@ -132,10 +132,16 @@ const sha256 = (...parts: ReadonlyArray<string | Uint8Array>): string => {
 };
 
 /** Length-prefixed per-layer digest: absent and present(empty) differ; no concatenation ambiguity. */
-export function layerRevision(scope: "global" | "project", r: ReadResult): string {
+export function layerRevision(scope: "global" | "project", r: Exclude<ReadResult, { kind: "unavailable" }>): string {
   const head = `justice-s4-config-layer-v1\n${scope}\n`;
-  if (r.kind === "present") return sha256(head, `present:${r.bytes.byteLength}:`, r.bytes);
-  return sha256(head, "absent");
+  switch (r.kind) {
+    case "present":
+      return sha256(head, `present:${r.bytes.byteLength}:`, r.bytes);
+    case "absent":
+      return sha256(head, "absent");
+    default:
+      throw new TypeError("Cannot compute a revision for an unavailable config layer");
+  }
 }
 
 /**
