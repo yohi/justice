@@ -94,8 +94,8 @@
 
 ### Final verification
 
-- [ ] Run `bun run test` in `.devcontainer/`.
-- [ ] Run `bun run typecheck` in `.devcontainer/`.
-- [ ] Run `bun run lint` in `.devcontainer/` and confirm zero errors.
-- [ ] Run `bun run build` in `.devcontainer/`.
+- [x] Run `bun run test` in `.devcontainer/`.
+- [x] Run `bun run typecheck` in `.devcontainer/`.
+- [x] Run `bun run lint` in `.devcontainer/` and confirm zero errors.
+- [x] Run `bun run build` in `.devcontainer/`.
 - [ ] Review the final diff and stage only task files; commit and push the current branch normally, without force-push or PR creation.
