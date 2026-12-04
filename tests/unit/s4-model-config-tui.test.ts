@@ -4,6 +4,7 @@ import { createAdvisoryTuiPlugin } from "../../src/runtime/advisory-tui";
 import { parseManagerRequest } from "../../src/runtime/s4-model-config/manager-rpc";
 import {
   addEdit,
+  aliasIds,
   concreteRefs,
   createModelConfigTuiPlugin,
   emptyDraft,
@@ -11,6 +12,7 @@ import {
   renderManual,
   renderPreview,
   renderStatus,
+  type Draft,
   type PreviewData,
   type ReadData,
 } from "../../src/runtime/s4-model-tui";
@@ -64,6 +66,59 @@ const previewData = (over: Record<string, unknown> = {}): unknown => ({
   capability: { read: true, preview: true, save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE", globalPolicyEdit: "CONFIRMATION_REQUIRED" },
   globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
   ...over,
+});
+
+describe("aliasIds", () => {
+  const definitions = (ids: readonly string[]) => ids.map((id) => ({ id, models: ["p/small"] }));
+  const layer = (aliases: readonly string[], profileAliases: readonly string[]) => ({
+    aliases: definitions(aliases),
+    agents: [],
+    categories: [],
+    profiles: [{ id: "economy", aliases: definitions(profileAliases), agents: [], categories: [] }],
+    policy: [],
+  });
+
+  it("applies Global base and selected-profile draft edits without including Project aliases", () => {
+    const read = readData({
+      layers: {
+        global: layer(["fast", "spare"], ["globalOverlay"]),
+        project: layer(["projectOnly"], ["projectOverlay"]),
+      },
+    });
+    const draft: Draft = {
+      scope: "global",
+      policyConfirmed: false,
+      edits: [
+        { kind: "remove", section: "modelAliases", id: "fast" },
+        { kind: "put", section: "modelAliases", id: "newGlobal", def: { model: "p/small" } },
+        { kind: "put", section: "modelAliases", id: "newOverlay", profile: "economy", def: { model: "p/small" } },
+      ],
+    };
+
+    expect(aliasIds(read, draft, "economy")).toEqual(["globalOverlay", "newGlobal", "newOverlay", "spare"]);
+    expect(aliasIds(read, draft, undefined)).toEqual(["newGlobal", "spare"]);
+  });
+
+  it("uses the Project profile overlay when both layers define the selected profile", () => {
+    const read = readData({
+      layers: {
+        global: layer(["globalAlias"], ["globalOverlay"]),
+        project: layer(["projectAlias"], ["projectOverlay"]),
+      },
+    });
+    const draft: Draft = {
+      scope: "project",
+      policyConfirmed: false,
+      edits: [
+        { kind: "remove", section: "modelAliases", id: "projectAlias" },
+        { kind: "put", section: "modelAliases", id: "newProject", def: { model: "p/small" } },
+        { kind: "remove", section: "modelAliases", id: "projectOverlay", profile: "economy" },
+        { kind: "put", section: "modelAliases", id: "newProjectOverlay", profile: "economy", def: { model: "p/small" } },
+      ],
+    };
+
+    expect(aliasIds(read, draft, "economy")).toEqual(["globalAlias", "newProject", "newProjectOverlay"]);
+  });
 });
 
 type Req = { op: string; draft?: { scope: string; edits: Array<Record<string, unknown>>; policyConfirmed?: boolean }; token?: string };
@@ -975,8 +1030,53 @@ describe("editing a draft and previewing", () => {
     h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "close");
     await open(h);
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read", "preview", "read"]);
-    expect(h.log.alerts.map((alert) => alert.message).join(" ")).toContain("Draft is kept");
+    expect(h.log.alerts.map((alert) => alert.message).join(" ")).toContain("Draft is retained");
     expect(h.log.selectTitles.some((title) => title.includes("unsaved edit(s)"))).toBe(true);
+  });
+
+  it("keeps the draft and explains that Reload failed after a stale Preview", async () => {
+    let reads = 0;
+    const h = createTuiHarness({
+      server: server({
+        read: () => {
+          reads += 1;
+          return reads === 1 ? ok(readData()) : { outcome: "UNAVAILABLE", reason: "READ_UNAVAILABLE" };
+        },
+        preview: () => ({ outcome: "REJECTED", reason: "STALE_REVISION" }),
+      }),
+    });
+    h.typed("deep");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "close");
+    await open(h);
+    const messages = h.log.alerts.map((alert) => alert.message).join(" ");
+    expect(messages).toContain("STALE_REVISION");
+    expect(messages).toContain("reloading failed");
+    expect(messages).toContain("Draft is retained");
+    expect(h.log.selectTitles.some((title) => title.includes("unsaved edit(s)"))).toBe(true);
+  });
+
+  it("discards a stale Preview draft when Reload sees a newer saved revision", async () => {
+    let reads = 0;
+    const h = createTuiHarness({
+      server: server({
+        read: () => {
+          reads += 1;
+          const revision = reads === 1
+            ? undefined
+            : { global: "x".repeat(64), project: "y".repeat(64), combined: "b".repeat(64) };
+          return ok(readData(revision === undefined ? {} : { revision }));
+        },
+        preview: () => ({ outcome: "REJECTED", reason: "STALE_REVISION" }),
+      }),
+    });
+    h.typed("deep");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "close");
+    await open(h);
+    const messages = h.log.alerts.map((alert) => alert.message).join(" ");
+    expect(messages).toContain("STALE_REVISION");
+    expect(messages).toContain("Draft was discarded");
+    const lastMainMenu = h.log.selectTitles.filter((title) => title.startsWith("Justice Model Manager")).pop() ?? "";
+    expect(lastMainMenu).not.toContain("unsaved edit(s)");
   });
 
   it("shows diagnostic location and guidance for a rejected Preview", async () => {
@@ -1252,6 +1352,61 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     expect(saveSpy).toHaveBeenCalledTimes(1);
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read", "preview", "save", "read"]);
     expect(h.log.alerts.map((alert) => alert.message).join(" ")).toContain("STALE_REVISION");
+    expect(h.log.alerts.map((alert) => alert.message).join(" ")).toContain("Draft is retained");
+  });
+
+  it("keeps the draft and explains that Reload failed after a stale Save", async () => {
+    let reads = 0;
+    const saveSpy = vi.fn(() => ({ outcome: "REJECTED", reason: "STALE_REVISION" }));
+    const h = createTuiHarness({
+      server: server({
+        read: () => {
+          reads += 1;
+          return reads === 1 ? ok(saveRead()) : { outcome: "UNAVAILABLE", reason: "READ_UNAVAILABLE" };
+        },
+        preview: () => ok(withToken()),
+        save: saveSpy,
+      }),
+    });
+    h.typed("deep");
+    h.answer(true);
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    await open(h);
+    const messages = h.log.alerts.map((alert) => alert.message).join(" ");
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(messages).toContain("reloading failed");
+    expect(messages).toContain("Draft is retained");
+    expect(h.log.selectTitles.some((title) => title.includes("unsaved edit(s)"))).toBe(true);
+    expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read", "preview", "save", "read"]);
+  });
+
+  it("discards a stale Save draft when Reload sees a newer saved revision", async () => {
+    let reads = 0;
+    const saveSpy = vi.fn(() => ({ outcome: "REJECTED", reason: "STALE_REVISION" }));
+    const h = createTuiHarness({
+      server: server({
+        read: () => {
+          reads += 1;
+          const revision = reads === 1
+            ? undefined
+            : { global: "x".repeat(64), project: "y".repeat(64), combined: "b".repeat(64) };
+          return ok(readData({ ...(reads === 1 ? {} : { revision }), capability: saveRead().capability }));
+        },
+        preview: () => ok(withToken()),
+        save: saveSpy,
+      }),
+    });
+    h.typed("deep");
+    h.answer(true);
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    await open(h);
+    const messages = h.log.alerts.map((alert) => alert.message).join(" ");
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(messages).toContain("STALE_REVISION");
+    expect(messages).toContain("Draft was discarded");
+    const lastMainMenu = h.log.selectTitles.filter((title) => title.startsWith("Justice Model Manager")).pop() ?? "";
+    expect(lastMainMenu).not.toContain("unsaved edit(s)");
+    expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read", "preview", "save", "read"]);
   });
 
   it("describes a confirmed Project save as project-only", async () => {

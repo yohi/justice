@@ -71,11 +71,11 @@
 - Consumes: `reload(): Promise<boolean>`, current `draft.edits`, `ReadData`, and `Draft`.
 - Produces: exported pure `aliasIds(read: ReadData, draft: Draft, profile: string | undefined): readonly string[]`; stale Preview/Save guidance distinguishes reload failure, retained draft, and discarded draft.
 
-- [ ] Add or update tests for each stale-revision outcome and for global/project scope, draft edits, and profile overlay alias selection.
-- [ ] Run the focused TUI test file and verify the assertions fail where appropriate.
-- [ ] Extract the helper without changing its existing scope/profile precedence; make stale messages conditional on reload outcome and draft state.
-- [ ] Run the focused TUI test file.
-- [ ] Commit this task.
+- [x] Add or update tests for each stale-revision outcome and for global/project scope, draft edits, and profile overlay alias selection.
+- [x] Run the focused TUI test file and verify the assertions fail where appropriate.
+- [x] Extract the helper without changing its existing scope/profile precedence; make stale messages conditional on reload outcome and draft state.
+- [x] Run the focused TUI test file.
+- [x] Commit this task.
 
 ### Task 4: Strengthen TUI and filesystem test assertions
 

@@ -125,6 +125,46 @@ function layerDefs(read: ReadData, scope: ConfigScope, kind: Kind, profile: stri
   return kind === "modelAliases" ? overlay.aliases : kind === "agents" ? overlay.agents : overlay.categories;
 }
 
+/** Alias IDs visible from a target scope, draft, and optional profile overlay. */
+export function aliasIds(read: ReadData, draft: Draft, profile: string | undefined): readonly string[] {
+  const ids = new Set<string>();
+  const targetScopes: readonly ConfigScope[] = draft.scope === "global" ? ["global"] : ["global", "project"];
+  for (const scope of targetScopes) {
+    const scopedIds = new Set(layerDefs(read, scope, "modelAliases", undefined).map((definition) => definition.id));
+    if (scope === draft.scope) {
+      for (const edit of draft.edits) {
+        if ((edit.kind !== "put" && edit.kind !== "remove") || edit.section !== "modelAliases" || edit.profile !== undefined) continue;
+        if (edit.kind === "put") scopedIds.add(edit.id);
+        else scopedIds.delete(edit.id);
+      }
+    }
+    for (const id of scopedIds) ids.add(id);
+  }
+  if (profile !== undefined) {
+    const projectProfileExists = read.layers.project?.profiles.some((entry) => entry.id === profile) === true
+      || (draft.scope === "project" && draft.edits.some((edit) =>
+        (edit.kind === "put" || edit.kind === "remove") && edit.profile === profile,
+      ));
+    const profileScope: ConfigScope | undefined = draft.scope === "global"
+      ? (read.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined)
+      : projectProfileExists
+        ? "project"
+        : read.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined;
+    if (profileScope !== undefined) {
+      const overlayIds = new Set(layerDefs(read, profileScope, "modelAliases", profile).map((definition) => definition.id));
+      if (profileScope === draft.scope) {
+        for (const edit of draft.edits) {
+          if ((edit.kind !== "put" && edit.kind !== "remove") || edit.section !== "modelAliases" || edit.profile !== profile) continue;
+          if (edit.kind === "put") overlayIds.add(edit.id);
+          else overlayIds.delete(edit.id);
+        }
+      }
+      for (const id of overlayIds) ids.add(id);
+    }
+  }
+  return [...ids].sort((a, b) => a.localeCompare(b));
+}
+
 /** Adds/replaces a draft edit; removing something that exists only in the draft just drops the draft put. */
 export function addEdit(draft: Draft, read: ReadData, edit: ConfigEdit): void {
   const key = editKey(edit);
@@ -251,7 +291,6 @@ export function renderPreview(preview: PreviewData): readonly string[] {
 
 const REASON_TEXT: Readonly<Record<string, string>> = {
   POLICY_REFERENCE_MISSING: "Global Policy does not list a selected model. Policy is never created automatically.",
-  STALE_REVISION: "The configuration changed since it was loaded. It was reloaded; your Draft is kept — preview again.",
   LEGACY_ONLY: "Only legacy options.s4 exists; it is not converted automatically.",
   POLICY_CONFIRMATION_REQUIRED: "Global Policy edits need an explicit confirmation.",
   POLICY_SCOPE_INVALID: "Policy can only be edited in the Global file.",
@@ -398,7 +437,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         // Revision the current (non-empty) draft was made against. A draft is never rebased onto a newer one.
         let draftBase: string | undefined;
 
-        const reload = async (): Promise<boolean> => {
+        const reload = async (notifyDraftDiscard = true): Promise<boolean> => {
           lastPreview = undefined; // a Preview/Manual Edit Guidance is never reused across a reload (even a failed one)
           const next = await load();
           if (next === undefined) return false;
@@ -408,9 +447,20 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             draft.edits.length = 0;
             draft.policyConfirmed = false;
             draftBase = undefined;
-            await note("Justice Model Manager", "The saved configuration changed after this draft was made. The unsaved draft was discarded (it is never applied to a newer revision automatically); make the edits again.");
+            if (notifyDraftDiscard) {
+              await note("Justice Model Manager", "The saved configuration changed after this draft was made. The unsaved draft was discarded (it is never applied to a newer revision automatically); make the edits again.");
+            }
           }
           return true;
+        };
+        const staleRevisionGuidance = (reloaded: boolean): string => {
+          if (!reloaded) {
+            return "The server reported STALE_REVISION, but reloading failed. The Draft is retained against the previously loaded configuration; retry Reload before previewing it.";
+          }
+          if (draft.edits.length === 0) {
+            return "The server reported STALE_REVISION; the saved configuration was reloaded and the Draft was discarded. Make the edits again.";
+          }
+          return "The server reported STALE_REVISION; the saved configuration was reloaded and the Draft is retained. Review it and Preview again.";
         };
         const dirty = (): void => {
           lastPreview = undefined;
@@ -418,47 +468,6 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         };
 
         // ---- model selection ---------------------------------------------------------------
-        const aliasIds = (profile: string | undefined): readonly string[] => {
-          const data = read;
-          if (data === undefined) return [];
-          const ids = new Set<string>();
-          const targetScopes: readonly ConfigScope[] = draft.scope === "global" ? ["global"] : ["global", "project"];
-          for (const scope of targetScopes) {
-            const scopedIds = new Set(layerDefs(data, scope, "modelAliases", undefined).map((definition) => definition.id));
-            if (scope === draft.scope) {
-              for (const edit of draft.edits) {
-                if ((edit.kind !== "put" && edit.kind !== "remove") || edit.section !== "modelAliases" || edit.profile !== undefined) continue;
-                if (edit.kind === "put") scopedIds.add(edit.id);
-                else scopedIds.delete(edit.id);
-              }
-            }
-            for (const id of scopedIds) ids.add(id);
-          }
-          if (profile !== undefined) {
-            const projectProfileExists = data.layers.project?.profiles.some((entry) => entry.id === profile) === true
-              || (draft.scope === "project" && draft.edits.some((edit) =>
-                (edit.kind === "put" || edit.kind === "remove") && edit.profile === profile,
-              ));
-            const profileScope: ConfigScope | undefined = draft.scope === "global"
-              ? (data.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined)
-              : projectProfileExists
-                ? "project"
-                : data.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined;
-            if (profileScope !== undefined) {
-              const overlayIds = new Set(layerDefs(data, profileScope, "modelAliases", profile).map((definition) => definition.id));
-              if (profileScope === draft.scope) {
-                for (const edit of draft.edits) {
-                  if ((edit.kind !== "put" && edit.kind !== "remove") || edit.section !== "modelAliases" || edit.profile !== profile) continue;
-                  if (edit.kind === "put") overlayIds.add(edit.id);
-                  else overlayIds.delete(edit.id);
-                }
-              }
-              for (const id of overlayIds) ids.add(id);
-            }
-          }
-          return [...ids].sort((a, b) => a.localeCompare(b));
-        };
-
         const pickNative = async (): Promise<string | undefined> => {
           const catalog = read?.catalog;
           if (catalog === undefined || catalog.state !== "AVAILABLE" || catalog.models.length === 0) {
@@ -486,7 +495,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         };
 
         const pickRef = async (excludeAlias?: string, profile?: string): Promise<string | undefined> => {
-          const aliases = aliasIds(profile).filter((a) => a !== excludeAlias);
+          const aliases = read === undefined ? [] : aliasIds(read, draft, profile).filter((a) => a !== excludeAlias);
           const source = await choose<"native" | "alias" | "manual">("Select a model source", [
             { title: "Native model catalog", value: "native", description: "provider / model / variant" },
             ...(aliases.length === 0 ? [] : [{ title: "Alias reference", value: "alias" as const, description: `${aliases.length} alias(es)` }]),
@@ -825,8 +834,8 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             lastPreview = undefined;
             if (response.reason === "POLICY_REFERENCE_MISSING" && attempt === 0 && (await offerPolicy())) continue;
             if (response.reason === "STALE_REVISION") {
-              await reload();
-              await note("Preview", reasonText(response.reason, undefined));
+              const reloaded = await reload(false);
+              await note("Preview", staleRevisionGuidance(reloaded));
               return;
             }
             const at = response.data?.kind === "diagnostic" ? response.data.at : undefined;
@@ -861,8 +870,12 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             return;
           }
           if (response.outcome === "UNKNOWN") { await note("Save", "The save result is UNKNOWN. It was not retried. Reloading the saved configuration."); await reload(); return; }
+          if (response.reason === "STALE_REVISION") {
+            const reloaded = await reload(false);
+            await note("Save", staleRevisionGuidance(reloaded));
+            return;
+          }
           await note("Save", reasonText(response.reason, undefined));
-          if (response.reason === "STALE_REVISION") await reload();
         };
 
         const manualGuidance = async (): Promise<void> => {
