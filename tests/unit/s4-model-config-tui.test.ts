@@ -452,7 +452,7 @@ describe("editing a draft and previewing", () => {
     );
     await open(aliases);
     const aliasOptions = aliases.log.selectOptions[aliases.log.selectTitles.indexOf("Alias")];
-    expect(aliasOptions?.map((option) => option.value)).toEqual(["a", "A"]);
+    expect(aliasOptions?.map((option) => option.value)).toEqual(["A", "a"].sort((a, b) => a.localeCompare(b)));
 
     const providerBase = readData();
     const providerRead = readData({
@@ -473,7 +473,7 @@ describe("editing a draft and previewing", () => {
     );
     await open(providers);
     const providerOptions = providers.log.selectOptions[providers.log.selectTitles.indexOf("Provider")];
-    expect(providerOptions?.map((option) => option.value)).toEqual(["a", "A"]);
+    expect(providerOptions?.map((option) => option.value)).toEqual(["A", "a"].sort((a, b) => a.localeCompare(b)));
   });
 
   it("orders profile IDs with locale-aware comparison", async () => {
@@ -493,7 +493,7 @@ describe("editing a draft and previewing", () => {
     const profileIds = h.log.selectOptions[index]
       ?.map((option) => option.value)
       .filter((value): value is string => typeof value === "string" && value.startsWith("p:"));
-    expect(profileIds).toEqual(["p:a", "p:A", "p:standard"]);
+    expect(profileIds).toEqual(["A", "a", "standard"].sort((a, b) => a.localeCompare(b)).map((id) => `p:${id}`));
   });
 
   it("removes draft-only definitions without a tombstone and preserves saved-definition removals", async () => {
@@ -510,7 +510,7 @@ describe("editing a draft and previewing", () => {
 
     const saved = createTuiHarness({ server: server() });
     saved.script(
-      "modelAliases", "id:fast", "remove", "id:fast", "remove",
+      "modelAliases", "id:fast", "remove",
       "back", "preview", () => undefined, "close",
     );
     await open(saved);
@@ -554,6 +554,9 @@ describe("editing a draft and previewing", () => {
     await open(h);
     expect(showedPendingRemoval).toBe(true);
     expect(clearedPendingRemoval).toBe(true);
+    const removalActions = h.log.selectOptions.find((options) => options.some((option) => option.value === "cancelRemoval"));
+    expect(removalActions?.some((option) => option.value === "cancelRemoval")).toBe(true);
+    expect(removalActions?.some((option) => option.value === "remove")).toBe(false);
     expect(h.log.selectTitles.filter((title) => title.startsWith("Justice Model Manager")).pop()).not.toContain("unsaved edit(s)");
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
     expect(h.remaining().selects).toBe(0);
@@ -1249,10 +1252,17 @@ describe("transport, staleness and lifecycle", () => {
   it("passes a 45 second timeout signal and the session location", async () => {
     const h = createTuiHarness({ server: server() });
     h.script("close");
-    await open(h);
-    const options = h.rpcCalls[0]?.options as { signal?: AbortSignal; location?: { directory: string } };
-    expect(options.location).toEqual({ directory: "/fixture" });
-    expect(options.signal).toBeInstanceOf(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await open(h);
+      const options = h.rpcCalls[0]?.options as { signal?: AbortSignal; location?: { directory: string } };
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(timeout).toHaveBeenCalledWith(45_000);
+      expect(options.location).toEqual({ directory: "/fixture" });
+      expect(options.signal).toBe(timeout.mock.results[0]?.value);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("drops a late response when the route changed meanwhile", async () => {
@@ -1318,6 +1328,8 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     expect(h.rpcCalls.find((c) => c.input.op === "save")?.input).toMatchObject({ token: "b".repeat(32) });
     expect(h.log.confirms[0]?.message).toContain("GLOBAL");
     expect(h.log.confirms[0]?.message).toContain("next explicit S4 ON");
+    expect(h.log.confirms).toHaveLength(1);
+    expect(h.remaining().confirms).toBe(0);
     expect(h.rpcCalls.map((c) => c.input.op)).toEqual(["read", "preview", "save", "read"]);
   });
 

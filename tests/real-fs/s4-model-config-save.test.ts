@@ -117,7 +117,7 @@ describe("model manager configuration store on a real filesystem", () => {
     expect(observed.reason).toBe("ROOT_UNVERIFIED");
   });
 
-  it("does not follow a dangling or special target and leaves a hard-linked config untouched", async () => {
+  it("leaves a hard-linked project config untouched during Preview", async () => {
     const alias = join(base, "hardlink.jsonc");
     await link(join(repo, ".opencode", "justice.jsonc"), alias);
     const before = await snapshot();

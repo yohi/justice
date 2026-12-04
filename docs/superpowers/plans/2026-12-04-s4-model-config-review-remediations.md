@@ -87,10 +87,10 @@
 - Consumes: existing scripted TUI harness and hard-link filesystem test.
 - Produces: explicit Save-confirmation consumption, exact timeout duration/signal forwarding, runtime `localeCompare` expectations for the three assertions, valid removal/cancel-removal action order, and a hard-link-accurate test name.
 
-- [ ] Add the missing confirmation, timeout-duration, and timeout-signal identity assertions; compute all three sort expectations using the runtime comparator; correct the scripted removal sequence.
-- [ ] Rename the real-filesystem test to match its hard-link-only coverage.
-- [ ] Run the focused TUI and real-filesystem tests.
-- [ ] Commit this task.
+- [x] Add the missing confirmation, timeout-duration, and timeout-signal identity assertions; compute all three sort expectations using the runtime comparator; correct the scripted removal sequence.
+- [x] Rename the real-filesystem test to match its hard-link-only coverage.
+- [x] Run the focused TUI and real-filesystem tests.
+- [x] Commit this task.
 
 ### Final verification
 
