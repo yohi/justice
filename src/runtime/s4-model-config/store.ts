@@ -291,6 +291,18 @@ const lineStart = (text: string, offset: number): number => text.lastIndexOf("\n
 const lineIndent = (text: string, offset: number): string => /^[ \t]*/.exec(text.slice(lineStart(text, offset), offset))?.[0] ?? "";
 const onlyBlankBefore = (text: string, offset: number): boolean => /^[ \t]*$/.test(text.slice(lineStart(text, offset), offset));
 
+function tidyRestOfLine(restOfLine: string): boolean {
+  const prefix = /^\s*,?\s*/.exec(restOfLine)?.[0] ?? "";
+  const comment = restOfLine.slice(prefix.length);
+  if (comment.length === 0) return true;
+  if (comment.startsWith("//")) return !/[\r\n\u2028\u2029]/.test(comment);
+  if (!comment.startsWith("/*")) return false;
+  const close = comment.indexOf("*/", 2);
+  return close !== -1 &&
+    !/[\r\n\u2028\u2029]/.test(comment.slice(0, close)) &&
+    /^\s*$/.test(comment.slice(close + 2));
+}
+
 /** `{ "k": v }` / `["a", "b"]` on one line. */
 function oneLine(value: unknown): string {
   if (value === undefined) return "null";
@@ -346,8 +358,14 @@ function insertProperty(text: string, object: Node, key: string, value: unknown,
   const eolAt = afterValue.search(/\r?\n/);
   const restOfLine = eolAt === -1 ? afterValue : afterValue.slice(0, eolAt);
   const commaFirst = /^\s*,/.test(restOfLine);
-  const tidy = /^\s*,?\s*(\/\/.*|\/\*.*?\*\/)?\s*$/.test(restOfLine);
-  if (objectMultiline && tidy && eolAt !== -1 && onlyBlankBefore(text, last.offset)) {
+  const tidy = tidyRestOfLine(restOfLine);
+  if (
+    objectMultiline &&
+    tidy &&
+    eolAt !== -1 &&
+    valueEnd + eolAt < object.offset + object.length &&
+    onlyBlankBefore(text, last.offset)
+  ) {
     const indent = lineIndent(text, last.offset);
     const content = `${style.eol}${indent}${JSON.stringify(key)}: ${render(value, indent, style)}${commaFirst ? "," : ""}`;
     const edits: Edit[] = [];

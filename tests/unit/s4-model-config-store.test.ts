@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parse } from "jsonc-parser";
 import type { NativeSnapshot } from "../../src/core/s4-model-config/compile";
 import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-config/loader";
 import { parseConcreteRefBounded } from "../../src/runtime/s4-model-config/model-ref";
@@ -263,6 +264,25 @@ describe("store.preview — JSONC range edits", () => {
       const after = await prev(text, putAlias("deep", { model: "p/big" }));
       expect(after).toContain('"deep": { "model": "p/big" }');
       expect((await harness({ global: enc(after) }).store.observe(false)).format).toBe("MODERN");
+    });
+
+    it("inserts before the closing brace when multiple block comments follow the final value", async () => {
+      const text = GLOBAL
+        .replace(
+          '    "fast": { "model": "p/small" }, /* trailing comma follows */',
+          '    "fast": { "model": "p/small" } /* c1 */ }, /* c2 */',
+        )
+        .replace('  },\n  "agents": {', '  "agents": {');
+      const { store } = harness({ global: enc(text) });
+      expect((await store.observe(false)).format).toBe("MODERN");
+      const result = await store.preview(putAlias("deep", { model: "p/big" }), await revisionOf(store), false);
+
+      expect(result).toMatchObject({ ok: true });
+      if (!result.ok) return;
+
+      const after = parse(dec(result.value.after)) as Record<string, unknown>;
+      expect(after).not.toHaveProperty("deep");
+      expect(after.modelAliases).toMatchObject({ deep: { model: "p/big" } });
     });
 
     it("removes the separator comma after an intervening JSONC comment", async () => {
