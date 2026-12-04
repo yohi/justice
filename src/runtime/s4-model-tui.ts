@@ -200,10 +200,16 @@ export function renderStatus(read: ReadData, draft: Draft): readonly string[] {
 const targetLabel = (scope: ConfigScope): string =>
   scope === "global" ? "Global justice.jsonc (opencode config directory)" : "Project justice.jsonc (<project root>/.opencode/)";
 
+const compilerValidationText = (preview: PreviewData): string =>
+  preview.compilerValidation === "COMPILED"
+    ? "Compiler validation: COMPILED against the Native catalog."
+    : "Compiler validation: SKIPPED (Native catalog unavailable).";
+
 export function renderManual(preview: PreviewData): readonly string[] {
   const lines = [
     `Manual edit — target: ${targetLabel(preview.scope)}`,
     preview.scope === "global" ? "Note: a Global change may affect other projects (they were not audited)." : "Scope: this project only.",
+    compilerValidationText(preview),
     "",
   ];
   for (const step of preview.manual) {
@@ -226,6 +232,7 @@ export function renderPreview(preview: PreviewData): readonly string[] {
   const lines = [
     `Preview — target: ${targetLabel(preview.scope)}${preview.modified ? "" : " (no byte change)"}`,
     `Profile: ${preview.profileBefore ?? "UNKNOWN"} -> ${preview.profile ?? "UNKNOWN"}`,
+    compilerValidationText(preview),
     "",
     "Definition changes:",
     ...preview.changes.map((c) => `  ${c.change.padEnd(8)} ${c.path}`),

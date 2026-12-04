@@ -401,10 +401,17 @@ describe("store.preview — validation, policy and conflicts", () => {
     expect((await mixed.store.observe(true)).reason).toBe("MIXED_FORMAT");
   });
 
-  it("reports the effective diff and compiles against the Native catalog when available", async () => {
+  it("reports the effective diff and skips Compiler validation when the Native catalog is unavailable", async () => {
     const { store } = harness({ global: enc(GLOBAL) }, { native: undefined });
     const preview = await ok(await store.preview(putAlias("deep", { models: ["p/big", "p/small"] }), await revisionOf(store), false));
     expect(preview.effectiveChanges).toEqual([{ kind: "alias", id: "deep", after: ["p/big", "p/small"] }]);
+    expect(preview.compilerValidation).toBe("SKIPPED");
+  });
+
+  it("reports Compiler validation as compiled when the Native catalog is available", async () => {
+    const { store } = harness({ global: enc(GLOBAL) });
+    const preview = await ok(await store.preview(putAlias("deep", { models: ["p/big", "p/small"] }), await revisionOf(store), false));
+    expect(preview.compilerValidation).toBe("COMPILED");
   });
 });
 

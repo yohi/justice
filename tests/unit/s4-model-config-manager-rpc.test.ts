@@ -57,7 +57,7 @@ function setup(
   files: Files = { global: enc(GLOBAL) },
   over: Partial<ManagerDeps> = {},
   storeOver?: (s: ModelConfigStore) => ModelConfigStore,
-  native: NativeSnapshot = NATIVE,
+  native: NativeSnapshot | undefined | null = NATIVE,
 ): {
   handle: (input: unknown) => Promise<ManagerResponse>;
   dispose: () => void;
@@ -67,7 +67,7 @@ function setup(
   getSession: ReturnType<typeof vi.fn>;
 } {
   const port: ConfigReadPort = { read: async (scope) => (scope === "global" ? files.global : files.project) ?? { kind: "absent" } };
-  const base = createModelConfigStore({ configPort: port, parseConcrete: async () => parseConcreteRefBounded, readNative: async () => native });
+  const base = createModelConfigStore({ configPort: port, parseConcrete: async () => parseConcreteRefBounded, readNative: async () => native ?? undefined });
   const store = storeOver === undefined ? base : storeOver(base);
   const snapshotOf = vi.fn((): S4StatusSnapshot => OFF);
   const getSession = vi.fn(async (id: string): Promise<unknown> => ({ id, projectID: "project", location: { directory: DIR } }));
@@ -107,6 +107,10 @@ describe("parseManagerRequest / parseManagerResponse", () => {
   });
   it("validates responses on the client side", () => {
     expect(parseManagerResponse({ outcome: "OK", data: { kind: "read" } })).not.toBeNull();
+    expect(parseManagerResponse({ outcome: "OK", data: { kind: "preview", compilerValidation: "COMPILED" } })).not.toBeNull();
+    expect(parseManagerResponse({ outcome: "OK", data: { kind: "preview", compilerValidation: "SKIPPED" } })).not.toBeNull();
+    expect(parseManagerResponse({ outcome: "OK", data: { kind: "preview", compilerValidation: "UNKNOWN" } })).toBeNull();
+    expect(parseManagerResponse({ outcome: "OK", data: { kind: "preview" } })).toBeNull();
     expect(parseManagerResponse({ outcome: "REJECTED", reason: "SUPERSEDED" })).not.toBeNull();
     expect(parseManagerResponse({ outcome: "MAYBE" })).toBeNull();
     expect(parseManagerResponse({ outcome: "OK", data: { kind: "other" } })).toBeNull();
@@ -217,15 +221,26 @@ describe("preview", () => {
     const r = await h.handle({ ...REQ, op: "preview", draft: addAlias(), baseRevision: rev });
     expect(r.outcome).toBe("OK");
     expect(r.data).toMatchObject({
-      kind: "preview", scope: "global", modified: true, globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
+      kind: "preview", scope: "global", modified: true, compilerValidation: "COMPILED",
+      globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
       changes: [{ path: "modelAliases.deep", change: "ADDED" }],
       manual: [{ target: "global", action: "SET", segments: ["modelAliases", "deep"], json: '{"model":"p/big"}' }],
     });
+    expect(parseManagerResponse(r)?.data).toMatchObject({ kind: "preview", compilerValidation: "COMPILED" });
     expect(r.data).not.toHaveProperty("token");
     expect(JSON.stringify(r)).not.toContain("secret-budget");
     // read-only: preview does not alter S4 state or files
     expect((await readOk(h)).snapshot.state).toBe("OFF");
     expect(h.files.global).toEqual(enc(GLOBAL));
+  });
+
+  it("projects skipped Compiler validation when the Native catalog is unavailable", async () => {
+    const h = setup({ global: enc(GLOBAL) }, {}, undefined, null);
+    const rev = (await readOk(h)).revision?.combined ?? "";
+    const r = await h.handle({ ...REQ, op: "preview", draft: addAlias(), baseRevision: rev });
+    expect(r.outcome).toBe("OK");
+    expect(r.data).toMatchObject({ kind: "preview", compilerValidation: "SKIPPED" });
+    expect(parseManagerResponse(r)?.data).toMatchObject({ kind: "preview", compilerValidation: "SKIPPED" });
   });
 
   it("keeps project-scope drafts project-only and reports validation diagnostics instead of guessing", async () => {

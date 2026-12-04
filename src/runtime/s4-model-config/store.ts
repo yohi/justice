@@ -173,6 +173,7 @@ export type SavePreview = Readonly<{
   after: Uint8Array;
   changes: readonly EditChange[];
   effectiveChanges: readonly EffectiveChange[];
+  compilerValidation: "COMPILED" | "SKIPPED";
   effectiveProfile?: string;
   profileBefore?: string;
   manual: readonly ManualStep[];
@@ -643,9 +644,11 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
         );
         if (reloaded.format === "INVALID") return fail(reloaded.reason ?? "INVALID_SCHEMA", reloaded.at === undefined ? [] : [reloaded.at]);
         if (reloaded.effective === undefined) return fail(reloaded.effectiveReason ?? "STRUCTURE_INVALID");
+        let compilerValidation: SavePreview["compilerValidation"] = "SKIPPED";
         if (native !== undefined) {
           const compiled = compileConfig(reloaded.effective, native);
           if (!compiled.ok) return fail(compiled.reason, compiled.at === undefined ? [] : [compiled.at]);
+          compilerValidation = "COMPILED";
         }
         const value: SavePreview = Object.freeze({
           scope: draft.scope,
@@ -657,6 +660,7 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
           after: afterBytes,
           changes: applied.changes,
           effectiveChanges: effectiveChanges(observed.effective, reloaded.effective),
+          compilerValidation,
           effectiveProfile: reloaded.effective.profile,
           ...(observed.effective === undefined ? {} : { profileBefore: observed.effective.profile }),
           manual: manualSteps(draft.scope, applied.changes),

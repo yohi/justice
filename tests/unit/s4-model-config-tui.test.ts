@@ -8,6 +8,7 @@ import {
   createModelConfigTuiPlugin,
   emptyDraft,
   missingPolicyRefs,
+  renderManual,
   renderPreview,
   renderStatus,
   type PreviewData,
@@ -54,6 +55,7 @@ const readData = (over: Record<string, unknown> = {}): ReadData => ({
 
 const previewData = (over: Record<string, unknown> = {}): unknown => ({
   kind: "preview", scope: "global",
+  compilerValidation: "COMPILED",
   changes: [{ path: "modelAliases.deep", change: "ADDED" }],
   effectiveChanges: [{ kind: "alias", id: "deep", after: ["p/big#high"] }],
   profile: "standard", profileBefore: "standard",
@@ -294,6 +296,12 @@ describe("opening the manager", () => {
     expect(rendered).toContain("Profile: UNKNOWN -> UNKNOWN");
     expect(rendered).toContain("alias first: (none) -> p/small");
     expect(rendered).toContain("agent second: @fast -> (removed)");
+  });
+
+  it("shows skipped Compiler validation in Preview and Manual Edit Guidance", () => {
+    const preview = previewData({ compilerValidation: "SKIPPED" }) as PreviewData;
+    expect(renderPreview(preview).join("\n")).toContain("Compiler validation: SKIPPED (Native catalog unavailable)");
+    expect(renderManual(preview).join("\n")).toContain("Compiler validation: SKIPPED (Native catalog unavailable)");
   });
 
   it("refuses a second concurrent open and ignores a non-validated response", async () => {

@@ -127,6 +127,7 @@ export type ManagerProjection =
   | Readonly<{
       kind: "preview";
       scope: ConfigScope;
+      compilerValidation: "COMPILED" | "SKIPPED";
       changes: readonly Readonly<{ path: string; change: string }>[];
       effectiveChanges: readonly EffectiveChange[];
       profile?: string;
@@ -212,6 +213,12 @@ export function parseManagerResponse(value: unknown): ManagerResponse | null {
   if (keys.some((k) => k !== "outcome" && k !== "reason" && k !== "data")) return null;
   if (value.reason !== undefined && (typeof value.reason !== "string" || value.reason.length === 0 || value.reason.length > 64)) return null;
   if (value.data !== undefined && (!isRecord(value.data) || !KINDS.has(value.data.kind))) return null;
+  if (
+    value.data !== undefined &&
+    value.data.kind === "preview" &&
+    value.data.compilerValidation !== "COMPILED" &&
+    value.data.compilerValidation !== "SKIPPED"
+  ) return null;
   return Object.freeze({
     outcome: value.outcome as ManagerOutcome,
     ...(value.reason === undefined ? {} : { reason: value.reason as ManagerReason }),
@@ -495,6 +502,7 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
     const response = bounded(reply("OK", undefined, Object.freeze({
       kind: "preview" as const,
       scope: p.scope,
+      compilerValidation: p.compilerValidation,
       changes: Object.freeze(p.changes.map((c) => Object.freeze({ path: c.path, change: c.change }))),
       effectiveChanges: p.effectiveChanges,
       ...(p.effectiveProfile === undefined ? {} : { profile: p.effectiveProfile }),
