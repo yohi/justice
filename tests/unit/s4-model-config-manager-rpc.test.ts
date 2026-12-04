@@ -377,6 +377,33 @@ describe("Session / Location boundaries and lifecycle", () => {
     expect(await older).toEqual({ outcome: "REJECTED", reason: "SUPERSEDED" });
   });
 
+  it("does not re-admit an older request after its newer session order is evicted", async () => {
+    let releaseOlderValidation: (() => void) | undefined;
+    const olderValidationGate = new Promise<void>((resolve) => { releaseOlderValidation = resolve; });
+    let olderValidationStarted: (() => void) | undefined;
+    const olderStarted = new Promise<void>((resolve) => { olderValidationStarted = resolve; });
+    let sharedSessionValidations = 0;
+    const h = setup(undefined, {
+      getSession: async (id: string) => {
+        if (id === "ses_shared" && sharedSessionValidations++ === 0) {
+          olderValidationStarted?.();
+          await olderValidationGate;
+        }
+        return { id, projectID: "project", location: { directory: DIR } };
+      },
+    });
+
+    const older = h.handle({ sessionID: "ses_shared", directory: DIR, op: "read" });
+    await olderStarted;
+    expect((await h.handle({ sessionID: "ses_shared", directory: DIR, op: "read" })).outcome).toBe("OK");
+    for (let i = 0; i < 256; i += 1) {
+      expect((await h.handle({ sessionID: `ses_other_${i}`, directory: DIR, op: "read" })).outcome).toBe("OK");
+    }
+
+    releaseOlderValidation?.();
+    expect(await older).toEqual({ outcome: "REJECTED", reason: "SUPERSEDED" });
+  });
+
   it("does not answer after dispose, including an in-flight request", async () => {
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });

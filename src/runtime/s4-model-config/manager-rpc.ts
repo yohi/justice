@@ -370,6 +370,7 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
   const newToken = deps.newToken ?? ((): string => randomBytes(16).toString("hex"));
   const ttl = deps.tokenTtlMs ?? MODEL_CONFIG_TOKEN_TTL_MS;
   const latest = new Map<string, number>();
+  const pendingValidations = new Map<string, number>();
   const tokens = new Map<string, Issued>();
   let sequence = 0;
   let disposed = false;
@@ -384,15 +385,24 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
     sequence += 1;
     return sequence;
   };
+  const pruneLatest = (): void => {
+    while (latest.size > MAX_TRACKED_SESSIONS) {
+      const evictable = [...latest.keys()].find((sessionID) => !pendingValidations.has(sessionID));
+      if (evictable === undefined) return;
+      latest.delete(evictable);
+    }
+  };
   const arrive = (sessionID: string, order: number): void => {
     if ((latest.get(sessionID) ?? -1) >= order) return;
     latest.delete(sessionID);
     latest.set(sessionID, order);
-    while (latest.size > MAX_TRACKED_SESSIONS) {
-      const oldest = latest.keys().next().value;
-      if (oldest === undefined) break;
-      latest.delete(oldest);
-    }
+    pruneLatest();
+  };
+  const finishValidation = (sessionID: string): void => {
+    const pending = pendingValidations.get(sessionID) ?? 0;
+    if (pending <= 1) pendingValidations.delete(sessionID);
+    else pendingValidations.set(sessionID, pending - 1);
+    pruneLatest();
   };
   const stale = (sessionID: string, order: number): ManagerResponse | undefined =>
     disposed ? reply("UNAVAILABLE", "DISPOSED") : latest.get(sessionID) !== order ? reply("REJECTED", "SUPERSEDED") : undefined;
@@ -544,15 +554,27 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
         const request = parseManagerRequest(input);
         if (request === null) return reply("REJECTED", "INVALID_REQUEST");
         const order = captureOrder();
-        const invalid = await validateSession(request.sessionID);
-        if (invalid !== undefined) return invalid;
-        arrive(request.sessionID, order);
-        const gone = stale(request.sessionID, order);
-        if (gone !== undefined) return gone;
-        switch (request.op) {
-          case "read": return await read(request, order);
-          case "preview": return await preview(request, order);
-          case "save": return await save(request, order);
+        pendingValidations.set(request.sessionID, (pendingValidations.get(request.sessionID) ?? 0) + 1);
+        let validationPending = true;
+        const releaseValidation = (): void => {
+          if (!validationPending) return;
+          validationPending = false;
+          finishValidation(request.sessionID);
+        };
+        try {
+          const invalid = await validateSession(request.sessionID);
+          if (invalid !== undefined) return invalid;
+          arrive(request.sessionID, order);
+          const gone = stale(request.sessionID, order);
+          if (gone !== undefined) return gone;
+          releaseValidation();
+          switch (request.op) {
+            case "read": return await read(request, order);
+            case "preview": return await preview(request, order);
+            case "save": return await save(request, order);
+          }
+        } finally {
+          releaseValidation();
         }
       } catch {
         return reply("UNAVAILABLE", "CONTEXT_UNAVAILABLE");
