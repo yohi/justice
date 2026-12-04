@@ -3,6 +3,7 @@ import type { NativeSnapshot } from "../../src/core/s4-model-config/compile";
 import type { S4StatusSnapshot } from "../../src/runtime/s4-advisory";
 import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-config/loader";
 import {
+  MODEL_CONFIG_MAX_RESPONSE_BYTES,
   MODEL_CONFIG_RPC_DEFINITION,
   createModelConfigFixedResponder,
   createModelConfigManager,
@@ -13,6 +14,8 @@ import {
 } from "../../src/runtime/s4-model-config/manager-rpc";
 import { parseConcreteRefBounded } from "../../src/runtime/s4-model-config/model-ref";
 import { createModelConfigStore, type ModelConfigStore, type SavePreview } from "../../src/runtime/s4-model-config/store";
+import type { RawLayer } from "../../src/core/s4-model-config/schema";
+import type { Observation } from "../../src/runtime/s4-model-config/store";
 
 const enc = (text: string): ReadResult => ({ kind: "present", bytes: new TextEncoder().encode(text) });
 const GLOBAL = `{
@@ -170,6 +173,20 @@ describe("read", () => {
     expect(down).toMatchObject({ format: "UNAVAILABLE", formatReason: "ROOT_UNVERIFIED" });
   });
 
+  it("bounds serialized responses by UTF-8 bytes rather than JavaScript string length", async () => {
+    const oversizedId = "あ".repeat(90_000);
+    expect(oversizedId.length).toBeLessThan(MODEL_CONFIG_MAX_RESPONSE_BYTES);
+    expect(new TextEncoder().encode(oversizedId).byteLength).toBeGreaterThan(MODEL_CONFIG_MAX_RESPONSE_BYTES);
+    const layer = { modelAliases: { [oversizedId]: { model: "p/small" } } } as unknown as RawLayer;
+    const observation = {
+      format: "NONE",
+      files: { global: "PRESENT", project: "ABSENT" },
+      layers: { global: layer },
+    } as Observation;
+    const h = setup(undefined, {}, (base) => ({ ...base, observe: async () => observation }));
+    expect(await h.handle({ ...REQ, op: "read" })).toEqual({ outcome: "UNAVAILABLE", reason: "RESPONSE_TOO_LARGE" });
+  });
+
   it("separates the saved revision from the active Session snapshot", async () => {
     const h = setup();
     const current = (await readOk(h)).revision?.combined ?? "";
@@ -265,6 +282,77 @@ describe("Session / Location boundaries and lifecycle", () => {
     const h = setup();
     expect(await h.handle({ ...REQ, op: "read", path: "/x" })).toEqual({ outcome: "REJECTED", reason: "INVALID_REQUEST" });
     expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it("does not let a failed later session validation supersede an in-flight valid request", async () => {
+    let release: (() => void) | undefined;
+    let reachedResolve: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { reachedResolve = resolve; });
+    let observations = 0;
+    let validations = 0;
+    const h = setup(
+      undefined,
+      {
+        getSession: async (id: string) => {
+          validations += 1;
+          return validations === 2 ? { id: "other", projectID: "project", location: { directory: DIR } } : { id, projectID: "project", location: { directory: DIR } };
+        },
+      },
+      (base) => ({
+        ...base,
+        observe: async (legacy: boolean) => {
+          observations += 1;
+          if (observations === 1) {
+            reachedResolve?.();
+            await gate;
+          }
+          return base.observe(legacy);
+        },
+      }),
+    );
+    const validInFlight = h.handle({ ...REQ, op: "read" });
+    await reached;
+    expect(await h.handle({ ...REQ, op: "read" })).toEqual({ outcome: "REJECTED", reason: "SESSION_MISMATCH" });
+    release?.();
+    expect((await validInFlight).outcome).toBe("OK");
+  });
+
+  it("does not evict tracked valid sessions when unvalidated sessions arrive", async () => {
+    let release: (() => void) | undefined;
+    let reachedResolve: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { reachedResolve = resolve; });
+    let observations = 0;
+    const h = setup(
+      undefined,
+      {
+        getSession: async (id: string) => id.startsWith("bad_")
+          ? { id: "mismatch", projectID: "project", location: { directory: DIR } }
+          : { id, projectID: "project", location: { directory: DIR } },
+      },
+      (base) => ({
+        ...base,
+        observe: async (legacy: boolean) => {
+          observations += 1;
+          if (observations === 257) {
+            reachedResolve?.();
+            await gate;
+          }
+          return base.observe(legacy);
+        },
+      }),
+    );
+    for (let i = 0; i < 256; i += 1) {
+      expect((await h.handle({ sessionID: `ses_${i}`, directory: DIR, op: "read" })).outcome).toBe("OK");
+    }
+    const oldestInFlight = h.handle({ sessionID: "ses_0", directory: DIR, op: "read" });
+    await reached;
+    for (let i = 0; i < 256; i += 1) {
+      expect((await h.handle({ sessionID: `bad_${i}`, directory: DIR, op: "read" })).reason).toBe("SESSION_MISMATCH");
+    }
+    release?.();
+    expect((await oldestInFlight).outcome).toBe("OK");
   });
 
   it("answers SUPERSEDED to an older in-flight request of the same Session", async () => {
@@ -367,6 +455,36 @@ describe("save", () => {
       expect(bad).toMatchObject({ outcome: "REJECTED", reason: "STALE_REVISION" });
       expect(await h.handle({ ...REQ, op: "save", token })).toEqual({ outcome: "REJECTED", reason: "TOKEN_INVALID" });
       expect(save).not.toHaveBeenCalled();
+    });
+
+    it("does not mutate token state when an oversized preview response is not delivered", async () => {
+      const save = vi.fn(async (_p: SavePreview) => ({ state: "SAVED" as const, revision: "r".repeat(64) }));
+      let tokenNumber = 0;
+      let oversized = false;
+      const largeManual = Array.from({ length: 100 }, () => ({
+        target: "global" as const, action: "SET" as const, segments: ["large"], json: "あ".repeat(1_000),
+      }));
+      const h = setup(
+        undefined,
+        { newToken: () => (++tokenNumber).toString(16).padStart(32, "0") },
+        (base) => ({
+          ...base,
+          capability: { save: true },
+          save,
+          preview: async (draft, revision, legacy) => {
+            const result = await base.preview(draft, revision, legacy);
+            return result.ok && oversized ? { ok: true as const, value: { ...result.value, manual: largeManual } } : result;
+          },
+        }),
+      );
+      const issued = await previewToken(h);
+      oversized = true;
+      const revision = (await h.store.observe(false)).revision?.combined ?? "";
+      const response = await h.handle({ ...REQ, op: "preview", draft: addAlias("tooLarge"), baseRevision: revision });
+      expect(response).toEqual({ outcome: "UNAVAILABLE", reason: "RESPONSE_TOO_LARGE" });
+      expect((await h.handle({ ...REQ, op: "save", token: issued })).outcome).toBe("OK");
+      expect(await h.handle({ ...REQ, op: "save", token: "0".repeat(31) + "2" })).toEqual({ outcome: "REJECTED", reason: "TOKEN_INVALID" });
+      expect(save).toHaveBeenCalledTimes(1);
     });
 
     it("rejects when the saved revision changed after the preview", async () => {

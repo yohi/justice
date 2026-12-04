@@ -380,16 +380,19 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
     globalPolicyEdit: "CONFIRMATION_REQUIRED" as const,
   });
 
-  const arrive = (sessionID: string): number => {
+  const captureOrder = (): number => {
     sequence += 1;
+    return sequence;
+  };
+  const arrive = (sessionID: string, order: number): void => {
+    if ((latest.get(sessionID) ?? -1) >= order) return;
     latest.delete(sessionID);
-    latest.set(sessionID, sequence);
+    latest.set(sessionID, order);
     while (latest.size > MAX_TRACKED_SESSIONS) {
       const oldest = latest.keys().next().value;
       if (oldest === undefined) break;
       latest.delete(oldest);
     }
-    return sequence;
   };
   const stale = (sessionID: string, order: number): ManagerResponse | undefined =>
     disposed ? reply("UNAVAILABLE", "DISPOSED") : latest.get(sessionID) !== order ? reply("REJECTED", "SUPERSEDED") : undefined;
@@ -425,7 +428,9 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
 
   const bounded = (response: ManagerResponse): ManagerResponse => {
     try {
-      return JSON.stringify(response).length > MODEL_CONFIG_MAX_RESPONSE_BYTES ? reply("UNAVAILABLE", "RESPONSE_TOO_LARGE") : response;
+      return Buffer.byteLength(JSON.stringify(response) ?? "", "utf8") > MODEL_CONFIG_MAX_RESPONSE_BYTES
+        ? reply("UNAVAILABLE", "RESPONSE_TOO_LARGE")
+        : response;
     } catch {
       return reply("UNAVAILABLE", "RESPONSE_TOO_LARGE");
     }
@@ -464,11 +469,11 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
   }
 
   async function preview(request: Extract<ManagerRequest, { op: "preview" }>, order: number): Promise<ManagerResponse> {
-    dropTokens(request.sessionID); // a newer preview (even one that fails) supersedes every earlier token of the session
     const result = await deps.store.preview(request.draft, request.baseRevision, deps.legacySpecified);
     const gone = stale(request.sessionID, order);
     if (gone !== undefined) return gone;
     if (!result.ok) {
+      dropTokens(request.sessionID); // a newer preview (even one that fails validation) supersedes earlier session tokens
       return reply("REJECTED", result.reason, Object.freeze({
         kind: "diagnostic" as const,
         ...(result.at === undefined ? {} : { at: result.at }),
@@ -476,16 +481,8 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       }));
     }
     const p = result.value;
-    let token: string | undefined;
-    if (deps.store.capability.save) {
-      pruneTokens();
-      token = newToken();
-      tokens.set(token, Object.freeze({
-        session: request.sessionID, project: deps.projectID, directory: deps.directory, scope: p.scope, baseRevision: p.baseRevision,
-        globalRevision: p.globalRevision, projectRevision: p.projectRevision, digest: p.draftDigest, order, expiresAt: now() + ttl, preview: p,
-      }));
-    }
-    return bounded(reply("OK", undefined, Object.freeze({
+    const token = deps.store.capability.save ? newToken() : undefined;
+    const response = bounded(reply("OK", undefined, Object.freeze({
       kind: "preview" as const,
       scope: p.scope,
       changes: Object.freeze(p.changes.map((c) => Object.freeze({ path: c.path, change: c.change }))),
@@ -499,6 +496,16 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       appliesTo: "NEXT_EXPLICIT_S4_ON" as const,
       ...(token === undefined ? {} : { token, tokenTtlMs: ttl }),
     })));
+    if (response.reason === "RESPONSE_TOO_LARGE") return response;
+    dropTokens(request.sessionID);
+    if (token !== undefined) {
+      pruneTokens();
+      tokens.set(token, Object.freeze({
+        session: request.sessionID, project: deps.projectID, directory: deps.directory, scope: p.scope, baseRevision: p.baseRevision,
+        globalRevision: p.globalRevision, projectRevision: p.projectRevision, digest: p.draftDigest, order, expiresAt: now() + ttl, preview: p,
+      }));
+    }
+    return response;
   }
 
   async function save(request: Extract<ManagerRequest, { op: "save" }>, order: number): Promise<ManagerResponse> {
@@ -536,9 +543,10 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
         if (disposed) return reply("UNAVAILABLE", "DISPOSED");
         const request = parseManagerRequest(input);
         if (request === null) return reply("REJECTED", "INVALID_REQUEST");
-        const order = arrive(request.sessionID);
+        const order = captureOrder();
         const invalid = await validateSession(request.sessionID);
         if (invalid !== undefined) return invalid;
+        arrive(request.sessionID, order);
         const gone = stale(request.sessionID, order);
         if (gone !== undefined) return gone;
         switch (request.op) {
