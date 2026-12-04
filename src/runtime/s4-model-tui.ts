@@ -616,7 +616,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         const profileIds = (): readonly string[] => {
           const ids = new Set<string>(["standard"]);
           for (const scope of ["global", "project"] as const) for (const p of read?.layers[scope]?.profiles ?? []) ids.add(p.id);
-          return [...ids].sort();
+          return [...ids].sort((a, b) => a.localeCompare(b));
         };
         const profileMenu = async (): Promise<void> => {
           for (;;) {

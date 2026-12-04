@@ -67,7 +67,7 @@ export function stableStringify(value: unknown): string {
     if (Array.isArray(v)) return v.map((x) => norm(x, depth + 1));
     if (typeof v === "object" && v !== null) {
       const out: Record<string, unknown> = {};
-      for (const k of Object.keys(v).sort()) out[k] = norm((v as Record<string, unknown>)[k], depth + 1);
+      for (const k of Object.keys(v).sort((a, b) => a.localeCompare(b))) out[k] = norm((v as Record<string, unknown>)[k], depth + 1);
       return out;
     }
     return v;

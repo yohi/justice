@@ -342,7 +342,7 @@ function catalogView(native: NativeSnapshot | undefined): CatalogView {
     state: "AVAILABLE" as const,
     models: Object.freeze(all.slice(0, MAX_CATALOG_MODELS).map((m) => Object.freeze({ ...m, variants: Object.freeze([...m.variants]) }))),
     truncated: all.length > MAX_CATALOG_MODELS,
-    nativeAgents: Object.freeze([...native.nativeAgents].filter(safe).sort().slice(0, 128)),
+    nativeAgents: Object.freeze([...native.nativeAgents].filter(safe).sort((a, b) => a.localeCompare(b)).slice(0, 128)),
     nativeConfigured: Object.freeze(configured),
   });
 }

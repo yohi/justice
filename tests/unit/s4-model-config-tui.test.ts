@@ -403,6 +403,26 @@ describe("editing a draft and previewing", () => {
     expect(providerOptions?.map((option) => option.value)).toEqual(["a", "A"]);
   });
 
+  it("orders profile IDs with locale-aware comparison", async () => {
+    const base = readData();
+    const global = base.layers.global;
+    const profile = (id: string) => ({ id, aliases: [], agents: [], categories: [] });
+    const read = readData({
+      layers: {
+        ...base.layers,
+        global: { ...global, profiles: [profile("A"), profile("a")] },
+      },
+    });
+    const h = createTuiHarness({ server: server({}, read) });
+    h.script("profiles", "back", "close");
+    await open(h);
+    const index = h.log.selectTitles.findIndex((title) => title.startsWith("Profiles ("));
+    const profileIds = h.log.selectOptions[index]
+      ?.map((option) => option.value)
+      .filter((value): value is string => typeof value === "string" && value.startsWith("p:"));
+    expect(profileIds).toEqual(["p:a", "p:A", "p:standard"]);
+  });
+
   it("removes draft-only definitions without a tombstone and preserves saved-definition removals", async () => {
     const draftOnly = createTuiHarness({ server: server() });
     draftOnly.typed("temporary", "p/small");

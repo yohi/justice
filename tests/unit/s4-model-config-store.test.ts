@@ -105,6 +105,10 @@ describe("parseDraft", () => {
     expect(draftDigest(a as ModelConfigDraft)).toBe(draftDigest(b as ModelConfigDraft));
     expect(stableStringify({ b: 1, a: 2 })).toBe('{"a":2,"b":1}');
   });
+
+  it("orders stable JSON object keys with locale-aware comparison", () => {
+    expect(stableStringify({ A: 1, a: 2 })).toBe('{"a":2,"A":1}');
+  });
 });
 
 describe("store.preview — JSONC range edits", () => {

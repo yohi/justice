@@ -50,7 +50,12 @@ const REQ = { sessionID: "ses_1", directory: DIR } as const;
 type Files = { global?: ReadResult; project?: ReadResult };
 const OFF: S4StatusSnapshot = { state: "OFF", advisoryOnly: true };
 
-function setup(files: Files = { global: enc(GLOBAL) }, over: Partial<ManagerDeps> = {}, storeOver?: (s: ModelConfigStore) => ModelConfigStore): {
+function setup(
+  files: Files = { global: enc(GLOBAL) },
+  over: Partial<ManagerDeps> = {},
+  storeOver?: (s: ModelConfigStore) => ModelConfigStore,
+  native: NativeSnapshot = NATIVE,
+): {
   handle: (input: unknown) => Promise<ManagerResponse>;
   dispose: () => void;
   snapshotOf: ReturnType<typeof vi.fn>;
@@ -59,7 +64,7 @@ function setup(files: Files = { global: enc(GLOBAL) }, over: Partial<ManagerDeps
   getSession: ReturnType<typeof vi.fn>;
 } {
   const port: ConfigReadPort = { read: async (scope) => (scope === "global" ? files.global : files.project) ?? { kind: "absent" } };
-  const base = createModelConfigStore({ configPort: port, parseConcrete: async () => parseConcreteRefBounded, readNative: async () => NATIVE });
+  const base = createModelConfigStore({ configPort: port, parseConcrete: async () => parseConcreteRefBounded, readNative: async () => native });
   const store = storeOver === undefined ? base : storeOver(base);
   const snapshotOf = vi.fn((): S4StatusSnapshot => OFF);
   const getSession = vi.fn(async (id: string): Promise<unknown> => ({ id, projectID: "project", location: { directory: DIR } }));
@@ -113,6 +118,12 @@ describe("parseManagerRequest / parseManagerResponse", () => {
 });
 
 describe("read", () => {
+  it("orders Native Agent IDs with locale-aware comparison", async () => {
+    const native: NativeSnapshot = { ...NATIVE, nativeAgents: new Set(["A", "a"]) };
+    const data = await readOk(setup(undefined, {}, undefined, native));
+    expect(data.catalog.nativeAgents).toEqual(["a", "A"]);
+  });
+
   it("returns effective configuration, sources, revisions, catalog and capability while S4 stays OFF", async () => {
     const h = setup();
     const data = await readOk(h);
