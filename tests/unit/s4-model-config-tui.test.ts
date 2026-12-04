@@ -362,6 +362,16 @@ describe("editing a draft and previewing", () => {
   it("orders alias and provider options with locale-aware comparison", async () => {
     const aliasBase = readData();
     const aliasRead = readData({
+      layers: {
+        ...aliasBase.layers,
+        global: {
+          ...aliasBase.layers.global,
+          aliases: [
+            { id: "A", models: ["p/small"] },
+            { id: "a", models: ["p/small"] },
+          ],
+        },
+      },
       effective: {
         ...aliasBase.effective,
         aliases: [
@@ -448,6 +458,44 @@ describe("editing a draft and previewing", () => {
     expect(saved.remaining().selects).toBe(0);
   });
 
+  it("marks a pending removal and lets the user cancel it", async () => {
+    const base = readData();
+    const economy = base.layers.global?.profiles.find((profile) => profile.id === "economy");
+    const read = readData({
+      layers: {
+        ...base.layers,
+        global: {
+          ...base.layers.global,
+          profiles: [{ ...economy, aliases: [{ id: "obsolete", models: ["p/small"] }] }],
+        },
+      },
+    });
+    const h = createTuiHarness({ server: server({}, read) });
+    let showedPendingRemoval = false;
+    let clearedPendingRemoval = false;
+    h.script(
+      "profiles", "p:economy", "aliases", "id:obsolete", "remove",
+      (options) => {
+        const row = options.options.find((option) => option.value === "id:obsolete");
+        showedPendingRemoval = row?.description?.includes("pending removal") ?? false;
+        return "id:obsolete";
+      },
+      "cancelRemoval", "back",
+      (options) => {
+        const row = options.options.find((option) => option.value === "id:obsolete");
+        clearedPendingRemoval = row?.description?.includes("pending removal") === false;
+        return "back";
+      },
+      "back", "close",
+    );
+    await open(h);
+    expect(showedPendingRemoval).toBe(true);
+    expect(clearedPendingRemoval).toBe(true);
+    expect(h.log.selectTitles.filter((title) => title.startsWith("Justice Model Manager")).pop()).not.toContain("unsaved edit(s)");
+    expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
+    expect(h.remaining().selects).toBe(0);
+  });
+
   it("uses a manual model prompt when the Native catalog is unavailable", async () => {
     const base = readData();
     const unavailable = readData({
@@ -527,6 +575,95 @@ describe("editing a draft and previewing", () => {
     expect(lines).toContain("project file:");
     expect(lines).toContain("category project-review -> p/big#high");
     expect(h.remaining().selects).toBe(0);
+  });
+
+  it("views a definition from the selected profile overlay rather than the active effective definition", async () => {
+    const base = readData();
+    const economy = base.layers.global?.profiles.find((profile) => profile.id === "economy");
+    const read = readData({
+      layers: {
+        ...base.layers,
+        global: {
+          ...base.layers.global,
+          profiles: [{ ...economy, categories: [{ id: "review", models: ["p/big#high"] }] }],
+        },
+      },
+    });
+    const h = createTuiHarness({ server: server({}, read) });
+    h.script("profiles", "p:economy", "categories", "id:review", "view", () => undefined, "back", "back", "back", "close");
+    await open(h);
+    const index = h.log.selectTitles.indexOf("Definition");
+    const lines = h.log.selectOptions[index]?.map((option) => option.title).join("\n") ?? "";
+    expect(lines).toContain("saved overlay (global) -> p/big#high");
+    expect(lines).not.toContain("p/small  catalog=");
+    expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
+  });
+
+  it("keeps a newly drafted profile visible in the profile picker", async () => {
+    const h = createTuiHarness({ server: server() });
+    let listedDraftProfile = false;
+    h.typed("fast-lane");
+    h.script(
+      "profiles", "new", "select",
+      (options) => {
+        listedDraftProfile = options.options.some((option) => option.value === "p:fast-lane");
+        return "back";
+      },
+      "close",
+    );
+    await open(h);
+    expect(listedDraftProfile).toBe(true);
+    expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
+  });
+
+  it("offers alias candidates from the target scope, selected profile, and current draft operations", async () => {
+    const base = readData();
+    const economy = base.layers.global?.profiles.find((profile) => profile.id === "economy");
+    const read = readData({
+      layers: {
+        ...base.layers,
+        global: {
+          ...base.layers.global,
+          profiles: [
+            { ...economy, aliases: [{ id: "economyAlias", models: ["p/small"] }] },
+            { id: "premium", aliases: [{ id: "premiumAlias", models: ["p/small"] }], agents: [], categories: [] },
+          ],
+        },
+        project: {
+          aliases: [{ id: "projectOnly", models: ["p/small"] }],
+          agents: [],
+          categories: [],
+          profiles: [],
+          policy: [],
+        },
+      },
+      effective: {
+        ...base.effective,
+        aliases: [
+          ...(base.effective?.aliases ?? []),
+          { id: "projectOnly", layer: "project", models: ["p/small"] },
+        ],
+      },
+    });
+    const h = createTuiHarness({ server: server({}, read) });
+    h.typed("draftAlias");
+    h.script(
+      "modelAliases", "new", "single", "native", "p", "big", "high", "back",
+      "id:fast", "remove", "back",
+      "profiles", "p:economy", "categories", "id:review", "chain",
+      "add", "alias", "economyAlias", "done", "back", "back", "back",
+      "preview", () => undefined, "close",
+    );
+    await open(h);
+    const aliasOptions = h.log.selectOptions[h.log.selectTitles.indexOf("Alias")]?.map((option) => option.value).sort();
+    expect(aliasOptions).toEqual(["draftAlias", "economyAlias"]);
+    expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
+      draft: {
+        edits: expect.arrayContaining([
+          { kind: "put", section: "categories", profile: "economy", id: "review", def: { models: ["p/small", "@economyAlias"] } },
+        ]),
+      },
+    });
   });
 
   it("moves an existing model-chain candidate down", async () => {
@@ -918,6 +1055,42 @@ describe("Global Policy", () => {
     expect(previews).toHaveLength(1);
     expect((previews[0]?.input.draft as { edits: Array<{ kind: string }> }).edits.every((edit) => edit.kind !== "policyModel")).toBe(true);
     expect(h.log.alerts.map((alert) => alert.message).join(" ")).toContain("POLICY_REFERENCE_MISSING");
+  });
+
+  it("does not retain partial Policy edits when a later reference prompt is cancelled", async () => {
+    const h = createTuiHarness({
+      server: server({
+        preview: (request) => {
+          const complete = ["p/big#high", "p/small"].every((ref) =>
+            request.draft?.edits.some((edit) => edit.kind === "policyModel" && edit.ref === ref),
+          );
+          return complete ? ok(previewData()) : { outcome: "REJECTED", reason: "POLICY_REFERENCE_MISSING" };
+        },
+      }, readData({
+        layers: {
+          global: {
+            aliases: [],
+            agents: [],
+            categories: [],
+            profiles: [],
+            policy: [],
+          },
+        },
+      })),
+    });
+    h.typed("two-models", "budget-1", undefined);
+    h.answer(true);
+    h.script(
+      "modelAliases", "new", "chain",
+      "add", "native", "p", "big", "high",
+      "add", "native", "p", "small",
+      "done", "back", "back",
+      "preview", "UNKNOWN", "preview", () => undefined, "close",
+    );
+    await open(h);
+    const previews = h.rpcCalls.filter((call) => call.input.op === "preview");
+    expect(previews).toHaveLength(2);
+    expect((previews[1]?.input.draft as { edits: Array<{ kind: string }> }).edits.every((edit) => edit.kind !== "policyModel")).toBe(true);
   });
 
   it("computes the Policy references missing from a draft", () => {

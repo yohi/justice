@@ -411,9 +411,44 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         };
 
         // ---- model selection ---------------------------------------------------------------
-        const aliasIds = (): readonly string[] => {
-          const ids = new Set<string>(read?.effective?.aliases.map((a) => a.id) ?? []);
-          for (const e of draft.edits) if (e.kind === "put" && e.section === "modelAliases") ids.add(e.id);
+        const aliasIds = (profile: string | undefined): readonly string[] => {
+          const data = read;
+          if (data === undefined) return [];
+          const ids = new Set<string>();
+          const targetScopes: readonly ConfigScope[] = draft.scope === "global" ? ["global"] : ["global", "project"];
+          for (const scope of targetScopes) {
+            const scopedIds = new Set(layerDefs(data, scope, "modelAliases", undefined).map((definition) => definition.id));
+            if (scope === draft.scope) {
+              for (const edit of draft.edits) {
+                if ((edit.kind !== "put" && edit.kind !== "remove") || edit.section !== "modelAliases" || edit.profile !== undefined) continue;
+                if (edit.kind === "put") scopedIds.add(edit.id);
+                else scopedIds.delete(edit.id);
+              }
+            }
+            for (const id of scopedIds) ids.add(id);
+          }
+          if (profile !== undefined) {
+            const projectProfileExists = data.layers.project?.profiles.some((entry) => entry.id === profile) === true
+              || (draft.scope === "project" && draft.edits.some((edit) =>
+                (edit.kind === "put" || edit.kind === "remove") && edit.profile === profile,
+              ));
+            const profileScope: ConfigScope | undefined = draft.scope === "global"
+              ? (data.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined)
+              : projectProfileExists
+                ? "project"
+                : data.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined;
+            if (profileScope !== undefined) {
+              const overlayIds = new Set(layerDefs(data, profileScope, "modelAliases", profile).map((definition) => definition.id));
+              if (profileScope === draft.scope) {
+                for (const edit of draft.edits) {
+                  if ((edit.kind !== "put" && edit.kind !== "remove") || edit.section !== "modelAliases" || edit.profile !== profile) continue;
+                  if (edit.kind === "put") overlayIds.add(edit.id);
+                  else overlayIds.delete(edit.id);
+                }
+              }
+              for (const id of overlayIds) ids.add(id);
+            }
+          }
           return [...ids].sort((a, b) => a.localeCompare(b));
         };
 
@@ -443,8 +478,8 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           return `${provider}/${model}${variant === undefined ? "" : `#${variant}`}`;
         };
 
-        const pickRef = async (excludeAlias?: string): Promise<string | undefined> => {
-          const aliases = aliasIds().filter((a) => a !== excludeAlias);
+        const pickRef = async (excludeAlias?: string, profile?: string): Promise<string | undefined> => {
+          const aliases = aliasIds(profile).filter((a) => a !== excludeAlias);
           const source = await choose<"native" | "alias" | "manual">("Select a model source", [
             { title: "Native model catalog", value: "native", description: "provider / model / variant" },
             ...(aliases.length === 0 ? [] : [{ title: "Alias reference", value: "alias" as const, description: `${aliases.length} alias(es)` }]),
@@ -462,7 +497,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           return undefined;
         };
 
-        const editChain = async (initial: readonly string[], excludeAlias?: string): Promise<readonly string[] | undefined> => {
+        const editChain = async (initial: readonly string[], excludeAlias?: string, profile?: string): Promise<readonly string[] | undefined> => {
           const chain = [...initial];
           for (;;) {
             if (!live()) return undefined;
@@ -478,7 +513,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             if (picked === undefined || picked === "cancel") return undefined;
             if (picked === "done") return chain;
             if (picked === "add") {
-              const ref = await pickRef(excludeAlias);
+              const ref = await pickRef(excludeAlias, profile);
               if (ref !== undefined && !chain.includes(ref)) chain.push(ref);
               continue;
             }
@@ -500,6 +535,8 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         // ---- entity editing ----------------------------------------------------------------
         const draftPut = (kind: Kind, id: string, profile: string | undefined): Extract<ConfigEdit, { kind: "put" }> | undefined =>
           draft.edits.find((e): e is Extract<ConfigEdit, { kind: "put" }> => e.kind === "put" && e.section === kind && e.id === id && e.profile === profile);
+        const draftRemove = (kind: Kind, id: string, profile: string | undefined): Extract<ConfigEdit, { kind: "remove" }> | undefined =>
+          draft.edits.find((e): e is Extract<ConfigEdit, { kind: "remove" }> => e.kind === "remove" && e.section === kind && e.id === id && e.profile === profile);
 
         // Non-model attributes come only from the edit target layer: the existing draft, else the saved
         // definition of the same scope/profile/section/id. Never from the effective configuration (which
@@ -538,16 +575,27 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         const showEntity = async (kind: Kind, id: string, profile: string | undefined): Promise<void> => {
           const data = read;
           if (data === undefined) return;
+          const saved = profile === undefined ? undefined : layerDefs(data, draft.scope, kind, profile).find((definition) => definition.id === id);
           const eff = kind === "modelAliases" ? data.effective?.aliases.find((a) => a.id === id)
             : kind === "agents" ? data.effective?.agents.find((a) => a.id === id) : data.effective?.categories.find((c) => c.id === id);
-          const lines = [`${KIND_ONE[kind]} ${id}${profile === undefined ? "" : ` (profile ${profile})`}`, eff === undefined ? "  not in the effective configuration" : `  layer: ${eff.layer}`];
-          if (eff !== undefined && "candidates" in eff) {
+          const lines = [`${KIND_ONE[kind]} ${id}${profile === undefined ? "" : ` (profile ${profile})`}`];
+          if (profile !== undefined) {
+            lines.push(saved === undefined
+              ? `  no saved definition in the ${draft.scope} overlay`
+              : `  saved overlay (${draft.scope}) -> ${saved.models.join(" > ")}`);
+            if (saved?.categories !== undefined) lines.push(`  categories: ${saved.categories.join(", ")}`);
+            if (saved?.agent !== undefined) lines.push(`  agent: ${saved.agent}`);
+          } else {
+            lines.push(eff === undefined ? "  not in the effective configuration" : `  layer: ${eff.layer}`);
+          }
+          if (profile === undefined && eff !== undefined && "candidates" in eff) {
             for (const c of eff.candidates) {
               lines.push(`  - ${c.model}  catalog=${c.catalog}  availability=${c.availability}${c.agentPolicy === undefined ? "" : `  agentPolicy=${c.agentPolicy}`}`);
             }
-          } else if (eff !== undefined) for (const m of eff.models) lines.push(`  - ${m}`);
+          } else if (profile === undefined && eff !== undefined && "models" in eff) for (const m of eff.models) lines.push(`  - ${m}`);
           const put = draftPut(kind, id, profile);
           if (put !== undefined) lines.push("", `  DRAFT (unsaved): ${JSON.stringify(put.def)}`);
+          if (draftRemove(kind, id, profile) !== undefined) lines.push("", "  DRAFT (unsaved): pending removal");
           await view("Definition", lines);
         };
 
@@ -555,18 +603,26 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           for (;;) {
             const data = read;
             if (data === undefined || !live()) return;
-            const rows = new Map<string, { layer: string; drafted: boolean }>();
+            const rows = new Map<string, { layer: string; drafted: boolean; pendingRemoval?: boolean }>();
             const effective = profile === undefined ? (kind === "modelAliases" ? data.effective?.aliases : kind === "agents" ? data.effective?.agents : data.effective?.categories) : undefined;
             for (const e of effective ?? []) rows.set(e.id, { layer: e.layer, drafted: false });
             for (const d of layerDefs(data, draft.scope, kind, profile)) if (!rows.has(d.id)) rows.set(d.id, { layer: draft.scope, drafted: false });
-            for (const e of draft.edits) if (e.kind === "put" && e.section === kind && e.profile === profile) rows.set(e.id, { layer: rows.get(e.id)?.layer ?? draft.scope, drafted: true });
+            for (const e of draft.edits) {
+              if ((e.kind !== "put" && e.kind !== "remove") || e.section !== kind || e.profile !== profile) continue;
+              const row = rows.get(e.id);
+              rows.set(e.id, {
+                layer: row?.layer ?? draft.scope,
+                drafted: true,
+                ...(e.kind === "remove" ? { pendingRemoval: true } : {}),
+              });
+            }
             if (kind === "agents") for (const a of data.catalog.nativeAgents) if (!rows.has(a)) rows.set(a, { layer: "—", drafted: false });
             const picked = await choose<string>(
               `${KIND_TITLE[kind]}${profile === undefined ? "" : ` — profile ${profile}`} (save target: ${draft.scope})`,
               [
                 ...[...rows].sort(([a], [b]) => a.localeCompare(b)).map(([id, r]) => ({
                   title: id, value: `id:${id}`,
-                  description: `${r.layer === "—" ? "native agent, not configured" : `defined in ${r.layer}`}${r.drafted ? " · DRAFT" : ""}`,
+                  description: `${r.layer === "—" ? "native agent, not configured" : `defined in ${r.layer}`}${r.pendingRemoval ? " · DRAFT: pending removal" : r.drafted ? " · DRAFT" : ""}`,
                 })),
                 ...(kind === "agents" ? [] : [{ title: `New ${KIND_ONE[kind]}…`, value: "new" }]),
                 { title: "Back", value: "back" },
@@ -586,16 +642,30 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           for (;;) {
             const data = read;
             if (data === undefined || !live()) return;
+            const pendingRemoval = draftRemove(kind, id, profile) !== undefined;
             const existsHere = layerDefs(data, draft.scope, kind, profile).some((d) => d.id === id) || draftPut(kind, id, profile) !== undefined;
-            const action = await choose<"view" | "single" | "chain" | "remove" | "back">(`${KIND_ONE[kind]} ${id}`, [
+            const action = await choose<"view" | "single" | "chain" | "remove" | "cancelRemoval" | "back">(`${KIND_ONE[kind]} ${id}`, [
               { title: "View", value: "view" },
               { title: "Set a single model", value: "single", description: "Native model / alias" },
               { title: "Edit the model chain", value: "chain", description: "ordered candidates, add / move / remove" },
-              { title: "Remove definition", value: "remove", disabled: !existsHere, description: existsHere ? `from the ${draft.scope} file (draft)` : `not defined in the ${draft.scope} file` },
+              pendingRemoval
+                ? { title: "Cancel pending removal", value: "cancelRemoval" as const, description: `keep the definition in the ${draft.scope} file` }
+                : { title: "Remove definition", value: "remove" as const, disabled: !existsHere, description: existsHere ? `from the ${draft.scope} file (draft)` : `not defined in the ${draft.scope} file` },
               { title: "Back", value: "back" },
             ]);
             if (action === undefined || action === "back") return;
             if (action === "view") { await showEntity(kind, id, profile); continue; }
+            if (action === "cancelRemoval") {
+              const index = draft.edits.findIndex((edit) =>
+                edit.kind === "remove" && edit.section === kind && edit.id === id && edit.profile === profile,
+              );
+              if (index !== -1) {
+                draft.edits.splice(index, 1);
+                dirty();
+                toast(`Draft: canceled removal of ${KIND_ONE[kind]} ${id}`);
+              }
+              continue;
+            }
             if (action === "remove") {
               addEdit(draft, data, { kind: "remove", section: kind, id, ...(profile === undefined ? {} : { profile }) });
               dirty();
@@ -603,11 +673,11 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
               return;
             }
             if (action === "single") {
-              const ref = await pickRef(kind === "modelAliases" ? id : undefined);
+              const ref = await pickRef(kind === "modelAliases" ? id : undefined, profile);
               if (ref !== undefined) { setModels(kind, id, profile, [ref]); toast(`Draft: ${id} -> ${ref}`); }
               continue;
             }
-            const chain = await editChain(currentChain(kind, id, profile), kind === "modelAliases" ? id : undefined);
+            const chain = await editChain(currentChain(kind, id, profile), kind === "modelAliases" ? id : undefined, profile);
             if (chain !== undefined && chain.length > 0) { setModels(kind, id, profile, chain); toast(`Draft: ${id} chain set (${chain.length})`); }
           }
         };
@@ -616,6 +686,10 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         const profileIds = (): readonly string[] => {
           const ids = new Set<string>(["standard"]);
           for (const scope of ["global", "project"] as const) for (const p of read?.layers[scope]?.profiles ?? []) ids.add(p.id);
+          for (const edit of draft.edits) {
+            if (edit.kind === "activeProfile" && edit.value !== null) ids.add(edit.value);
+            else if ((edit.kind === "put" || edit.kind === "remove") && edit.profile !== undefined) ids.add(edit.profile);
+          }
           return [...ids].sort((a, b) => a.localeCompare(b));
         };
         const profileMenu = async (): Promise<void> => {
@@ -706,6 +780,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             "Edit Global Policy",
           );
           if (!yes) return false;
+          const pending: Extract<ConfigEdit, { kind: "policyModel" }>[] = [];
           for (const ref of missing) {
             const billing = await ask(`Billing reference for ${ref}`, "Identifier of the billing condition you approved (not a secret value).", "budget-id");
             if (billing === undefined || !ID_PATTERN.test(billing)) return false;
@@ -715,8 +790,9 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
               { title: "UNAVAILABLE", value: "UNAVAILABLE" },
             ]);
             if (availability === undefined) return false;
-            addEdit(draft, data, { kind: "policyModel", op: "put", ref, billingRef: billing, availability });
+            pending.push({ kind: "policyModel", op: "put", ref, billingRef: billing, availability });
           }
+          for (const edit of pending) addEdit(draft, data, edit);
           draft.policyConfirmed = true;
           dirty();
           return true;
