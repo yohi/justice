@@ -566,6 +566,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           if (put !== undefined) return Array.isArray(put.models) ? (put.models as string[]) : typeof put.model === "string" ? [put.model] : [];
           const saved = read === undefined ? undefined : layerDefs(read, draft.scope, kind, profile).find((d) => d.id === id);
           if (saved !== undefined) return saved.models;
+          if (profile !== undefined) return [];
           const eff = kind === "modelAliases" ? read?.effective?.aliases.find((a) => a.id === id)?.models
             : kind === "agents" ? read?.effective?.agents.find((a) => a.id === id)?.candidates.map((c) => c.model)
             : read?.effective?.categories.find((c) => c.id === id)?.candidates.map((c) => c.model);

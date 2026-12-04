@@ -666,6 +666,32 @@ describe("editing a draft and previewing", () => {
     });
   });
 
+  it("starts an empty chain when the selected profile has no definition in the project target", async () => {
+    const base = readData();
+    const read = readData({
+      layers: {
+        ...base.layers,
+        project: { aliases: [], agents: [], categories: [], profiles: [], policy: [] },
+      },
+    });
+    const h = createTuiHarness({ server: server({}, read) });
+    let chainValues: readonly unknown[] = [];
+    h.script(
+      "scope", "project",
+      "profiles", "p:economy", "agents", "id:worker", "chain",
+      (options) => {
+        chainValues = options.options.map((option) => option.value);
+        return "cancel";
+      },
+      "back", "back", "back", "close",
+    );
+    await open(h);
+
+    expect(chainValues).toEqual(["add", "done", "cancel"]);
+    expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
+    expect(h.remaining().selects).toBe(0);
+  });
+
   it("moves an existing model-chain candidate down", async () => {
     const h = createTuiHarness({ server: server() });
     h.script(
