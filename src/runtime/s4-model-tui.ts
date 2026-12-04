@@ -145,11 +145,15 @@ export function aliasIds(read: ReadData, draft: Draft, profile: string | undefin
       || (draft.scope === "project" && draft.edits.some((edit) =>
         (edit.kind === "put" || edit.kind === "remove") && edit.profile === profile,
       ));
+    const globalProfileExists = read.layers.global?.profiles.some((entry) => entry.id === profile) === true
+      || (draft.scope === "global" && draft.edits.some((edit) =>
+        (edit.kind === "put" || edit.kind === "remove") && edit.profile === profile,
+      ));
     const profileScope: ConfigScope | undefined = draft.scope === "global"
-      ? (read.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined)
+      ? (globalProfileExists ? "global" : undefined)
       : projectProfileExists
         ? "project"
-        : read.layers.global?.profiles.some((entry) => entry.id === profile) === true ? "global" : undefined;
+        : globalProfileExists ? "global" : undefined;
     if (profileScope !== undefined) {
       const overlayIds = new Set(layerDefs(read, profileScope, "modelAliases", profile).map((definition) => definition.id));
       if (profileScope === draft.scope) {

@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, Bun, Vitest, JSONC.
 
-**Spec:** User-approved inline review findings and implementation direction from the 2026-12-04 conversation.
+**Spec:** `docs/superpowers/specs/2026-12-04-s4-model-config-review-fixes-design.md`. This checked-in document is the behavioral contract; the remediation tasks below add the explicitly listed follow-up assertions and documentation.
 
 ## Global Constraints
 
@@ -98,4 +98,11 @@
 - [x] Run `bun run typecheck` in `.devcontainer/`.
 - [x] Run `bun run lint` in `.devcontainer/` and confirm zero errors.
 - [x] Run `bun run build` in `.devcontainer/`.
+
+### Review clarification record
+
+- Task 1's focused command is `bun run vitest run tests/unit/s4-model-config-store.test.ts tests/unit/s4-model-config-manager-rpc.test.ts tests/unit/s4-model-config-tui.test.ts`. Before implementation, the compiler-state assertions must fail in store/RPC and the TUI must reject an unrecognized `compilerValidation` value; after implementation all three files must pass. TUI targets are `parseManagerResponse`, `renderPreview`, and `renderManual`.
+- Task 3's focused command is `bun run vitest run tests/unit/s4-model-config-tui.test.ts`. For each stale-revision outcome, test the visible guidance against the actual state: reload failure retains the draft and asks for Reload; successful reload with a nonempty draft retains it and asks for review/Preview; successful reload with an empty draft reports discard. RED must assert the mismatch, then GREEN must assert those exact outcomes.
+- Task 4's focused unit command is `bun run vitest run tests/unit/s4-model-config-tui.test.ts`; real-filesystem command is `bun run vitest run --config vitest.real-fs.config.ts tests/real-fs/s4-model-config-save.test.ts`. Relevant existing tests are `cancelling the confirmation sends no save`, `passes a 45 second timeout signal and the session location`, and `marks a pending removal and lets the user cancel it`; expected sort orders use `localeCompare` at assertion time.
+- The real-filesystem test is already named `leaves a hard-linked project config untouched during Preview`, which accurately describes its hard-link-only coverage. No rename is needed; a broader safety claim must not be inferred from that test.
 - [ ] Review the final diff and stage only task files; commit and push the current branch normally, without force-push or PR creation.

@@ -516,7 +516,10 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       appliesTo: "NEXT_EXPLICIT_S4_ON" as const,
       ...(token === undefined ? {} : { token, tokenTtlMs: ttl }),
     })));
-    if (response.reason === "RESPONSE_TOO_LARGE") return response;
+    if (response.reason === "RESPONSE_TOO_LARGE") {
+      dropTokens(request.sessionID);
+      return response;
+    }
     dropTokens(request.sessionID);
     if (token !== undefined) {
       pruneTokens();

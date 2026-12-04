@@ -99,6 +99,20 @@ describe("aliasIds", () => {
     expect(aliasIds(read, draft, undefined)).toEqual(["newGlobal", "spare"]);
   });
 
+  it("includes aliases from an unsaved Global profile", () => {
+    const read = readData({ layers: { global: layer([], []), project: undefined } });
+    const draft: Draft = {
+      scope: "global",
+      policyConfirmed: false,
+      edits: [
+        { kind: "put", section: "categories", id: "new-profile-marker", profile: "new-profile", def: { models: ["p/small"] } },
+        { kind: "put", section: "modelAliases", id: "draftAlias", profile: "new-profile", def: { model: "p/small" } },
+      ],
+    };
+
+    expect(aliasIds(read, draft, "new-profile")).toEqual(["draftAlias"]);
+  });
+
   it("uses the Project profile overlay when both layers define the selected profile", () => {
     const read = readData({
       layers: {

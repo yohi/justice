@@ -505,7 +505,7 @@ describe("save", () => {
       expect(save).not.toHaveBeenCalled();
     });
 
-    it("does not mutate token state when an oversized preview response is not delivered", async () => {
+    it("invalidates earlier tokens when an oversized preview response is not delivered", async () => {
       const save = vi.fn(async (_p: SavePreview) => ({ state: "SAVED" as const, revision: "r".repeat(64) }));
       let tokenNumber = 0;
       let oversized = false;
@@ -530,9 +530,9 @@ describe("save", () => {
       const revision = (await h.store.observe(false)).revision?.combined ?? "";
       const response = await h.handle({ ...REQ, op: "preview", draft: addAlias("tooLarge"), baseRevision: revision });
       expect(response).toEqual({ outcome: "UNAVAILABLE", reason: "RESPONSE_TOO_LARGE" });
-      expect((await h.handle({ ...REQ, op: "save", token: issued })).outcome).toBe("OK");
+      expect(await h.handle({ ...REQ, op: "save", token: issued })).toEqual({ outcome: "REJECTED", reason: "TOKEN_INVALID" });
       expect(await h.handle({ ...REQ, op: "save", token: "0".repeat(31) + "2" })).toEqual({ outcome: "REJECTED", reason: "TOKEN_INVALID" });
-      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).not.toHaveBeenCalled();
     });
 
     it("rejects when the saved revision changed after the preview", async () => {
