@@ -59,13 +59,13 @@ function wire(files: { global?: ReadResult; project?: ReadResult } = { global: e
   createModelConfigTuiPlugin().setup(h.ctx);
   return { h, files, manager, snapshotOf, original: files.global };
 }
-const viewed = (h: ReturnType<typeof createTuiHarness>): string => h.log.selectOptions.flat().map((o) => o.title).join("\n");
+const viewed = (h: ReturnType<typeof createTuiHarness>): string => h.viewed();
 
 describe("TUI with the real Server manager", () => {
   it("previews an alias edit end to end: effective diff and manual steps, nothing written, S4 untouched", async () => {
     const { h, files, snapshotOf, original } = wire();
     h.typed("deep");
-    h.script("modelAliases", "new", "single", "native", "p", "big", "low", "back", "back", "preview", () => undefined, "close");
+    h.script("modelAliases", "new", "single", "native", "p", "big", "low", "back", "back", "preview", "close");
     await h.command().run();
     const text = viewed(h);
     expect(text).toContain("ADDED    modelAliases.deep");
@@ -81,7 +81,7 @@ describe("TUI with the real Server manager", () => {
   it("walks the Global Policy flow with explicit confirmation and redacts the billing reference", async () => {
     const { h } = wire();
     h.typed("deep", "budget-1");
-    h.answer(true);
+    h.answer(true, true); // pre-confirmation, then the independent confirmation after the input
     h.script("modelAliases", "new", "single", "native", "p", "big", "high", "back", "back", "preview", "UNKNOWN", () => undefined, "close");
     await h.command().run();
     const text = viewed(h);
@@ -91,15 +91,16 @@ describe("TUI with the real Server manager", () => {
     expect(text).not.toContain("<billingRef>");
     expect(text).not.toContain("budget-1");
     expect(text).not.toContain("budget-secret");
-    expect(h.log.confirms).toHaveLength(1);
+    expect(h.log.confirms).toHaveLength(2);
+    expect(h.log.confirms.map((c) => c.message).join("\n")).not.toContain("budget-1");
   });
 
   it("previews a Project-scope draft as project-only", async () => {
     const { h } = wire({ global: enc(GLOBAL), project: enc('{ "schemaVersion": 1 }\n') });
-    h.script("scope", "project", "agents", "id:worker", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "close");
+    h.script("scope", "project", "agents", "id:worker", "single", "native", "p", "small", "back", "back", "preview", "close");
     await h.command().run();
     const text = viewed(h);
-    expect(text).toContain("Project justice.jsonc");
+    expect(text).toContain("Project <project root>/.opencode/justice.jsonc");
     expect(text).toContain("Impact: this project only.");
     expect(h.rpcCalls.find((c) => c.input.op === "preview")?.input).toMatchObject({ draft: { scope: "project" } });
   });
@@ -108,7 +109,7 @@ describe("TUI with the real Server manager", () => {
     const { h, files } = wire();
     h.typed("deep");
     h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back");
-    h.script((o) => { files.global = enc(GLOBAL + "// edited elsewhere\n"); return h.pick("preview")(o); }, "manual", () => undefined, "close");
+    h.script((o) => { files.global = enc(GLOBAL + "// edited elsewhere\n"); return h.pick("preview")(o); }, "manual", "close");
     await h.command().run();
     const previews = h.rpcCalls.filter((c) => c.input.op === "preview");
     expect(previews).toHaveLength(1);
@@ -122,7 +123,7 @@ describe("TUI with the real Server manager", () => {
   it("never offers Save and never sends a save request with the production store (read-only)", async () => {
     const { h } = wire();
     h.typed("deep");
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "manual", () => undefined, "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "manual", "close");
     await h.command().run();
     expect(h.rpcCalls.map((c) => c.input.op)).not.toContain("save");
     for (let i = 0; i < h.log.selectTitles.length; i += 1) {
@@ -130,7 +131,7 @@ describe("TUI with the real Server manager", () => {
         expect(h.log.selectOptions[i]?.map((o) => o.value)).not.toContain("save");
       }
     }
-    expect(viewed(h)).toContain("Manual edit — target: Global justice.jsonc");
+    expect(viewed(h)).toContain("Manual edit — target: Global $XDG_CONFIG_HOME/opencode/justice.jsonc");
   });
 
   it("shows the fixed reason when the Server cannot validate the Session location", async () => {

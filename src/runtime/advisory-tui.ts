@@ -15,6 +15,7 @@ import {
   type AdvisoryCommandName,
   type AdvisoryRpcRequest,
 } from "./advisory-rpc";
+import { showPagedDialog as sharedShowPagedDialog } from "./dialog-pager";
 import {
   S4_COMMAND_NAMES,
   S4_RPC_DEFINITION,
@@ -24,6 +25,9 @@ import {
   type S4RpcRequest,
   type S4RpcResponse,
 } from "./s4-rpc";
+
+// The pager lives in `dialog-pager.ts` (shared with the Model Manager); these are kept as public exports.
+export { dialogPageBudget, paginateForDialog } from "./dialog-pager";
 
 /** Narrow slice of the Host TUI plugin context used here. */
 export interface AdvisoryTuiContext {
@@ -135,115 +139,6 @@ const COMMANDS: Readonly<
   },
 };
 
-// All sizes below are ESTIMATES of the Host Dialog (characters per row, rows per page); the real
-// rendering is not measured here. `dialog.set({size:"xlarge"})` gave about 115 columns on a 200-column
-// terminal on Host 2.3.2, so without a usable `renderer.width` a conservative width is assumed.
-const DEFAULT_DIALOG_WIDTH_CHARS = 60;
-const MAX_DIALOG_WIDTH_CHARS = 100;
-const MIN_DIALOG_WIDTH_CHARS = 20;
-const DEFAULT_PAGE_LINES = 8;
-const MIN_PAGE_LINES = 6;
-const MAX_PAGE_LINES = 30;
-const DIALOG_CHROME_LINES = 14;
-
-/**
- * Rows of message text per page for a terminal `height` rows high. ESTIMATE: the Dialog's top margin
- * is assumed to grow with the screen (a quarter of the height, conservatively), the frame, title and
- * buttons take a fixed amount, and the result is bounded so a tall terminal never gets a page taller
- * than the Dialog can show. Only 24 and 40 rows were measured on Host 2.3.2.
- */
-export function dialogPageBudget(height: number): number {
-  const h = Math.floor(height);
-  return Math.max(MIN_PAGE_LINES, Math.min(MAX_PAGE_LINES, h - DIALOG_CHROME_LINES - Math.ceil(h / 4)));
-}
-
-function visualLines(line: string, width: number): number {
-  return Math.max(1, Math.ceil(line.length / Math.max(1, width)));
-}
-
-/** Cuts at most `rows * width` characters, preferring a break after a space; always takes >= 1 char. */
-function takeRows(text: string, rows: number, width: number): [string, string] {
-  const limit = Math.max(1, rows * width);
-  if (text.length <= limit) return [text, ""];
-  const window = text.slice(0, limit);
-  const space = window.lastIndexOf(" ");
-  const cut = space + 1 > limit / 2 ? space + 1 : limit;
-  return [text.slice(0, cut), text.slice(cut)];
-}
-
-/**
- * Splits text into pages for a Dialog that can neither scroll nor grow. Display only: no character
- * of the text is dropped or reordered; the only additions are continuation headings on split GAP or
- * Worktree blocks. A block (heading line + lines indented by two spaces) is kept together when it fits
- * one page; otherwise it is split between its lines, and a single line larger than a page is split by
- * characters. Each page stays within `maxLines` ESTIMATED rows (characters / width), including the
- * continuation heading when one is added.
- */
-export function paginateForDialog(text: string, width: number, maxLines: number): string[] {
-  const w = Math.max(1, Math.floor(width));
-  const budget = Math.max(1, Math.floor(maxLines));
-  type Block = { lines: string[]; contHeading: string | null; placed: boolean };
-  const blocks: Block[] = [];
-  for (const line of text.split("\n")) {
-    const last = blocks[blocks.length - 1];
-    if (line.startsWith("  ") && last !== undefined) last.lines.push(line);
-    else {
-      const match = /^(\[GAP-\d+\] \S+|\[GIT-WORKTREE-SCOPE\])/u.exec(line);
-      blocks.push({ lines: [line], contHeading: match === null ? null : `${match[0]} (cont.)`, placed: false });
-    }
-  }
-  const pages: string[][] = [];
-  let current: string[] = [];
-  let used = 0;
-  const newPage = (): void => {
-    pages.push(current);
-    current = [];
-    used = 0;
-  };
-  /** Heading for a page that continues `block`; omitted when it would leave no room for content. */
-  const headingFor = (block: Block): string | null =>
-    block.placed && block.contHeading !== null && visualLines(block.contHeading, w) < budget
-      ? block.contHeading
-      : null;
-  const startPage = (block: Block): void => {
-    const heading = headingFor(block);
-    if (heading !== null) {
-      current.push(heading);
-      used += visualLines(heading, w);
-    }
-  };
-  for (const block of blocks) {
-    const blockCost = block.lines.reduce((sum, line) => sum + visualLines(line, w), 0);
-    if (current.length > 0 && used + blockCost > budget && blockCost <= budget) newPage();
-    for (const line of block.lines) {
-      let rest = line;
-      do {
-        if (current.length === 0) startPage(block);
-        const space = budget - used;
-        const cost = visualLines(rest, w);
-        if (space >= cost) {
-          current.push(rest);
-          used += cost;
-          block.placed = true;
-          rest = "";
-        } else if (current.length > 0 && cost <= budget - (headingFor(block) === null ? 0 : visualLines(headingFor(block) ?? "", w))) {
-          newPage(); // the whole line fits a fresh page: do not split it
-        } else if (space <= 0) {
-          newPage();
-        } else {
-          const [head, tail] = takeRows(rest, space, w);
-          current.push(head);
-          used += visualLines(head, w);
-          block.placed = true;
-          rest = tail;
-          newPage();
-        }
-      } while (rest !== "");
-    }
-  }
-  if (current.length > 0 || pages.length === 0) pages.push(current);
-  return pages.map((page) => page.join("\n"));
-}
 
 const NO_SESSION_TEXT = "Justice: open a session first (no session is selected).";
 const NO_TARGET_TEXT: Readonly<Record<Exclude<AdvisoryCommandName, "justice-on">, string>> = {
@@ -316,73 +211,13 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           /* fail-open: display failure must not reach the Host */
         }
       };
-      const dialogWidth = (): number => {
-        const width: unknown = ctx.renderer?.width;
-        return typeof width === "number" && Number.isFinite(width)
-          ? Math.min(MAX_DIALOG_WIDTH_CHARS, Math.max(MIN_DIALOG_WIDTH_CHARS, Math.floor(width * 0.5)))
-          : DEFAULT_DIALOG_WIDTH_CHARS;
-      };
-      const pageBudget = (): number => {
-        const height: unknown = ctx.renderer?.height;
-        return typeof height === "number" && Number.isFinite(height)
-          ? dialogPageBudget(height)
-          : DEFAULT_PAGE_LINES;
-      };
-      /**
-       * Shared Dialog pager (Daily and S4). `isCurrent` is checked before the first Dialog, before
-       * every page and right after each confirm resolves; when it turns false nothing more is shown.
-       * A multi-page text without `dialog.confirm` is replaced by `multiPageWithoutConfirm`.
-       */
-      const showPagedDialog = async (
+      const showPagedDialog = (
         title: string,
         message: string,
         isCurrent: () => boolean,
         multiPageWithoutConfirm: string,
-      ): Promise<void> => {
-        if (!isCurrent()) return;
-        try {
-          // `dialog.set` acts on the ACTIVE dialog, so it is called right after one is opened.
-          const widen = (): void => {
-            try {
-              ctx.ui.dialog.set?.({ size: "xlarge" });
-            } catch {
-              /* fail-open: a narrower dialog is still readable */
-            }
-          };
-          const pages = paginateForDialog(message, dialogWidth(), pageBudget());
-          const confirm = ctx.ui.dialog.confirm;
-          if (pages.length <= 1 || typeof confirm !== "function") {
-            const single = ctx.ui.dialog.alert({
-              title,
-              message: pages.length <= 1 ? message : multiPageWithoutConfirm,
-            });
-            widen();
-            await single;
-            return;
-          }
-          for (let index = 0; index < pages.length; index += 1) {
-            if (!isCurrent()) return;
-            const page = pages[index] ?? "";
-            const label = `${title} (${index + 1}/${pages.length})`;
-            if (index === pages.length - 1) {
-              const last = ctx.ui.dialog.alert({ title: label, message: page });
-              widen();
-              await last;
-              return;
-            }
-            const pending = confirm.call(ctx.ui.dialog, {
-              title: label,
-              message: page,
-              label: { confirm: "Next", cancel: "Close" },
-            });
-            widen();
-            const next = await pending;
-            if (next !== true || !isCurrent()) return;
-          }
-        } catch {
-          /* fail-open */
-        }
-      };
+      ): Promise<void> =>
+        sharedShowPagedDialog({ dialog: ctx.ui.dialog, renderer: ctx.renderer, title, message, isCurrent, multiPageWithoutConfirm });
       // Daily: a long text without confirm degrades to a single alert with the full text.
       const dialog = (name: AdvisoryCommandName, message: string): Promise<void> =>
         showPagedDialog(COMMANDS[name].title, message, () => !disposed, message);

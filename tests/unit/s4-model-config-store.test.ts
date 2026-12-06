@@ -5,6 +5,7 @@ import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-conf
 import { parseConcreteRefBounded } from "../../src/runtime/s4-model-config/model-ref";
 import {
   createModelConfigStore,
+  DRAFT_LIMITS,
   draftDigest,
   parseDraft,
   stableStringify,
@@ -83,11 +84,35 @@ describe("parseDraft", () => {
     expect(parseDraft({ scope: "project", edits: [{ kind: "activeProfile", value: null }] })).not.toBeNull();
   });
 
+  it("rejects non-JSON definitions without mutating the input", () => {
+    const definition = { model: "p/big", omitted: undefined };
+    const draft = putAlias("x", definition);
+    expect(parseDraft(draft)).toBeNull();
+    expect(Object.hasOwn(definition, "omitted")).toBe(true);
+  });
+
   it.each([
     ["extra key", { ...putAlias("x", {}), path: "/etc/passwd" }],
     ["arbitrary path edit", { scope: "global", edits: [{ kind: "put", section: "modelAliases", id: "x", def: {}, path: "/x" }] }],
     ["omitted put definition", { scope: "global", edits: [{ kind: "put", section: "modelAliases", id: "x" }] }],
     ["undefined put definition", putAlias("x", undefined)],
+    ["non-JSON put definition (function)", putAlias("x", () => undefined)],
+    ["non-JSON put definition (symbol)", putAlias("x", Symbol("definition"))],
+    ["non-JSON put definition (non-finite number)", putAlias("x", { model: Number.NaN })],
+    ["non-JSON put definition (undefined object member)", putAlias("x", { model: "p/x", extra: undefined })],
+    ["non-JSON put definition (undefined array member)", putAlias("x", { models: ["p/x", undefined] })],
+    ["non-JSON put definition (sparse array)", putAlias("x", { models: new Array(1) })],
+    ["non-JSON put definition (BigInt)", putAlias("x", { model: 1n })],
+    ["non-JSON put definition (cycle)", (() => {
+      const definition: Record<string, unknown> = {};
+      definition.self = definition;
+      return putAlias("x", definition);
+    })()],
+    ["non-JSON put definition (accessor)", putAlias("x", Object.defineProperty({}, "model", { get: () => "p/x", enumerable: true }))],
+    ["non-JSON put definition (symbol key)", putAlias("x", { [Symbol("extra")]: "ignored" })],
+    ["non-JSON put definition (non-plain object)", putAlias("x", new Date(0))],
+    ["non-JSON request definition (function)", { scope: "global", edits: [{ kind: "request", op: "put", id: "x", def: () => undefined }] }],
+    ["non-JSON request definition (symbol)", { scope: "global", edits: [{ kind: "request", op: "put", id: "x", def: Symbol("definition") }] }],
     ["unknown edit kind", { scope: "global", edits: [{ kind: "exec", command: "rm" }] }],
     ["unknown section", { scope: "global", edits: [{ kind: "put", section: "requests", id: "x", def: {} }] }],
     ["reserved id", { scope: "global", edits: [{ kind: "remove", section: "agents", id: "constructor" }] }],
@@ -98,6 +123,43 @@ describe("parseDraft", () => {
     ["not an object", "draft"],
   ])("rejects %s", (_name, value) => {
     expect(parseDraft(value)).toBeNull();
+  });
+
+  it("bounds Policy Agent model and category payloads by UTF-8 bytes", () => {
+    const models = Array.from({ length: 3 }, (_, i) => `${i}${"漢".repeat(999)}`);
+    const modelPayload = JSON.stringify({ models, categories: ["review"] });
+    expect(modelPayload.length).toBeLessThan(DRAFT_LIMITS.maxDefBytes);
+    expect(new TextEncoder().encode(modelPayload).byteLength).toBeGreaterThan(DRAFT_LIMITS.maxDefBytes);
+    expect(parseDraft({
+      scope: "global",
+      edits: [{ kind: "policyAgent", op: "put", agent: "worker", models, categories: ["review"] }],
+    })).toBeNull();
+
+    const categories = Array.from({ length: 33 }, (_, i) => `c${String(i).padStart(2, "0")}-${"c".repeat(252)}`);
+    const categoryPayload = JSON.stringify({ models: ["p/small"], categories });
+    expect(new TextEncoder().encode(categoryPayload).byteLength).toBeGreaterThan(DRAFT_LIMITS.maxDefBytes);
+    expect(parseDraft({
+      scope: "global",
+      edits: [{ kind: "policyAgent", op: "put", agent: "worker", models: ["p/small"], categories }],
+    })).toBeNull();
+  });
+
+  it("rejects Policy Agent puts when individually valid UTF-8 payloads exceed the aggregate limit", () => {
+    const models = ["漢".repeat(1000), "語".repeat(1000)];
+    const edits = Array.from({ length: 11 }, (_, i) => ({
+      kind: "policyAgent" as const,
+      op: "put" as const,
+      agent: `worker-${i}`,
+      models,
+    }));
+    const payloadBytes = edits.map((edit) => new TextEncoder().encode(JSON.stringify({
+      models: edit.models,
+      categories: edit.categories,
+    })).byteLength);
+    expect(payloadBytes.every((size) => size <= DRAFT_LIMITS.maxDefBytes)).toBe(true);
+    expect(payloadBytes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(DRAFT_LIMITS.maxDraftBytes);
+    expect(edits.every((edit) => parseDraft({ scope: "global", edits: [edit] }) !== null)).toBe(true);
+    expect(parseDraft({ scope: "global", edits })).toBeNull();
   });
 
   it("digests equal drafts equally regardless of key order", () => {
@@ -159,7 +221,7 @@ describe("store.preview — JSONC range edits", () => {
     expect(after.replaceAll("\r\n", "")).not.toContain("\n");
   });
 
-  it("omits undefined object members when rendering a JSON value", async () => {
+  it("omits undefined object members when rendering a typed preview value", async () => {
     const { store } = harness({ global: enc(GLOBAL) });
     const preview = await store.preview(putAlias("deep", { model: "p/big", ignored: undefined }), await revisionOf(store), false);
     expect(preview.ok).toBe(true);
