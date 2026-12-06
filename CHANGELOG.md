@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## [6.5.0](https://github.com/yohi/justice/compare/v6.4.1...v6.5.0) (2026-12-06)
+
+
+### Features
+
+* **s4:** improve model manager usability and configuration workflow ([#446](https://github.com/yohi/justice/issues/446)) ([3e00aa5](https://github.com/yohi/justice/commit/3e00aa5e32d05625c042214043adef9a6e87cfe0))
+* **s4:** Model Managerの表示・初期設定・Requests/Policy管理・診断を改善 ([#446](https://github.com/yohi/justice/issues/446)) ([b77262d](https://github.com/yohi/justice/commit/b77262df08af62394fc7f87946565d42031221d3)), closes [#440](https://github.com/yohi/justice/issues/440)
+* **s4:** RequestとAgent PolicyのDraft語彙と診断のkey pathを追加 ([#446](https://github.com/yohi/justice/issues/446)) ([5da63a1](https://github.com/yohi/justice/commit/5da63a13a30129ca15836c5d9a50e7b62952522e)), closes [#440](https://github.com/yohi/justice/issues/440)
+
+
+### Bug Fixes
+
+* draftの非JSON値を拒否 ([a58831a](https://github.com/yohi/justice/commit/a58831aa06f45e90eacb75d53fa0806361990fa0))
+* PR [#447](https://github.com/yohi/justice/issues/447) のレビュー指摘に対応 ([7eee93e](https://github.com/yohi/justice/commit/7eee93ed57442645ebfafc618872f6767397e38b))
+* PR [#447](https://github.com/yohi/justice/issues/447)のレビュー指摘に対応 ([952adbe](https://github.com/yohi/justice/commit/952adbe1a55f83138b94f84c0a04953d52e15f80))
+* Request件数をDraft適用後の合成結果に一致 ([9cd8e91](https://github.com/yohi/justice/commit/9cd8e91fde363d5f6afd2a62067a65a32c6e3da1))
+* S4 Model Managerレビュー指摘を修正 ([719864e](https://github.com/yohi/justice/commit/719864e5743fb184416c19207f7bffdcfb48cb61))
+* **s4:** Policy確認とLink編集の境界を保持する ([f65b3f8](https://github.com/yohi/justice/commit/f65b3f8502e2bdaedf8a461fbd34f67ed47fc732))
+
 ## [6.4.1](https://github.com/yohi/justice/compare/v6.4.0...v6.4.1) (2026-12-06)
 
 

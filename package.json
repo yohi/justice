@@ -1,6 +1,6 @@
 {
   "name": "@yohi/justice",
-  "version": "6.4.1",
+  "version": "6.5.0",
   "description": "OpenCode plugin bridging Superpowers and oh-my-openagent",
   "publishConfig": {
     "registry": "https://npm.pkg.github.com"
