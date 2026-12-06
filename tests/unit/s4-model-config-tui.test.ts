@@ -30,8 +30,10 @@ const readData = (over: Record<string, unknown> = {}): ReadData => ({
       aliases: [{ id: "fast", models: ["p/small"] }],
       agents: [{ id: "worker", models: ["@fast"], categories: ["review"] }],
       categories: [{ id: "review", models: ["p/small"], agent: "worker" }],
+      requests: [{ id: "daily", agent: "worker", category: "review" }],
       profiles: [{ id: "economy", aliases: [], agents: [], categories: [{ id: "review", models: ["p/small"] }] }],
       policy: [{ model: "p/small", availability: "AVAILABLE" }],
+      policyAgents: [{ agent: "worker", models: ["p/small"], categories: ["review"] }],
     },
   },
   effective: {
@@ -39,6 +41,7 @@ const readData = (over: Record<string, unknown> = {}): ReadData => ({
     aliases: [{ id: "fast", layer: "global", models: ["p/small"] }],
     agents: [{ id: "worker", layer: "global", categories: ["review"], candidates: [{ model: "p/small", catalog: "ENABLED", availability: "AVAILABLE", agentPolicy: "ALLOWED" }] }],
     categories: [{ id: "review", layer: "global", agent: "worker", candidates: [{ model: "p/small", catalog: "ENABLED", availability: "AVAILABLE" }] }],
+    requests: [{ id: "daily", layer: "global", agent: "worker", category: "review" }],
   },
   catalog: {
     state: "AVAILABLE",
@@ -254,9 +257,9 @@ describe("opening the manager", () => {
 
   it("shows Saved / Draft / Effective / Active Snapshot / Recommended / Native-configured / Observed separately", async () => {
     const h = createTuiHarness({ server: server() });
-    h.script("status", () => undefined, "close");
+    h.script("status", "close");
     await open(h);
-    const rows = h.log.selectOptions[1]?.map((o) => o.title).join("\n") ?? "";
+    const rows = h.viewed();
     for (const label of ["Saved Configuration", "Effective Configuration", "Draft Configuration", "Active Session Snapshot", "Recommended Model", "Native Agent Configured Model: worker=p/small", "Observed Execution Model: NOT_VERIFIED", "Native application: NOT_ENABLED"]) {
       expect(rows).toContain(label);
     }
@@ -301,7 +304,7 @@ describe("opening the manager", () => {
       ],
     }) as PreviewData;
     const instructions = renderPreview(preview).join("\n");
-    expect(instructions).toContain("Project justice.jsonc (<project root>/.opencode/) (no byte change)");
+    expect(instructions).toContain("Project <project root>/.opencode/justice.jsonc (no byte change)");
     expect(instructions).toContain("  (none)");
     expect(instructions).toContain("Impact: this project only.");
     expect(instructions).toContain('REMOVE  ["agents","worker"]');
@@ -394,7 +397,7 @@ describe("editing a draft and previewing", () => {
   it("builds an alias definition from the Native catalog (provider / model / variant) and previews it; Save is not offered", async () => {
     const h = createTuiHarness({ server: server() });
     h.typed("deep");
-    h.script("modelAliases", "new", "single", "native", "p", "big", "high", "view", () => undefined, "back", "back", "preview", () => undefined /* close preview view */, "manual", () => undefined, "close");
+    h.script("modelAliases", "new", "single", "native", "p", "big", "high", "view", "back", "back", "preview", "manual", "close");
     await open(h);
     const preview = h.rpcCalls.find((c) => c.input.op === "preview");
     expect(preview?.input).toMatchObject({
@@ -407,10 +410,10 @@ describe("editing a draft and previewing", () => {
       expect(options.map((o) => o.value)).not.toContain("save");
       expect(options.map((o) => o.value)).toContain("manual");
     }
-    const viewed = h.log.selectOptions.flat().map((o) => o.title).join("\n");
+    const viewed = h.viewed();
     expect(viewed).toContain('SET     ["modelAliases","deep"]');
     expect(viewed).toContain("Save is UNAVAILABLE");
-    expect(h.log.selectOptions.some((options) => options.some((option) => option.title.includes("DRAFT (unsaved)")))).toBe(true);
+    expect(viewed).toContain("DRAFT (unsaved)");
     expect(h.rpcCalls.map((c) => c.input.op)).not.toContain("save");
     expect(h.remaining()).toEqual({ selects: 0, prompts: 0, confirms: 0 });
   });
@@ -525,7 +528,7 @@ describe("editing a draft and previewing", () => {
     const saved = createTuiHarness({ server: server() });
     saved.script(
       "modelAliases", "id:fast", "remove",
-      "back", "preview", () => undefined, "close",
+      "back", "preview", "close",
     );
     await open(saved);
     const preview = saved.rpcCalls.find((call) => call.input.op === "preview");
@@ -585,7 +588,7 @@ describe("editing a draft and previewing", () => {
     h.typed("offline", "p/custom#high");
     h.script(
       "modelAliases", "new", "single", "native",
-      "back", "back", "preview", () => undefined, "close",
+      "back", "back", "preview", "close",
     );
     await open(h);
     expect(h.log.prompts).toContain("Model reference");
@@ -601,7 +604,7 @@ describe("editing a draft and previewing", () => {
     h.typed("manual", "@fast");
     h.script(
       "modelAliases", "new", "single", "manual",
-      "back", "back", "preview", () => undefined, "close",
+      "back", "back", "preview", "close",
     );
     await open(h);
     expect(h.log.selectTitles).toContain("Select a model source");
@@ -645,10 +648,9 @@ describe("editing a draft and previewing", () => {
       },
     });
     const h = createTuiHarness({ server: server({}, read) });
-    h.script("profiles", "p:economy", "diff", () => undefined, "back", "close");
+    h.script("profiles", "p:economy", "diff", "back", "close");
     await open(h);
-    const index = h.log.selectTitles.indexOf("Profile differences");
-    const lines = h.log.selectOptions[index]?.map((option) => option.title).join("\n") ?? "";
+    const lines = h.viewed();
     expect(lines).toContain("Profile economy: whole-definition replacement over the base");
     expect(lines).toContain("global file:");
     expect(lines).toContain("category review -> p/small");
@@ -670,10 +672,9 @@ describe("editing a draft and previewing", () => {
       },
     });
     const h = createTuiHarness({ server: server({}, read) });
-    h.script("profiles", "p:economy", "categories", "id:review", "view", () => undefined, "back", "back", "back", "close");
+    h.script("profiles", "p:economy", "categories", "id:review", "view", "back", "back", "back", "close");
     await open(h);
-    const index = h.log.selectTitles.indexOf("Definition");
-    const lines = h.log.selectOptions[index]?.map((option) => option.title).join("\n") ?? "";
+    const lines = h.viewed();
     expect(lines).toContain("saved overlay (global) -> p/big#high");
     expect(lines).not.toContain("p/small  catalog=");
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
@@ -732,7 +733,7 @@ describe("editing a draft and previewing", () => {
       "id:fast", "remove", "back",
       "profiles", "p:economy", "categories", "id:review", "chain",
       "add", "alias", "economyAlias", "done", "back", "back", "back",
-      "preview", () => undefined, "close",
+      "preview", "close",
     );
     await open(h);
     const aliasOptions = h.log.selectOptions[h.log.selectTitles.indexOf("Alias")]?.map((option) => option.value).sort();
@@ -778,7 +779,7 @@ describe("editing a draft and previewing", () => {
       "agents", "id:worker", "chain",
       "add", "native", "p", "big", "low",
       "item:0", "down", "done", "back", "back",
-      "preview", () => undefined, "close",
+      "preview", "close",
     );
     await open(h);
     expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
@@ -796,7 +797,7 @@ describe("editing a draft and previewing", () => {
     const h = createTuiHarness({ server: server() });
     h.script(
       "agents", "id:worker", "chain", "add", "alias", "fast", "done",
-      "back", "back", "preview", () => undefined, "close",
+      "back", "back", "preview", "close",
     );
     await open(h);
     expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
@@ -818,7 +819,7 @@ describe("editing a draft and previewing", () => {
     h.typed("no-variant");
     h.script(
       "modelAliases", "new", "single", "native", "p", "big", "",
-      "back", "back", "preview", () => undefined, "close",
+      "back", "back", "preview", "close",
     );
     await open(h);
     expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
@@ -830,19 +831,23 @@ describe("editing a draft and previewing", () => {
     const base = readData();
     const read = readData({ catalog: { ...base.catalog, truncated: true } });
     const h = createTuiHarness({ server: server({}, read) });
-    h.script("catalog", "p/big", () => undefined, "close");
+    // Provider -> Model -> detail; Esc (undefined) leaves the model list, then the provider list.
+    h.script("catalog", "p", "big", () => undefined, () => undefined, "close");
     await open(h);
     const index = h.log.selectTitles.findIndex((title) => title.startsWith("Native Model Catalog"));
     expect(h.log.selectTitles[index]).toContain("3+ chat models");
-    expect(h.log.selectOptions[index]?.find((option) => option.value === "p/big")?.footer).toContain("low, high");
-    expect(h.log.alerts[0]?.message).toContain("does not prove availability or Policy");
+    const modelRows = h.log.selectOptions[h.log.selectTitles.findIndex((title) => title.startsWith("p — models"))];
+    expect(modelRows?.find((option) => option.value === "big")?.description).toContain("2 variant(s)");
+    const detail = h.viewed();
+    expect(detail).toContain("p/big#high"); // the complete ID of every variant
+    expect(detail).toContain("does not confirm a contract, billing, authentication or quota");
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
   });
 
   it("creates a new active-profile draft after validating the entered identifier", async () => {
     const h = createTuiHarness({ server: server() });
     h.typed("fast-lane");
-    h.script("profiles", "new", "select", "back", "preview", () => undefined, "close");
+    h.script("profiles", "new", "select", "back", "preview", "close");
     await open(h);
     expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
       draft: { edits: [{ kind: "activeProfile", value: "fast-lane" }] },
@@ -896,7 +901,7 @@ describe("editing a draft and previewing", () => {
     h.script(
       "agents", "id:project-agent", "chain", "done", "back", "back",
       "categories", "id:project-category", "chain", "done", "back", "back",
-      "preview", () => undefined, "close",
+      "preview", "close",
     );
     await open(h);
     const edits = (h.rpcCalls.find((call) => call.input.op === "preview")?.input as {
@@ -910,7 +915,7 @@ describe("editing a draft and previewing", () => {
     const h = createTuiHarness({ server: server() });
     h.script(
       "agents", "id:worker", "chain", "add", "native", "p", "big", "low", "done", "back",
-      "id:worker", "chain", "done", "back", "back", "preview", () => undefined, "close",
+      "id:worker", "chain", "done", "back", "back", "preview", "close",
     );
     await open(h);
     expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
@@ -943,7 +948,7 @@ describe("editing a draft and previewing", () => {
       },
     });
     const h = createTuiHarness({ server: server({}, read) });
-    h.script("modelAliases", "id:project-only", "chain", "done", "back", "back", "preview", () => undefined, "close");
+    h.script("modelAliases", "id:project-only", "chain", "done", "back", "back", "preview", "close");
     await open(h);
     expect(h.rpcCalls.find((call) => call.input.op === "preview")?.input).toMatchObject({
       draft: { edits: [{ kind: "put", section: "modelAliases", id: "project-only", def: { model: "p/big#high" } }] },
@@ -954,15 +959,13 @@ describe("editing a draft and previewing", () => {
   it("views effective candidates and unconfigured Native agents without treating either as saved edits", async () => {
     const h = createTuiHarness({ server: server() });
     h.script(
-      "agents", "id:worker", "view", () => undefined, "back", "back",
-      "agents", "id:helper", "view", () => undefined, "back", "back",
-      "modelAliases", "id:fast", "view", () => undefined, "back", "back",
-      "categories", "id:review", "view", () => undefined, "back", "back", "close",
+      "agents", "id:worker", "view", "back", "back",
+      "agents", "id:helper", "view", "back", "back",
+      "modelAliases", "id:fast", "view", "back", "back",
+      "categories", "id:review", "view", "back", "back", "close",
     );
     await open(h);
-    const views = h.log.selectTitles.flatMap((title, index) =>
-      title === "Definition" ? [h.log.selectOptions[index]?.map((option) => option.title).join("\n") ?? ""] : [],
-    );
+    const views = h.log.alerts.filter((alert) => alert.title === "Definition").map((alert) => alert.message);
     expect(views[0]).toContain("p/small  catalog=ENABLED  availability=AVAILABLE  agentPolicy=ALLOWED");
     expect(views[1]).toContain("agent helper");
     expect(views[1]).toContain("not in the effective configuration");
@@ -1020,10 +1023,9 @@ describe("editing a draft and previewing", () => {
 
   it("shows generic manual guidance without previewing an empty draft", async () => {
     const h = createTuiHarness({ server: server() });
-    h.script("manual", () => undefined, "close");
+    h.script("manual", "close");
     await open(h);
-    const index = h.log.selectTitles.indexOf("Manual Edit Guidance");
-    const lines = h.log.selectOptions[index]?.map((option) => option.title).join("\n") ?? "";
+    const lines = h.viewed();
     expect(lines).toContain("no safe conditional update");
     expect(lines).toContain("Make a draft and run Preview Changes");
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read"]);
@@ -1122,7 +1124,7 @@ describe("editing a draft and previewing", () => {
       "add", "native", "p", "big", "low",
       "item:2", "up", // p/big#low before p/small
       "item:0", "remove", // drop @fast
-      "done", "back", "back", "preview", () => undefined, "discard", "close",
+      "done", "back", "back", "preview", "discard", "close",
     );
     h.answer(true);
     await open(h);
@@ -1135,7 +1137,7 @@ describe("editing a draft and previewing", () => {
 
   it("selects the active profile as a draft edit that applies only from the next explicit ON", async () => {
     const h = createTuiHarness({ server: server() });
-    h.script("profiles", "p:economy", "select", "back", "preview", () => undefined, "close");
+    h.script("profiles", "p:economy", "select", "back", "preview", "close");
     await open(h);
     expect(h.rpcCalls.find((c) => c.input.op === "preview")?.input).toMatchObject({ draft: { edits: [{ kind: "activeProfile", value: "economy" }] } });
     expect(h.log.toasts.join(" ")).toContain("next explicit S4 ON");
@@ -1236,7 +1238,7 @@ describe("Global Policy", () => {
       "add", "native", "p", "big", "high",
       "add", "native", "p", "small",
       "done", "back", "back",
-      "preview", "UNKNOWN", "preview", () => undefined, "close",
+      "preview", "UNKNOWN", "preview", "close",
     );
     await open(h);
     const previews = h.rpcCalls.filter((call) => call.input.op === "preview");
@@ -1309,15 +1311,15 @@ describe("transport, staleness and lifecycle", () => {
   it("degrades to read-only text when the Host has no selector", async () => {
     const h = createTuiHarness({ server: server(), noSelect: true });
     await open(h);
-    expect(h.log.alerts[0]?.message).toContain("Saved Configuration");
-    expect(h.log.alerts[0]?.message.length).toBeGreaterThan(0);
+    expect(h.viewed()).toContain("Saved Configuration");
+    expect(h.viewed()).toContain("Interactive editing needs a Host dialog selector");
     expect(h.rpcCalls.map((c) => c.input.op)).toEqual(["read"]);
   });
 
   it("uses only the Model Manager RPC (no prompt, synthetic message, session creation or other RPC)", async () => {
     const h = createTuiHarness({ server: server() });
     h.typed("deep");
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "close");
     await open(h);
     expect(new Set(h.rpcCalls.map((c) => c.definitionId))).toEqual(new Set(["justice-model-config"]));
     expect(h.sessionCreate).not.toHaveBeenCalled();
@@ -1336,7 +1338,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", (o) => {
       expect(o.options.find((x) => x.value === "save")?.disabled).toBe(true);
       return "preview";
-    }, () => undefined, "save", "close");
+    }, "save", "close");
     await open(h);
     expect(saveSpy).toHaveBeenCalledTimes(1);
     expect(h.rpcCalls.find((c) => c.input.op === "save")?.input).toMatchObject({ token: "b".repeat(32) });
@@ -1351,7 +1353,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     const h = createTuiHarness({ server: server({ preview: () => ok(withToken()) }, saveRead()) });
     h.typed("deep");
     h.answer(false);
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "save", "close");
     await open(h);
     expect(h.log.confirms).toHaveLength(1);
     expect(h.log.confirms[0]?.title).toBe("Save changes");
@@ -1364,7 +1366,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     const h = createTuiHarness({ server: server({ preview: () => ok(withToken()), save: saveSpy }, saveRead()) });
     h.typed("deep");
     h.answer(true);
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "save", "close");
     await open(h);
     expect(saveSpy).toHaveBeenCalledTimes(1);
     expect(h.log.alerts.map((a) => a.message).join(" ")).toContain("UNKNOWN");
@@ -1376,7 +1378,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     const h = createTuiHarness({ server: server({ preview: () => ok(withToken()), save: saveSpy }, saveRead()) });
     h.typed("deep");
     h.answer(true);
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "save", "close");
     await open(h);
     expect(saveSpy).toHaveBeenCalledTimes(1);
     expect(h.rpcCalls.map((call) => call.input.op)).toEqual(["read", "preview", "save", "read"]);
@@ -1399,7 +1401,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     });
     h.typed("deep");
     h.answer(true);
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "save", "close");
     await open(h);
     const messages = h.log.alerts.map((alert) => alert.message).join(" ");
     expect(saveSpy).toHaveBeenCalledTimes(1);
@@ -1427,7 +1429,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     });
     h.typed("deep");
     h.answer(true);
-    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", () => undefined, "save", "close");
+    h.script("modelAliases", "new", "single", "native", "p", "small", "back", "back", "preview", "save", "close");
     await open(h);
     const messages = h.log.alerts.map((alert) => alert.message).join(" ");
     expect(saveSpy).toHaveBeenCalledTimes(1);
@@ -1455,7 +1457,7 @@ describe("Save when the Server reports a safe conditional update (token path)", 
     h.script(
       "scope", "project",
       "modelAliases", "new", "single", "native", "p", "small", "back", "back",
-      "preview", () => undefined, "save", "close",
+      "preview", "save", "close",
     );
     await open(h);
     expect(h.log.confirms[0]?.message).toContain("This changes this project only.");
@@ -1488,28 +1490,28 @@ describe("edit-target layer attributes (F-001)", () => {
 
   it("keeps the Global agent's own categories, not the effective (Project) ones", async () => {
     const h = createTuiHarness({ server: server({}, mixed()) });
-    h.script("agents", "id:worker", "single", "native", "p", "big", "high", "back", "back", "preview", () => undefined, "close");
+    h.script("agents", "id:worker", "single", "native", "p", "big", "high", "back", "back", "preview", "close");
     await open(h);
     expect(previewDef(h)).toEqual({ model: "p/big#high", categories: ["review"] });
   });
 
   it("keeps the Global category's own agent, not the effective one", async () => {
     const h = createTuiHarness({ server: server({}, mixed()) });
-    h.script("categories", "id:review", "single", "native", "p", "big", "high", "back", "back", "preview", () => undefined, "close");
+    h.script("categories", "id:review", "single", "native", "p", "big", "high", "back", "back", "preview", "close");
     await open(h);
     expect(previewDef(h)).toEqual({ model: "p/big#high", agent: "worker" });
   });
 
   it("does not add categories from the effective configuration when the saved definition has none", async () => {
     const h = createTuiHarness({ server: server({}, mixed()) });
-    h.script("agents", "id:bare", "single", "native", "p", "big", "high", "back", "back", "preview", () => undefined, "close");
+    h.script("agents", "id:bare", "single", "native", "p", "big", "high", "back", "back", "preview", "close");
     await open(h);
     expect(previewDef(h)).toEqual({ model: "p/big#high" });
   });
 
   it("does not copy the base layer's agent into a profile overlay of the same category", async () => {
     const h = createTuiHarness({ server: server({}, mixed()) });
-    h.script("profiles", "p:economy", "categories", "id:review", "single", "native", "p", "big", "high", "back", "back", "back", "preview", () => undefined, "close");
+    h.script("profiles", "p:economy", "categories", "id:review", "single", "native", "p", "big", "high", "back", "back", "back", "preview", "close");
     await open(h);
     const edit = (h.rpcCalls.find((c) => c.input.op === "preview")?.input as { draft: { edits: Array<Record<string, unknown>> } }).draft.edits[0];
     expect(edit).toMatchObject({ section: "categories", profile: "economy", id: "review", def: { model: "p/big#high" } });
@@ -1522,7 +1524,7 @@ describe("edit-target layer attributes (F-001)", () => {
     h.script(
       "agents", "id:worker", "single", "native", "p", "big", "high", "single", "native", "p", "small", "back", "back",
       "categories", "new", "single", "native", "p", "big", "high", "back", "back",
-      "preview", () => undefined, "close",
+      "preview", "close",
     );
     await open(h);
     const edits = (h.rpcCalls.find((c) => c.input.op === "preview")?.input as { draft: { edits: Array<{ id: string; def: unknown }> } }).draft.edits;
@@ -1534,7 +1536,7 @@ describe("edit-target layer attributes (F-001)", () => {
 describe("Preview and Manual Edit Guidance across reloads and draft changes (F-002)", () => {
   const BUILD = ["modelAliases", "new", "single", "native", "p", "big", "high", "back", "back"] as const;
   const countOf = (h: ReturnType<typeof createTuiHarness>, text: string): number =>
-    h.log.selectOptions.flat().filter((o) => o.title.includes(text)).length;
+    [...h.log.alerts, ...h.log.pages].filter((m) => m.message.includes(text)).length;
   const ops = (h: ReturnType<typeof createTuiHarness>): string[] => h.rpcCalls.map((c) => String(c.input.op));
   /** read #1 has revision A, every later read has revision B. */
   const moving = (): ReturnType<typeof server> => {
@@ -1545,7 +1547,7 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
   it("makes the old Preview unusable after a Reload that observes another revision, and drops the stale draft", async () => {
     const h = createTuiHarness({ server: moving() });
     h.typed("deep");
-    h.script(...BUILD, "preview", () => undefined, "reload", "manual", () => undefined, "close");
+    h.script(...BUILD, "preview", "reload", "manual", "close");
     await open(h);
     expect(ops(h)).toEqual(["read", "preview", "read"]);
     expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(1); // only the first Preview, never after the Reload
@@ -1555,7 +1557,7 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
   it("does not reuse the old Preview after a Reload of the same revision: guidance is re-validated by the Server", async () => {
     const h = createTuiHarness({ server: server() });
     h.typed("deep");
-    h.script(...BUILD, "preview", () => undefined, "reload", "manual", () => undefined, () => undefined, "close");
+    h.script(...BUILD, "preview", "reload", "manual", () => undefined, "close");
     await open(h);
     expect(ops(h)).toEqual(["read", "preview", "read", "preview"]);
     expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(3); // preview, re-preview, guidance
@@ -1565,7 +1567,7 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
     let reads = 0;
     const h = createTuiHarness({ server: server({ read: () => { reads += 1; return reads === 1 ? ok(readData()) : { outcome: "UNAVAILABLE", reason: "READ_UNAVAILABLE" }; } }) });
     h.typed("deep");
-    h.script(...BUILD, "preview", () => undefined, "reload", "manual", () => undefined, () => undefined, "close");
+    h.script(...BUILD, "preview", "reload", "manual", () => undefined, "close");
     await open(h);
     expect(ops(h)).toEqual(["read", "preview", "read", "preview"]);
     expect(h.log.alerts.map((a) => a.message).join(" ")).toContain("could not read");
@@ -1574,7 +1576,7 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
   it("invalidates the Preview when the draft changes", async () => {
     const h = createTuiHarness({ server: server() });
     h.typed("deep", "second");
-    h.script(...BUILD, "preview", () => undefined, "modelAliases", "new", "single", "native", "p", "small", "back", "back", "manual", () => undefined, () => undefined, "close");
+    h.script(...BUILD, "preview", "modelAliases", "new", "single", "native", "p", "small", "back", "back", "manual", () => undefined, "close");
     await open(h);
     expect(ops(h)).toEqual(["read", "preview", "preview"]);
   });
@@ -1583,7 +1585,7 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
     const h = createTuiHarness({ server: server() });
     h.typed("deep");
     h.answer(true);
-    h.script(...BUILD, "preview", () => undefined, "scope", "project", "manual", () => undefined, "close");
+    h.script(...BUILD, "preview", "scope", "project", "manual", "close");
     await open(h);
     expect(ops(h)).toEqual(["read", "preview"]);
     expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(1);
@@ -1593,7 +1595,7 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
     const h = createTuiHarness({ server: server() });
     h.typed("deep");
     h.answer(true);
-    h.script(...BUILD, "preview", () => undefined, "discard", "manual", () => undefined, "close");
+    h.script(...BUILD, "preview", "discard", "manual", "close");
     await open(h);
     expect(ops(h)).toEqual(["read", "preview"]);
     expect(countOf(h, 'SET     ["modelAliases","deep"]')).toBe(1);
@@ -1602,9 +1604,9 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
   it("states that manual edits are not protected by an atomic compare-and-swap", async () => {
     const h = createTuiHarness({ server: server() });
     h.typed("deep");
-    h.script(...BUILD, "preview", () => undefined, "manual", () => undefined, "close");
+    h.script(...BUILD, "preview", "manual", "close");
     await open(h);
-    expect(h.log.selectOptions.flat().some((o) => o.title.includes("NOT protected by an atomic compare-and-swap"))).toBe(true);
+    expect(h.viewed()).toContain("NOT protected by an atomic compare-and-swap");
     expect(ops(h)).not.toContain("save");
   });
 });

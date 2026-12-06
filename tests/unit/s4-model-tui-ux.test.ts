@@ -1,0 +1,472 @@
+import { describe, expect, it } from "vitest";
+import { parseManagerRequest } from "../../src/runtime/s4-model-config/manager-rpc";
+import { problemHint, renderLocationGuidance, setupChecklist, emptyDraft } from "../../src/runtime/s4-model-tui";
+import { createTuiHarness } from "../helpers/model-tui-harness";
+import { baseRead, noneRead, open, previewOf, serverOf } from "../helpers/model-tui-fixtures";
+
+const rejected = (reason: string, at?: string): unknown => ({ outcome: "REJECTED", reason, data: { kind: "diagnostic", ...(at === undefined ? {} : { at }) } });
+const squash = (text: string): string => text.replace(/\n/gu, "");
+
+describe("read-only screens use the pager, not a searchable select (UX-01 / UX-08)", () => {
+  it("shows Status without any select dialog: no search box, no cursor", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("status", "close");
+    await open(h);
+    expect(h.log.selectTitles.every((title) => title.startsWith("Justice Model Manager"))).toBe(true);
+    expect(h.viewed()).toContain("Saved Configuration");
+    expect(h.remaining().selects).toBe(0);
+  });
+
+  it("shows Definition, Preview Changes and Manual Edit Guidance as paged text", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("modelAliases", "id:fast", "view", "back", "back", "agents", "id:worker", "chain", "done", "back", "back", "preview", "manual", "close");
+    await open(h);
+    const titles = [...h.log.alerts, ...h.log.pages].map((m) => m.title.replace(/ \(\d+\/\d+\)$/u, ""));
+    expect(titles).toEqual(expect.arrayContaining(["Definition", "Preview Changes", "Manual Edit Guidance"]));
+    expect(h.log.selectTitles.some((t) => ["Definition", "Preview Changes", "Manual Edit Guidance", "Status / Effective Configuration"].includes(t))).toBe(false);
+  });
+
+  it("keeps a very long model ID complete across pages on a small terminal", async () => {
+    const id = `provider/${"m".repeat(260)}#variant-${"v".repeat(40)}`;
+    const read = baseRead({
+      effective: { ...baseRead().effective, aliases: [{ id: "long", layer: "global", models: [id] }] },
+    });
+    const h = createTuiHarness({ server: serverOf(read), renderer: { height: 24, width: 80 } });
+    h.script("status", "close");
+    await open(h);
+    expect(h.log.pages.length).toBeGreaterThan(0);
+    // Only the message bodies, in the order shown: the ID may be split across pages but never loses a character.
+    expect(squash(h.log.shown.map((m) => m.message).join("\n"))).toContain(id);
+  });
+
+  it("does not cut a long Preview: 500 changes are all shown (the old viewer kept 400 lines)", async () => {
+    const changes = Array.from({ length: 500 }, (_, i) => ({ path: `modelAliases.a${i}`, change: "ADDED" }));
+    const read = baseRead();
+    const h = createTuiHarness({ server: serverOf(read, { preview: () => ({ outcome: "OK", data: { ...(previewOk500(changes) as object) } }) }) });
+    h.script("modelAliases", "id:fast", "single", "native", "p", "small", "back", "back", "preview", "close");
+    await open(h);
+    const text = h.viewed();
+    expect(text).toContain("modelAliases.a0");
+    expect(text).toContain("modelAliases.a499");
+    expect(text).not.toContain("more line(s) omitted");
+  });
+
+  it("Close on a page ends the viewer without more pages and without side effects", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()), renderer: { height: 24, width: 80 }, closeAfterPages: 1 });
+    h.script("status", "close");
+    await open(h);
+    expect(h.log.pages).toHaveLength(1);
+    expect(h.log.alerts.some((a) => /\(\d+\/\d+\)$/u.test(a.title))).toBe(false); // the last page was never reached
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+
+  it("shows the whole text in one alert when the Host has no confirm dialog", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()), noConfirm: true, renderer: { height: 24, width: 80 } });
+    h.script("status", "close");
+    await open(h);
+    const alert = h.log.alerts.find((a) => a.title === "Status / Effective Configuration");
+    expect(alert?.message).toContain("Saved Configuration");
+    expect(alert?.message).toContain("Save: UNAVAILABLE");
+  });
+});
+
+describe("Native Model Catalog: Provider -> Model -> detail, usable with hundreds of models (UX-05)", () => {
+  const big = (): ReturnType<typeof baseRead> => baseRead({
+    catalog: {
+      state: "AVAILABLE", truncated: true, nativeAgents: [], nativeConfigured: [],
+      models: ["a", "b", "c"].flatMap((provider) => Array.from({ length: 150 }, (_, i) => ({
+        provider, model: `m${String(i).padStart(3, "0")}`, enabled: i % 7 !== 0, variants: i % 2 === 0 ? ["low", "high"] : [],
+      }))),
+    },
+  });
+
+  it("lists providers, then only that provider's models by model ID, then the complete detail", async () => {
+    const h = createTuiHarness({ server: serverOf(big()) });
+    h.script("catalog", "b", "m042", () => undefined, () => undefined, "close");
+    await open(h);
+    const providers = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Native Model Catalog"))];
+    expect(providers?.map((o) => o.value)).toEqual(["a", "b", "c"]);
+    const models = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("b — models"))];
+    expect(models).toHaveLength(150);
+    expect(models?.[42]?.title).toBe("m042"); // the model ID is the row title
+    const detail = h.viewed();
+    expect(detail).toContain("b/m042");
+    expect(detail).toContain("b/m042#high");
+    expect(detail).toContain("does not confirm a contract, billing, authentication or quota");
+  });
+
+  it("shows a long provider/model ID completely in the detail", async () => {
+    const model = "x".repeat(180);
+    const read = baseRead({ catalog: { ...baseRead().catalog, models: [{ provider: "gateway", model, enabled: true, variants: [] }] } });
+    const h = createTuiHarness({ server: serverOf(read), renderer: { height: 24, width: 80 } });
+    h.script("catalog", "gateway", model, () => undefined, () => undefined, "close");
+    await open(h);
+    expect(squash(h.log.shown.map((m) => m.message).join("\n"))).toContain(`gateway/${model}`);
+  });
+
+  it("model selection for a definition keeps the provider -> model -> variant hierarchy with the full ID in the row", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("modelAliases", "id:fast", "single", "native", "p", "big", "high", "back", "back", "close");
+    await open(h);
+    const rows = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Model (p)"))];
+    expect(rows?.find((o) => o.value === "big")?.description).toContain("p/big");
+  });
+});
+
+describe("Quick Setup builds a valid first Draft from nothing (UX-02)", () => {
+  it("is offered only when no configuration exists", async () => {
+    const withFile = createTuiHarness({ server: serverOf(baseRead()) });
+    withFile.script("close");
+    await open(withFile);
+    expect(withFile.log.selectOptions[0]?.map((o) => o.value)).not.toContain("setup");
+    const none = createTuiHarness({ server: serverOf(noneRead()) });
+    none.script("close");
+    await open(none);
+    expect(none.log.selectOptions[0]?.map((o) => o.value)).toContain("setup");
+  });
+
+  it("walks Agent -> Request -> Policy -> validate with only the user's own choices, and saves nothing", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily", "budget");
+    h.answer(true);
+    h.script(
+      "setup",
+      "agents", "id:worker", "single", "native", "p", "small", "back", "back",
+      "requests", "new", "agent", "n:worker", "apply", "back",
+      "policy", "UNKNOWN",
+      "validate", "back",
+      "close",
+    );
+    await open(h);
+    const sent = previewOf(h);
+    expect(sent).toBeDefined();
+    expect(parseManagerRequest(sent)).not.toBeNull();
+    expect(sent).toMatchObject({
+      op: "preview",
+      draft: {
+        scope: "global",
+        policyConfirmed: true,
+        edits: [
+          { kind: "put", section: "agents", id: "worker", def: { model: "p/small" } },
+          { kind: "request", op: "put", id: "daily", def: { agent: "worker" } },
+          { kind: "policyModel", op: "put", ref: "p/small", billingRef: "budget", availability: "UNKNOWN" },
+        ],
+      },
+    });
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read", "preview"]);
+    expect(h.sessionCreate).not.toHaveBeenCalled();
+    expect(h.viewed()).toContain("Preview");
+    expect(h.remaining()).toEqual({ selects: 0, prompts: 0, confirms: 0 });
+  });
+
+  it("states that nothing is preselected and marks the Request step as required until one exists", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.script("setup", "back", "close");
+    await open(h);
+    const intro = h.log.alerts.find((a) => a.title === "Quick Setup")?.message ?? "";
+    expect(intro).toContain("nothing is preselected or guessed");
+    expect(intro).toContain("Nothing is saved");
+    const hub = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Quick Setup"))];
+    expect(hub?.find((o) => o.value === "requests")?.description).toContain("REQUIRED");
+    expect(hub?.find((o) => o.value === "validate")?.disabled).toBe(true);
+  });
+
+  it("never offers a fixed provider, model or role: the checklist starts empty", () => {
+    const checklist = setupChecklist(noneRead(), emptyDraft("global"));
+    expect(checklist).toEqual({ aliases: 0, agents: 0, categories: 0, requests: 0, missingPolicy: [] });
+  });
+});
+
+describe("Requests management (UX-03)", () => {
+  it("creates a request from a user-chosen category and allowFallback, then previews it", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("weekly");
+    h.script("requests", "new", "category", "n:review", "fallback", "false", "apply", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "request", op: "put", id: "weekly", def: { category: "review", allowFallback: false } }] } });
+    expect(h.remaining()).toEqual({ selects: 0, prompts: 0, confirms: 0 });
+  });
+
+  it("edits an existing request as a whole-definition replacement starting from the saved one", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("requests", "id:daily", "edit", "explicit", "pick", "native", "p", "small", "apply", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "request", op: "put", id: "daily", def: { agent: "worker", category: "review", explicit: "p/small" } }] } });
+  });
+
+  it("removes a request as a draft edit and shows the pending removal", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("requests", "id:daily", "remove", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "request", op: "remove", id: "daily" }] } });
+    const second = h.log.selectOptions.filter((_, i) => h.log.selectTitles[i]?.startsWith("Requests"))[1];
+    expect(second?.find((o) => o.value === "id:daily")?.description).toContain("pending removal");
+  });
+
+  it("requires an agent or a category before a request can be applied", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("empty");
+    h.script("requests", "new", "cancel", "back", "close");
+    await open(h);
+    const editor = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Request empty"))];
+    expect(editor?.find((o) => o.value === "apply")?.disabled).toBe(true);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+
+  it("keeps the 16 request limit and the identifier rule", async () => {
+    const requests = Array.from({ length: 16 }, (_, i) => ({ id: `r${i}`, agent: "worker" }));
+    const base = baseRead();
+    const full = baseRead({
+      layers: { global: { ...base.layers.global, requests } },
+      effective: { ...base.effective, requests: requests.map((r) => ({ ...r, layer: "global" })) },
+    });
+    const h = createTuiHarness({ server: serverOf(full) });
+    h.script("requests", "back", "close");
+    await open(h);
+    const menu = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Requests"))];
+    expect(menu?.find((o) => o.value === "new")?.disabled).toBe(true);
+
+    const invalid = createTuiHarness({ server: serverOf(baseRead()) });
+    invalid.typed("bad id with spaces");
+    invalid.script("requests", "new", "back", "close");
+    await open(invalid);
+    expect(invalid.log.toasts).toContain("Invalid identifier.");
+    expect(invalid.log.selectTitles.some((t) => t.startsWith("Request bad"))).toBe(false);
+  });
+
+  it("states that requests are not part of any Profile", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("requests", "back", "close");
+    await open(h);
+    expect(h.log.selectTitles.find((t) => t.startsWith("Requests"))).toContain("not part of any Profile");
+  });
+});
+
+describe("Agent / Category links (UX-03)", () => {
+  it("edits the Categories an Agent declares without touching its model chain", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("agents", "id:worker", "link", "id:review", "done", "back", "back", "preview", "close");
+    await open(h);
+    const edit = (previewOf(h) as unknown as { draft: { edits: Array<{ def: Record<string, unknown> }> } }).draft.edits[0];
+    expect(edit?.def).toEqual({ model: "@fast" }); // the only declared Category was toggled off
+  });
+
+  it("sets and clears the worker Agent of a Category", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("categories", "id:review", "link", "none", "back", "back", "preview", "close");
+    await open(h);
+    const edit = (previewOf(h) as unknown as { draft: { edits: Array<{ def: Record<string, unknown> }> } }).draft.edits[0];
+    expect(edit?.def).toEqual({ model: "p/small" });
+  });
+
+  it("asks for a model first when an Agent has no definition yet", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("agents", "id:helper", "link", "id:review", "done", "back", "back", "close");
+    await open(h);
+    expect(h.log.toasts.some((t) => t.includes("Set a model first"))).toBe(true);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+});
+
+describe("Global Policy / Availability management (UX-03)", () => {
+  it("adds a model: input first, then an independent confirmation that never echoes the billing reference", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("budget-2");
+    h.answer(true);
+    h.script("policy", "models", "new", "native", "p", "big", "high", "UNKNOWN", "back", "back", "preview", "close");
+    await open(h);
+    expect(h.log.confirms).toHaveLength(1);
+    expect(h.log.confirms[0]?.message).toContain("GLOBAL");
+    expect(h.log.confirms[0]?.message).toContain("not proof of an owner authorization");
+    expect(h.log.confirms[0]?.message).not.toContain("budget-2");
+    expect(previewOf(h)).toMatchObject({
+      draft: { scope: "global", policyConfirmed: true, edits: [{ kind: "policyModel", op: "put", ref: "p/big#high", billingRef: "budget-2", availability: "UNKNOWN" }] },
+    });
+  });
+
+  it("offers UNKNOWN first and never preselects AVAILABLE", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("budget-2");
+    h.script("policy", "models", "new", "native", "p", "small", () => undefined, "back", "back", "close");
+    await open(h);
+    const options = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Availability of"))];
+    expect(options?.map((o) => o.value)).toEqual(["UNKNOWN", "AVAILABLE", "UNAVAILABLE"]);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+
+  it("makes no draft when the user declines the confirmation", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("budget-2");
+    h.answer(false);
+    h.script("policy", "models", "new", "native", "p", "small", "UNKNOWN", "back", "back", "preview");
+    await open(h);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+    expect(h.log.selectOptions.at(-1)?.find((o) => o.value === "preview")?.disabled).toBe(true);
+  });
+
+  it("does not edit Policy for the Project target and says why", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("scope", "project", "policy", "close");
+    await open(h);
+    expect(h.log.alerts.find((a) => a.title === "Global Policy")?.message).toContain("only in the Global file");
+  });
+
+  it("sets an agent allowance (models and Categories) after confirmation", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(true);
+    h.script("policy", "agents", "new", "n:helper", "edit", "add", "native", "p", "small", "done", "id:review", "done", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { policyConfirmed: true, edits: [{ kind: "policyAgent", op: "put", agent: "helper", models: ["p/small"], categories: ["review"] }] },
+    });
+  });
+
+  it("forgets the Policy confirmation once the Policy edit it was given for is withdrawn", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("budget-2");
+    h.answer(true, true);
+    h.script(
+      "policy", "models", "new", "native", "p", "big", "high", "UNKNOWN", // Policy edit, confirmed
+      "m:p/big#high", "remove",                                           // ...withdrawn (a draft-only put just disappears), confirmed
+      "back", "back",
+      "modelAliases", "id:fast", "single", "native", "p", "small", "back", "back", "preview", "close",
+    );
+    await open(h);
+    const draft = (previewOf(h) as unknown as { draft: { edits: Array<{ kind: string }>; policyConfirmed?: boolean } }).draft;
+    expect(draft.edits.map((e) => e.kind)).toEqual(["put"]); // only the alias edit is left
+    expect(draft.policyConfirmed).toBeUndefined();            // an earlier confirmation is not carried over
+  });
+});
+
+describe("Diagnostics are specific and safe (UX-04)", () => {
+  it("explains the missing-requests problem in Status with its key path and next step", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead({ effective: undefined, effectiveReason: "INVALID_SCHEMA", effectiveAt: "requests" })) });
+    h.script("status", "close");
+    await open(h);
+    const text = h.viewed();
+    expect(text).toContain("[INVALID_SCHEMA at requests]");
+    expect(text).toContain("No named Request is defined");
+    const menu = h.log.selectOptions[0]?.find((o) => o.value === "status");
+    expect(menu?.description).toContain("INVALID_SCHEMA at requests");
+  });
+
+  it("explains a rejected Preview with the reason, the key path and the next step", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead(), { preview: () => rejected("INVALID_SCHEMA", "requests") }) });
+    h.script("modelAliases", "id:fast", "single", "native", "p", "small", "back", "back", "preview", "close");
+    await open(h);
+    const message = h.log.alerts.find((a) => a.title === "Preview")?.message ?? "";
+    expect(message).toContain("No named Request is defined");
+    expect(message).toContain("[INVALID_SCHEMA at requests]");
+  });
+
+  it.each([
+    ["UNKNOWN_ALIAS", "agents.worker", "agents.worker"],
+    ["POLICY_REFERENCE_MISSING", "agents.worker", "Global Policy has no entry"],
+    ["POLICY_REFERENCE_MISSING", "policy.agents.worker.models", "allowed-model list"],
+    ["STRUCTURE_INVALID", "agents.worker.categories", "agents.worker.categories"],
+    ["INVALID_MODEL_REF", "requests.daily.explicit", "provider/model#variant"],
+    ["INVALID_SCHEMA", "requests.daily", "agent or a category"],
+    ["BASE_INVALID", undefined, "candidate diagnostics"],
+    ["LIMIT_EXCEEDED", "requests", "16 Requests"],
+  ])("gives a next step for %s at %s", (reason, at, expected) => {
+    expect(problemHint(reason, at)).toContain(expected);
+  });
+
+  it("keeps unconfirmed, unavailable and not-in-catalog distinct in the candidate notes", async () => {
+    const effective = {
+      ...baseRead().effective,
+      agents: [{
+        id: "worker", layer: "global", categories: [],
+        candidates: [
+          { model: "p/a", catalog: "NOT_IN_CATALOG", availability: "UNKNOWN", agentPolicy: "ALLOWED" },
+          { model: "p/b#x", catalog: "VARIANT_MISMATCH", availability: "UNAVAILABLE", agentPolicy: "NOT_ALLOWED" },
+          { model: "p/c", catalog: "DISABLED", availability: "NO_POLICY", agentPolicy: "NO_AGENT_POLICY" },
+          { model: "p/ok", catalog: "ENABLED", availability: "AVAILABLE", agentPolicy: "ALLOWED" },
+        ],
+      }],
+    };
+    const h = createTuiHarness({ server: serverOf(baseRead({ effective })) });
+    h.script("status", "close");
+    await open(h);
+    const text = h.viewed();
+    expect(text).toContain("p/a — catalog: NOT in the Native catalog; availability: UNKNOWN (not confirmed)");
+    expect(text).toContain("p/b#x — catalog: this variant is not offered");
+    expect(text).toContain("availability: UNAVAILABLE (declared in Global Policy)");
+    expect(text).toContain("Agent Policy: this Agent is not allowed to use it");
+    expect(text).toContain("p/c — catalog: DISABLED in the Native catalog; availability: no Global Policy entry");
+    expect(text).not.toContain("p/ok —");
+    expect(text).toContain("none of this proves availability, billing or quota");
+  });
+
+  it("never prints an absolute path, a credential or a billing reference", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead(), { preview: () => rejected("READ_UNAVAILABLE") }) });
+    h.script("status", "modelAliases", "id:fast", "single", "native", "p", "small", "back", "back", "preview", "close");
+    await open(h);
+    const text = h.viewed();
+    expect(text).not.toMatch(/\/home\/|\/Users\/|C:\\|\/fixture/u);
+    expect(text).not.toContain("billingRef");
+  });
+});
+
+describe("Configuration location guidance follows the XDG rule (UX-06)", () => {
+  it("names XDG_CONFIG_HOME first and explains separate launchers without any absolute path", () => {
+    const text = renderLocationGuidance().join("\n");
+    expect(text).toContain("$XDG_CONFIG_HOME/opencode/justice.jsonc");
+    expect(text).toContain("~/.config/opencode/justice.jsonc when XDG_CONFIG_HOME is unset or empty");
+    expect(text).toContain("separate launchers");
+    expect(text).not.toMatch(/\/home\/|\/Users\//u);
+  });
+
+  it("shows it in Status and Manual Edit Guidance, and no longer hard-codes ~/.config in the target menu", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("status", "scope", "global", "close");
+    await open(h);
+    expect(h.viewed()).toContain("Where the configuration files live");
+    const scope = h.log.selectOptions[h.log.selectTitles.indexOf("Save target")];
+    expect(scope?.every((o) => !o.title.includes("~/.config"))).toBe(true);
+  });
+});
+
+describe("compatibility and boundaries", () => {
+  it("still opens against a read projection without the new request fields", async () => {
+    const base = baseRead();
+    const legacy = baseRead({
+      layers: { global: { aliases: [], agents: [], categories: [], profiles: [] } },
+      effective: { profile: "standard", profileLayer: "implicit", aliases: [], agents: [], categories: [], ...(base.effective === undefined ? {} : {}) },
+    });
+    const h = createTuiHarness({ server: serverOf(legacy) });
+    h.script("status", "requests", "back", "close");
+    await open(h);
+    expect(h.viewed()).toContain("Saved Configuration");
+    expect(h.log.selectTitles.some((t) => t.startsWith("Requests"))).toBe(true);
+  });
+
+  it("keeps Save unavailable, sends only read / preview, and never creates a session", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily");
+    h.script("setup", "requests", "new", "category", "type", "back", "back", "back", "close");
+    await open(h);
+    expect(h.rpcCalls.map((c) => c.input["op"]).every((op) => op === "read" || op === "preview")).toBe(true);
+    expect(h.sessionCreate).not.toHaveBeenCalled();
+    for (const options of h.log.selectOptions) expect(options.map((o) => o.value)).not.toContain("save");
+  });
+
+  it("does nothing at Home: no RPC, no session (Home support is DEFERRED)", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.route.type = "home";
+    delete (h.route as { sessionID?: string }).sessionID;
+    await open(h);
+    expect(h.rpcCalls).toEqual([]);
+    expect(h.sessionCreate).not.toHaveBeenCalled();
+    expect(h.log.toasts.join(" ")).toContain("open a session first");
+  });
+});
+
+function previewOk500(changes: unknown[]): unknown {
+  return {
+    kind: "preview", scope: "global", compilerValidation: "COMPILED", changes, effectiveChanges: [],
+    profile: "standard", profileBefore: "standard", manual: [], modified: true,
+    capability: { read: true, preview: true, save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE", globalPolicyEdit: "CONFIRMATION_REQUIRED" },
+    globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
+  };
+}
