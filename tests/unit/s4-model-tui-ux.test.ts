@@ -375,6 +375,14 @@ describe("Global Policy / Availability management (UX-03)", () => {
     expect(h.log.selectOptions.at(-1)?.find((o) => o.value === "preview")?.disabled).toBe(true);
   });
 
+  it("returns to the Policy model list when model selection is canceled", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("policy", "models", "new", () => undefined, "back", "back", "close");
+    await open(h);
+    expect(h.log.prompts).toHaveLength(0);
+    expect(h.rpcCalls.map((call) => call.input["op"])).toEqual(["read"]);
+  });
+
   it("cancels a pending Policy model removal without retaining the edit", async () => {
     const h = createTuiHarness({ server: serverOf(baseRead()) });
     h.answer(true);
@@ -406,6 +414,20 @@ describe("Global Policy / Availability management (UX-03)", () => {
     await open(h);
     expect(previewOf(h)).toMatchObject({
       draft: { policyConfirmed: true, edits: [{ kind: "policyAgent", op: "put", agent: "helper", models: ["p/small"], categories: ["review"] }] },
+    });
+  });
+
+  it("removes a selected model from an existing Agent allowance", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: { global: { ...base.layers.global, policyAgents: [{ agent: "worker", models: ["p/small"], categories: ["review"] }] } },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.answer(true);
+    h.script("policy", "agents", "a:worker", "edit", "item:0", "done", "done", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { policyConfirmed: true, edits: [{ kind: "policyAgent", op: "put", agent: "worker", models: [], categories: ["review"] }] },
     });
   });
 
