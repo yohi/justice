@@ -375,6 +375,36 @@ describe("Requests management (UX-03)", () => {
     expect(invalid.log.selectTitles.some((t) => t.startsWith("Request bad"))).toBe(false);
   });
 
+  it("keeps a Global Request in the limit after removing its Project override", async () => {
+    const base = baseRead();
+    const globalRequests = [
+      { id: "daily", agent: "global-worker" },
+      ...Array.from({ length: 15 }, (_, i) => ({ id: `r${i}`, agent: "worker" })),
+    ];
+    const full = baseRead({
+      layers: {
+        global: { ...base.layers.global, requests: globalRequests },
+        project: { requests: [{ id: "daily", agent: "project-worker" }] },
+      },
+      effective: {
+        ...base.effective,
+        requests: globalRequests.map((request) => ({
+          ...request,
+          layer: request.id === "daily" ? "project" : "global",
+        })),
+      },
+    });
+    const h = createTuiHarness({ server: serverOf(full) });
+    h.script("scope", "project", "requests", "id:daily", "remove", "back", "close");
+    await open(h);
+
+    const menus = h.log.selectOptions.filter((_, i) => h.log.selectTitles[i]?.startsWith("Requests"));
+    const titles = h.log.selectTitles.filter((title) => title.startsWith("Requests"));
+    expect(titles[1]).toContain("Requests (16/16");
+    expect(menus[1]?.find((option) => option.value === "new")?.disabled).toBe(true);
+    expect(menus[1]?.find((option) => option.value === "id:daily")?.description).toContain("pending removal");
+  });
+
   it("directs a duplicate Request ID to its existing definition", async () => {
     const h = createTuiHarness({ server: serverOf(baseRead()) });
     h.typed("daily");

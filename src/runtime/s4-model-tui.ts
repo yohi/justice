@@ -1199,6 +1199,21 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           }
           return rows;
         };
+        const activeRequestCount = (): number => {
+          const data = read;
+          if (data === undefined) return 0;
+          const idsByScope: Record<ConfigScope, Set<string>> = {
+            global: new Set(savedRequests(data, "global").map((request) => request.id)),
+            project: new Set(savedRequests(data, "project").map((request) => request.id)),
+          };
+          const targetIds = idsByScope[draft.scope];
+          for (const edit of draft.edits) {
+            if (edit.kind !== "request") continue;
+            if (edit.op === "put") targetIds.add(edit.id);
+            else targetIds.delete(edit.id);
+          }
+          return new Set([...idsByScope.global, ...idsByScope.project]).size;
+        };
 
         const requestEditor = async (id: string): Promise<void> => {
           const data = read;
@@ -1290,7 +1305,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           for (;;) {
             if (read === undefined || !live()) return;
             const rows = requestRows();
-            const active = [...rows.values()].filter((r) => !r.pendingRemoval).length;
+            const active = activeRequestCount();
             const picked = await choose<string>(`Requests (${active}/${MAX_REQUESTS}; save target: ${draft.scope}; not part of any Profile)`, [
               ...[...rows].sort(([a], [b]) => a.localeCompare(b)).map(([id, r]) => ({
                 title: id, value: `id:${id}`,
