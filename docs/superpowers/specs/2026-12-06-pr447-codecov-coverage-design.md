@@ -19,7 +19,7 @@ Keep PR #447 above its configured 84% patch-coverage threshold while resolving t
 
 ## Current PR-specific baseline
 
-At current PR head `182e3b296b225e49be3aab37e2f255d2cf674cb4`, GitHub reports `codecov/patch` passed at **86.82% of diff hit (target 84.00%)**. The [PR-specific Codecov comparison](https://app.codecov.io/gh/yohi/justice/pull/447) is the source for current line-level and hit/miss/partial details. GitHub's check summary does not expose the aggregate count breakdown; do not copy counts from an older head or infer them from the rounded percentage.
+**Pre-remediation baseline:** Immediately before this remediation was pushed, PR #447 was at head `182e3b296b225e49be3aab37e2f255d2cf674cb4`; GitHub reported `codecov/patch` passed at **86.82% of diff hit (target 84.00%)**. The [PR-specific Codecov comparison](https://app.codecov.io/gh/yohi/justice/pull/447) is the source for latest line-level and hit/miss/partial details. GitHub's check summary does not expose the aggregate count breakdown; do not copy counts from an older head or infer them from the rounded percentage.
 
 **Historical evidence:** The pre-remediation head `5a809db38282ef32a4061e7434e78486410f13ea` reported 86.81% (520 hits, 1 miss, 78 partials); its `src/runtime/s4-model-tui.ts` comparison had 575 changed executable lines: 501 hits, 73 partials, and one miss at line 151 (`savedHas`'s `activeProfile` case). The post-remediation code head `7eee93ed` reported 86.82043%; both historical snapshots are not the current PR baseline.
 

@@ -20,7 +20,7 @@
 
 ## Current Codecov Evidence
 
-At current PR head `182e3b296b225e49be3aab37e2f255d2cf674cb4`, GitHub reports `codecov/patch` passed: **86.82% of diff hit (target 84.00%)**. Use the [PR-specific Codecov comparison](https://app.codecov.io/gh/yohi/justice/pull/447) for current line-level data. The GitHub check summary does not include aggregate hit/miss/partial counts; record those from the Codecov comparison for the exact head being reviewed, and do not infer them from a prior comment.
+**Pre-remediation baseline:** Immediately before this remediation was pushed, PR #447 was at head `182e3b296b225e49be3aab37e2f255d2cf674cb4`; GitHub reported `codecov/patch` passed: **86.82% of diff hit (target 84.00%)**. Use the [PR-specific Codecov comparison](https://app.codecov.io/gh/yohi/justice/pull/447) for the latest line-level data. The GitHub check summary does not include aggregate hit/miss/partial counts; record those from the Codecov comparison for the exact head being reviewed, and do not infer them from a prior comment.
 
 **Historical, pre-remediation evidence only:** At head `5a809db38282ef32a4061e7434e78486410f13ea`, Codecov reported 86.81% (520 hits, 1 miss, 78 partials). Its `src/runtime/s4-model-tui.ts` comparison had 575 changed executable lines: 501 hits, 73 partials, and one miss at line 151 (`savedHas`'s `activeProfile` case). These counts must not be presented as the current baseline.
 
@@ -61,7 +61,7 @@ Open the [Codecov PR comparison](https://app.codecov.io/gh/yohi/justice/pull/447
 
 - [ ] **Step 2: Check reachability and existing UX tests**
 
-The pre-remediation comparison for `5a809db` and post-remediation code head `7eee93ed` are historical snapshots. The current PR tip is `182e3b296b225e49be3aab37e2f255d2cf674cb4`; use its Codecov comparison for current line-level status. The source call path still excludes `activeProfile` from `addEdit`'s remove-only `savedHas` call. Preserve the existing UX tests:
+The comparison for `5a809db`, post-remediation code head `7eee93ed`, and pre-remediation PR tip `182e3b296b225e49be3aab37e2f255d2cf674cb4` are historical snapshots. Use Step 1 to inspect the latest PR head's Codecov comparison for current line-level status. The source call path still excludes `activeProfile` from `addEdit`'s remove-only `savedHas` call. Preserve the existing UX tests:
 
 - `makes no draft when the user declines the confirmation` — enters `budget-2`, answers `false`, scripts Policy model-add through Preview, and verifies only the read RPC ran and Preview is disabled.
 - `Quick Setup: declining the final confirmation adds nothing and the Draft stays as it was` — scripts the shared `QUICK` setup followed by Policy selection, answers `true` then `false`, and verifies no Policy edit was added.
