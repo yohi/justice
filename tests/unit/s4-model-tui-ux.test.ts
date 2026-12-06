@@ -175,6 +175,17 @@ describe("Quick Setup builds a valid first Draft from nothing (UX-02)", () => {
     const checklist = setupChecklist(noneRead(), emptyDraft("global"));
     expect(checklist).toEqual({ aliases: 0, agents: 0, categories: 0, requests: 0, missingPolicy: [] });
   });
+
+  it("does not discard a Project draft when Quick Setup's Global switch is declined", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("temp");
+    h.answer(false);
+    h.script("scope", "project", "modelAliases", "new", "single", "native", "p", "small", "back", "back", "setup", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { scope: "project", edits: [{ kind: "put", section: "modelAliases", id: "temp" }] },
+    });
+  });
 });
 
 describe("Requests management (UX-03)", () => {
@@ -201,6 +212,22 @@ describe("Requests management (UX-03)", () => {
     expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "request", op: "remove", id: "daily" }] } });
     const second = h.log.selectOptions.filter((_, i) => h.log.selectTitles[i]?.startsWith("Requests"))[1];
     expect(second?.find((o) => o.value === "id:daily")?.description).toContain("pending removal");
+  });
+
+  it("views a Request and cancels its pending removal without leaving a draft edit", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("requests", "id:daily", "view", "back", "id:daily", "remove", "id:daily", "cancelRemoval", "back", "back", "preview", "close");
+    await open(h);
+    expect(h.viewed()).toContain("A Request is a named question for the advisory resolver");
+    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.toasts).toContain("Draft: canceled removal of request daily");
+    const menus = h.log.selectOptions.filter((_, i) => h.log.selectTitles[i]?.startsWith("Requests"));
+    expect(menus.map((menu) => menu.find((o) => o.value === "id:daily")?.description)).toEqual([
+      "defined in global",
+      "defined in global",
+      "defined in global · DRAFT: pending removal",
+      "defined in global",
+    ]);
   });
 
   it("requires an agent or a category before a request can be applied", async () => {
@@ -304,11 +331,28 @@ describe("Global Policy / Availability management (UX-03)", () => {
     expect(h.log.selectOptions.at(-1)?.find((o) => o.value === "preview")?.disabled).toBe(true);
   });
 
+  it("cancels a pending Policy model removal without retaining the edit", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(true);
+    h.script("policy", "models", "m:p/small", "remove", "m:p/small", "cancelRemoval", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toBeUndefined();
+    const menus = h.log.selectOptions.filter((_, i) => h.log.selectTitles[i]?.startsWith("Global Policy — models"));
+    expect(menus.at(-1)?.find((o) => o.value === "m:p/small")?.description).not.toContain("pending removal");
+  });
+
   it("does not edit Policy for the Project target and says why", async () => {
     const h = createTuiHarness({ server: serverOf(baseRead()) });
     h.script("scope", "project", "policy", "close");
     await open(h);
     expect(h.log.alerts.find((a) => a.title === "Global Policy")?.message).toContain("only in the Global file");
+  });
+
+  it("explains that Policy editing needs confirm and prompt dialogs", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()), noConfirm: true });
+    h.script("policy", "close");
+    await open(h);
+    expect(h.log.alerts.find((a) => a.title === "Global Policy")?.message).toContain("confirm and prompt dialogs");
   });
 
   it("sets an agent allowance (models and Categories) after confirmation", async () => {
@@ -318,6 +362,30 @@ describe("Global Policy / Availability management (UX-03)", () => {
     await open(h);
     expect(previewOf(h)).toMatchObject({
       draft: { policyConfirmed: true, edits: [{ kind: "policyAgent", op: "put", agent: "helper", models: ["p/small"], categories: ["review"] }] },
+    });
+  });
+
+  it("removes an existing Agent allowance only after confirmation", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(true);
+    h.script("policy", "agents", "a:worker", "remove", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { policyConfirmed: true, edits: [{ kind: "policyAgent", op: "remove", agent: "worker" }] },
+    });
+  });
+
+  it("lets the user enter a concrete Policy model reference manually", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("provider/custom#high", "billing-custom");
+    h.answer(true);
+    h.script("policy", "models", "new", "manual", "AVAILABLE", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: {
+        policyConfirmed: true,
+        edits: [{ kind: "policyModel", op: "put", ref: "provider/custom#high", billingRef: "billing-custom", availability: "AVAILABLE" }],
+      },
     });
   });
 
