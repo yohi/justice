@@ -7,7 +7,8 @@ Keep PR #447 above its configured 84% patch-coverage threshold while resolving t
 ## Goals and constraints
 
 - Use the PR-specific Codecov comparison for the current head, rather than an old comment percentage or whole-file coverage.
-- Preserve the production API/behavior and the Codecov threshold.
+- Preserve the public production API and valid-config behavior; reject invalid non-JSON draft payloads rather than silently accepting or coercing them.
+- Preserve the Codecov threshold.
 - Preserve existing unrelated worktree changes.
 
 ## Approaches
@@ -18,9 +19,11 @@ Keep PR #447 above its configured 84% patch-coverage threshold while resolving t
 
 ## Current PR-specific baseline
 
-At head `5a809db38282ef32a4061e7434e78486410f13ea`, Codecov's latest PR report (updated `2026-12-06T05:34:39.808989Z`) reports patch coverage of **86.81%**: 520 hits, 1 miss, and 78 partials. The `codecov/patch` check passed.
+At current PR head `182e3b296b225e49be3aab37e2f255d2cf674cb4`, GitHub reports `codecov/patch` passed at **86.82% of diff hit (target 84.00%)**. The [PR-specific Codecov comparison](https://app.codecov.io/gh/yohi/justice/pull/447) is the source for current line-level and hit/miss/partial details. GitHub's check summary does not expose the aggregate count breakdown; do not copy counts from an older head or infer them from the rounded percentage.
 
-The Codecov comparison for `src/runtime/s4-model-tui.ts` contains 575 changed executable lines: 501 hits, 73 partials, and one miss, at line 151 (`savedHas`'s `activeProfile` case). That function is reached from `addEdit` only while handling an `isRemoveEdit`; `activeProfile` is not a remove edit. Do not export a private helper or alter production behavior solely to cover that unreachable case.
+**Historical evidence:** The pre-remediation head `5a809db38282ef32a4061e7434e78486410f13ea` reported 86.81% (520 hits, 1 miss, 78 partials); its `src/runtime/s4-model-tui.ts` comparison had 575 changed executable lines: 501 hits, 73 partials, and one miss at line 151 (`savedHas`'s `activeProfile` case). The post-remediation code head `7eee93ed` reported 86.82043%; both historical snapshots are not the current PR baseline.
+
+The source call path still reaches `savedHas` from `addEdit` only while handling an `isRemoveEdit`; `activeProfile` is not a remove edit. Confirm the current Codecov line-level entry before acting on that branch. Do not export a private helper or alter production behavior solely to cover an unreachable case.
 
 ## Existing interaction evidence
 
@@ -33,9 +36,19 @@ Keep these existing cases as the regression evidence for the review-sensitive pa
 
 ## Verification
 
-Run development commands via `devcontainer exec --workspace-folder <repo-root> bun run ...`, as required by the repository's `AGENTS.md`:
+Resolve the repository root instead of using an undefined placeholder:
 
-- Focused UX suite: `bun run vitest run tests/unit/s4-model-tui-ux.test.ts`.
-- Required checks: `bun run test`, `bun run typecheck`, `bun run lint`, and `bun run build`; also run `git diff --check`.
-- Before push, inspect the current PR head, `codecov/patch` result, and PR patch percentage; the target is **at least 84%**.
-- If the patch check falls below target, inspect the newest PR-specific line-level comparison and add tests only for reachable changed paths. If the remaining miss is unreachable under the production contract, document the evidence and ask for a product-level decision rather than lowering the threshold, changing APIs, or retrying blindly.
+```sh
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run vitest run tests/unit/s4-model-tui-ux.test.ts
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run vitest run tests/unit/s4-model-config-store.test.ts
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run test
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run typecheck
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run lint
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run build
+git diff --check
+```
+
+**Before push:** run the focused suites and all four required repository checks fresh. Expected: each command exits 0, tests have zero failures, lint has zero errors, and `git diff --check` reports no problems. Inspect the already-pushed PR baseline with `gh pr view 447 --repo yohi/justice --json headRefOid,headRefName,updatedAt` and `gh pr checks 447 --repo yohi/justice`, then confirm the Codecov comparison URL above is showing that same remote head. Require a passing `codecov/patch` result at **at least 84.00%**. This baseline check does not validate new local changes.
+
+**After push:** compare `git rev-parse HEAD` with the PR's `headRefOid`; they must match. Re-run `gh pr checks 447 --repo yohi/justice` and inspect the Codecov page for that exact SHA. Require `codecov/patch` to be terminal and passing at **at least 84.00%**. Pending is not a pass: wait and recheck. If the coverage-upload job fails or `codecov/patch` remains pending 15 minutes after upload completion, inspect the workflow and Codecov details; do not blindly retry, force-push, or report success. If the new head is below target, inspect its latest line-level comparison and add tests only for reachable changed paths using RED-GREEN-REFACTOR, then rerun the focused suites, all four required checks, and `git diff --check` before a follow-up push. If the only remaining gap is unreachable under the production contract, document it and ask for a product-level decision rather than lowering the threshold or changing APIs.
