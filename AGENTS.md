@@ -2,7 +2,7 @@
 
 ## Overview (WHY & WHAT)
 
-Justice is an OpenCode plugin providing the quality control nervous system that bridges **Superpowers** (`plan.md`-driven planning) and **oh-my-openagent** (`task()` execution) to prevent false completion ("Task Success ≠ Feature Success").
+Justice is an OpenCode plugin for plan-driven development, quality observation and advisory model guidance. The V1 Superpowers/oh-my-openagent path and V2 native server/TUI paths are distinct; do not infer V2 capability from V1 hooks.
 
 - **Thinking Plane**: Superpowers (`plan.md`, `design.md`) — Desired State
 - **Execution Plane**: oh-my-openagent (`task()`) — Actual State
@@ -11,8 +11,9 @@ Justice is an OpenCode plugin providing the quality control nervous system that 
 ## Project Structure & Architecture
 
 - `src/core/` — Pure business logic; no `@opencode-ai/*` imports. `src/core/v2/` houses the observation, evidence, and gate engine.
-- `src/hooks/` — OmO hook handlers coordinating core logic with plugin lifecycle events.
-- `src/runtime/` — Node/OpenCode adapters, storage, and I/O boundaries.
+- `src/hooks/` — V1 hook handlers coordinating core logic with plugin lifecycle events.
+- `src/runtime/` — Node/OpenCode adapters, storage, Daily Advisory/Strict Assurance, S4, Model Manager and I/O boundaries.
+- `src/opencode-v2-plugin.ts`, `src/opencode-v2-tui.ts` — V2 server and native TUI entry points.
 - `native/` — Rust N-API crate for descriptor-relative Linux filesystem operations.
 - `tests/` — Unit and integration tests (mocked I/O by default; real-fs suites are designated exceptions).
 
@@ -50,12 +51,16 @@ Core invariants that must never be broken:
 - **Path safety**: Validate every relative path via `normalizeSafeRelativePath` or `TriggerDetector` before dereferencing.
 - **Redaction**: Never output absolute host paths, API keys, or credentials to logs or persisted files.
 
+## Documentation ownership
+
+Follow the [shared documentation standard](https://github.com/yohi/.github/blob/926a5360f38a9daf9bcb59cfb60c5cf2a178428d/docs/documentation-architecture.md). README is onboarding, SPEC English normative documentation, AGENTS English agent instructions, and docs/ lowercase kebab-case human guidance. Update English first, then existing Japanese translations. Preserve historical evidence and approved design/plan records. The S4 examples in `docs/configuration.md` are regression-test inputs: preserve their markers and semantic coverage.
+
 ## Progressive Disclosure (Read When Needed)
 
 To preserve context and instruction budget, consult detailed documentation only when relevant:
 
-- [SPEC.md](./SPEC.md) — Full architecture, data models, event routing, and v2.0 gate engine specifications. Read before design-level or structural changes.
-- [README.md](./README.md) — User installation, command syntax (`/justice-start`, `/justice-implement`), and configuration options.
+- [SPEC.md](./SPEC.md) — Current integration contracts, safety boundaries and references to detailed source and historical decisions. Read before design-level or structural changes.
+- [README.md](./README.md) — User entry point; follow [usage](./docs/usage.md), [configuration](./docs/configuration.md), or [installation](./docs/installation.md) for detail.
 - [docs/agents/upstream-drift.md](./docs/agents/upstream-drift.md) — Upstream error classification and retry policies. Read only when modifying error handling.
 - [docs/agents/review-artifact-linux-provider.md](./docs/agents/review-artifact-linux-provider.md) — Linux review artifact provider probe and audit conditions. Read when modifying native I/O or review artifacts.
 - For exact signatures and call paths, explore the codebase directly (via CodeGraph or symbol navigation) rather than relying on stale narrative docs.
