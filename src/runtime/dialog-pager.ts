@@ -23,6 +23,7 @@ const DIALOG_CHROME_LINES = 14;
  * than the Dialog can show. Only 24 and 40 rows were measured on Host 2.3.2.
  */
 export function dialogPageBudget(height: number): number {
+  if (!Number.isFinite(height)) return DEFAULT_PAGE_LINES;
   const h = Math.floor(height);
   return Math.max(MIN_PAGE_LINES, Math.min(MAX_PAGE_LINES, h - DIALOG_CHROME_LINES - Math.ceil(h / 4)));
 }
@@ -50,8 +51,8 @@ function takeRows(text: string, rows: number, width: number): [string, string] {
  * continuation heading when one is added.
  */
 export function paginateForDialog(text: string, width: number, maxLines: number): string[] {
-  const w = Math.max(1, Math.floor(width));
-  const budget = Math.max(1, Math.floor(maxLines));
+  const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : DEFAULT_DIALOG_WIDTH_CHARS;
+  const budget = Number.isFinite(maxLines) ? Math.max(1, Math.floor(maxLines)) : DEFAULT_PAGE_LINES;
   type Block = { lines: string[]; contHeading: string | null; placed: boolean };
   const blocks: Block[] = [];
   for (const line of text.split("\n")) {
@@ -86,8 +87,8 @@ export function paginateForDialog(text: string, width: number, maxLines: number)
     const blockCost = block.lines.reduce((sum, line) => sum + visualLines(line, w), 0);
     if (current.length > 0 && used + blockCost > budget && blockCost <= budget) newPage();
     for (const line of block.lines) {
-      let rest = line;
-      do {
+      let rest: string | null = line;
+      while (rest !== null) {
         if (current.length === 0) startPage(block);
         const space = budget - used;
         const cost = visualLines(rest, w);
@@ -95,7 +96,7 @@ export function paginateForDialog(text: string, width: number, maxLines: number)
           current.push(rest);
           used += cost;
           block.placed = true;
-          rest = "";
+          rest = null;
         } else if (current.length > 0 && cost <= budget - (headingFor(block) === null ? 0 : visualLines(headingFor(block) ?? "", w))) {
           newPage(); // the whole line fits a fresh page: do not split it
         } else if (space <= 0) {
@@ -108,7 +109,7 @@ export function paginateForDialog(text: string, width: number, maxLines: number)
           rest = tail;
           newPage();
         }
-      } while (rest !== "");
+      }
     }
   }
   if (current.length > 0 || pages.length === 0) pages.push(current);

@@ -97,11 +97,15 @@ export function parseDraft(value: unknown): ModelConfigDraft | null {
     if (!parsed.success) return null;
     let total = 0;
     for (const edit of parsed.data.edits) {
-      if (edit.kind === "put" || (edit.kind === "request" && edit.op === "put")) {
-        const size = JSON.stringify(edit.def ?? null).length;
-        if (size > DRAFT_LIMITS.maxDefBytes) return null;
-        total += size;
-      }
+      const serialized = edit.kind === "put" || (edit.kind === "request" && edit.op === "put")
+        ? JSON.stringify(edit.def ?? null)
+        : edit.kind === "policyAgent" && edit.op === "put"
+          ? JSON.stringify({ models: edit.models, ...(edit.categories === undefined ? {} : { categories: edit.categories }) })
+          : undefined;
+      if (serialized === undefined) continue;
+      const size = new TextEncoder().encode(serialized).byteLength;
+      if (size > DRAFT_LIMITS.maxDefBytes) return null;
+      total += size;
     }
     if (total > DRAFT_LIMITS.maxDraftBytes) return null;
     return Object.freeze(parsed.data) as ModelConfigDraft;

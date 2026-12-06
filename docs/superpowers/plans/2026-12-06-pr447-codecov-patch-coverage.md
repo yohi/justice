@@ -1,10 +1,10 @@
-# PR #447 Codecov Patch Coverage Implementation Plan
+# PR #447 Codecov Patch Coverage Review Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Raise PR #447 patch coverage to the configured 84% target by covering newly added Model Manager paths.
+**Goal:** Keep PR #447 above its configured 84% patch-coverage target and ensure any coverage follow-up addresses reachable changed behavior.
 
-**Architecture:** Add focused interaction tests to the existing Model Manager UX test suite. Use the existing harness and fixtures; do not change runtime code or coverage configuration.
+**Architecture:** Inspect the latest PR-specific Codecov comparison first, then use the existing Model Manager UX tests as evidence for review-sensitive paths. Add tests only for reachable uncovered changed branches; do not change production interfaces or coverage configuration to force metric gains.
 
 **Tech Stack:** TypeScript, Bun, Vitest, existing Model Manager test harness.
 
@@ -14,7 +14,15 @@
 
 - Do not change production behavior or Codecov thresholds.
 - Preserve unrelated worktree changes.
-- Add tests only for uncovered or partially covered PR-added Model Manager paths.
+- Use the latest PR-specific Codecov report rather than a stale percentage or whole-file coverage.
+- Add tests only for reachable uncovered or partially covered PR-added paths.
+- Preserve the existing Model Manager API and the 84% threshold.
+
+## Current Codecov Evidence
+
+At PR head `5a809db38282ef32a4061e7434e78486410f13ea`, Codecov reports patch coverage of **86.81%** (520 hits, 1 miss, 78 partials); the `codecov/patch` check passed. The `src/runtime/s4-model-tui.ts` comparison has 575 changed executable lines: 501 hits, 73 partials, and one miss at line 151 (`savedHas`'s `activeProfile` case).
+
+That missed branch is unreachable through the production call path: `savedHas` is called by `addEdit` only when `isRemoveEdit(edit)` is true, and `activeProfile` is not a remove edit. Do not expose the private helper or change runtime behavior solely for coverage.
 
 ## Review Focus
 
@@ -26,37 +34,42 @@
 
 ---
 
-### Task 1: Cover remaining Model Manager patch paths
+### Task 1: Reconfirm reachable coverage targets
 
 **Files:**
-- Modify: `tests/unit/s4-model-tui-ux.test.ts`
+- Reference: Codecov's PR-specific compare report for the current head
+- Reference: `tests/unit/s4-model-tui-ux.test.ts`
 - Reference: `src/runtime/s4-model-tui.ts`
-- Reference: `tests/helpers/model-tui-harness.ts`
 
 **Interfaces:**
 - Consumes: `createTuiHarness`, existing fixtures, and the `open` helper already used by the test file.
-- Produces: focused UX tests that cover uncovered/partially covered PR-added paths without changing production interfaces.
+- Produces: a current evidence-based disposition for changed coverage paths; no forced tests for unreachable branches.
 
-- [ ] **Step 1: Identify PR-added uncovered branches**
+- [ ] **Step 1: Refresh the PR-specific coverage report**
 
-Compare the Codecov file list for PR #447 with `src/runtime/s4-model-tui.ts`; use the harness and current UX tests to select concrete missing interaction branches. Do not infer targets solely from whole-file Sonar coverage.
+Record the PR head, patch percentage and hit/miss/partial counts. Inspect line-level compare data for `src/runtime/s4-model-tui.ts`; do not infer targets from an old comment or whole-file coverage.
 
-- [ ] **Step 2: Add focused coverage tests for selected interactions**
+- [ ] **Step 2: Check reachability and existing UX tests**
 
-Add tests to `tests/unit/s4-model-tui-ux.test.ts` using existing fixture and scripted-dialog patterns. Assert the user-visible result and draft state for each selected branch; these are coverage additions, so the current implementation may already pass them.
+The current comparison reports 86.81% patch coverage (above the 84% target) and one miss at `savedHas`'s `activeProfile` case. Confirm the call path excludes this case from `addEdit`'s remove-only `savedHas` call. Preserve the existing UX tests:
 
-- [ ] **Step 3: Run the focused suite**
+- `makes no draft when the user declines the confirmation` — enters `budget-2`, answers `false`, scripts Policy model-add through Preview, and verifies only the read RPC ran and Preview is disabled.
+- `Quick Setup: declining the final confirmation adds nothing and the Draft stays as it was` — scripts the shared `QUICK` setup followed by Policy selection, answers `true` then `false`, and verifies no Policy edit was added.
+- `explains that Policy editing needs confirm and prompt dialogs` — uses `noConfirm: true`, scripts `policy → close`, and verifies unavailable-capability guidance.
+- `does not edit Policy for the Project target and says why` — scripts `scope → project → policy → close` and verifies the Global-only explanation.
 
-Run: `bun run vitest run tests/unit/s4-model-tui-ux.test.ts`
-Expected: all tests pass, including each new test.
+Do not export/change production APIs or add duplicate tests to force the unreachable line. If the current comparison is already above 84%, no coverage-only test is needed.
 
-- [ ] **Step 4: Verify lint, diff, and full suite**
+- [ ] **Step 3: Run the focused UX suite**
 
-Run: `bun run lint`
-Run: `git diff --check`
-Run: `bun run test`
-Expected: lint has no errors, diff check is clean, and the full test suite passes.
+Run: `devcontainer exec --workspace-folder <repo-root> bun run vitest run tests/unit/s4-model-tui-ux.test.ts`
 
-- [ ] **Step 5: Commit and push only the test change**
+- [ ] **Step 4: Verify required checks**
 
-Stage only `tests/unit/s4-model-tui-ux.test.ts` and the approved plan/spec documents; do not stage unrelated files. Push the PR branch, then inspect the new Codecov check and report its patch percentage.
+Run through `devcontainer exec`: `bun run test`, `bun run typecheck`, `bun run lint`, and `bun run build`. Also run `git diff --check`.
+
+### Task 2: Verify PR-specific coverage before push
+
+- [ ] **Step 1: Inspect the current PR head**, `codecov/patch` result, and patch percentage; require a passing check and at least 84%.
+- [ ] **Step 2: If the threshold is missed, inspect the newest line-level comparison** and add tests only for reachable changed behavior. If the remaining miss is unreachable, document it and request a product decision; do not lower the threshold, expose internals, or retry blindly.
+- [ ] **Step 3: Commit only the approved review-remediation files**, preserve unrelated untracked files, push to the existing PR branch, and inspect the resulting Codecov status.

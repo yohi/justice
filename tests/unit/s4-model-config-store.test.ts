@@ -5,6 +5,7 @@ import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-conf
 import { parseConcreteRefBounded } from "../../src/runtime/s4-model-config/model-ref";
 import {
   createModelConfigStore,
+  DRAFT_LIMITS,
   draftDigest,
   parseDraft,
   stableStringify,
@@ -98,6 +99,43 @@ describe("parseDraft", () => {
     ["not an object", "draft"],
   ])("rejects %s", (_name, value) => {
     expect(parseDraft(value)).toBeNull();
+  });
+
+  it("bounds Policy Agent model and category payloads by UTF-8 bytes", () => {
+    const models = Array.from({ length: 3 }, (_, i) => `${i}${"漢".repeat(999)}`);
+    const modelPayload = JSON.stringify({ models, categories: ["review"] });
+    expect(modelPayload.length).toBeLessThan(DRAFT_LIMITS.maxDefBytes);
+    expect(new TextEncoder().encode(modelPayload).byteLength).toBeGreaterThan(DRAFT_LIMITS.maxDefBytes);
+    expect(parseDraft({
+      scope: "global",
+      edits: [{ kind: "policyAgent", op: "put", agent: "worker", models, categories: ["review"] }],
+    })).toBeNull();
+
+    const categories = Array.from({ length: 33 }, (_, i) => `c${String(i).padStart(2, "0")}-${"c".repeat(252)}`);
+    const categoryPayload = JSON.stringify({ models: ["p/small"], categories });
+    expect(new TextEncoder().encode(categoryPayload).byteLength).toBeGreaterThan(DRAFT_LIMITS.maxDefBytes);
+    expect(parseDraft({
+      scope: "global",
+      edits: [{ kind: "policyAgent", op: "put", agent: "worker", models: ["p/small"], categories }],
+    })).toBeNull();
+  });
+
+  it("rejects Policy Agent puts when individually valid UTF-8 payloads exceed the aggregate limit", () => {
+    const models = ["漢".repeat(1000), "語".repeat(1000)];
+    const edits = Array.from({ length: 11 }, (_, i) => ({
+      kind: "policyAgent" as const,
+      op: "put" as const,
+      agent: `worker-${i}`,
+      models,
+    }));
+    const payloadBytes = edits.map((edit) => new TextEncoder().encode(JSON.stringify({
+      models: edit.models,
+      categories: edit.categories,
+    })).byteLength);
+    expect(payloadBytes.every((size) => size <= DRAFT_LIMITS.maxDefBytes)).toBe(true);
+    expect(payloadBytes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(DRAFT_LIMITS.maxDraftBytes);
+    expect(edits.every((edit) => parseDraft({ scope: "global", edits: [edit] }) !== null)).toBe(true);
+    expect(parseDraft({ scope: "global", edits })).toBeNull();
   });
 
   it("digests equal drafts equally regardless of key order", () => {

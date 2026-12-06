@@ -68,9 +68,9 @@ export function serverOf(read: ReadData, handlers: { preview?: (r: Req) => unkno
   };
 }
 
-export function open(h: ReturnType<typeof createTuiHarness>): Promise<void> {
+export async function open(h: ReturnType<typeof createTuiHarness>): Promise<void> {
   createModelConfigTuiPlugin().setup(h.ctx);
-  return h.command().run();
+  await h.command().run();
 }
 
 export const previewOf = (h: ReturnType<typeof createTuiHarness>): ManagerRequest | undefined =>

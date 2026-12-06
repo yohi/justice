@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { estimateDialogWidth, estimatePageBudget, showPagedDialog, type PagerDialog } from "../../src/runtime/dialog-pager";
+import { dialogPageBudget, estimateDialogWidth, estimatePageBudget, paginateForDialog, showPagedDialog, type PagerDialog } from "../../src/runtime/dialog-pager";
 
 function dialogOf(opts: { confirm?: (o: { title: string; message: string; label?: { confirm?: string; cancel?: string } }) => boolean | undefined; noConfirm?: boolean } = {}) {
   const alerts: Array<{ title: string; message: string }> = [];
@@ -89,5 +89,20 @@ describe("shared Dialog pager", () => {
     expect(estimatePageBudget(undefined)).toBe(8);
     expect(estimatePageBudget({ height: "tall" })).toBe(8);
     expect(estimatePageBudget({ height: 24 })).toBeGreaterThanOrEqual(6);
+  });
+
+  it("preserves a blank line when an oversized indented block starts on a new page", () => {
+    expect(paginateForDialog("a\nb\n\n  c\n  d", 60, 2)).toEqual(["a\nb", "\n  c", "  d"]);
+  });
+
+  it("uses finite defaults for non-finite dialog dimensions", () => {
+    expect(dialogPageBudget(Number.NaN)).toBe(8);
+    expect(dialogPageBudget(Number.POSITIVE_INFINITY)).toBe(8);
+    expect(paginateForDialog("x".repeat(600), Number.POSITIVE_INFINITY, 8)).toEqual(["x".repeat(480), "x".repeat(120)]);
+    expect(paginateForDialog(
+      "line-0\nline-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8",
+      60,
+      Number.POSITIVE_INFINITY,
+    )).toEqual(["line-0\nline-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7", "line-8"]);
   });
 });
