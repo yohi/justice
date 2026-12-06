@@ -35,7 +35,13 @@ export type ConfigEdit =
   | Readonly<{ kind: "remove"; section: EditSection; id: string; profile?: string }>
   | Readonly<{ kind: "activeProfile"; value: string | null }>
   | Readonly<{ kind: "policyModel"; op: "put"; ref: string; billingRef: string; availability: Availability }>
-  | Readonly<{ kind: "policyModel"; op: "remove"; ref: string }>;
+  | Readonly<{ kind: "policyModel"; op: "remove"; ref: string }>
+  // Named Requests live in the base layer only (never in a Profile overlay): no `profile` key exists here.
+  | Readonly<{ kind: "request"; op: "put"; id: string; def: unknown }>
+  | Readonly<{ kind: "request"; op: "remove"; id: string }>
+  // Global Policy only: which models / Categories an Agent may use. Confirmation is required like policyModel.
+  | Readonly<{ kind: "policyAgent"; op: "put"; agent: string; models: readonly string[]; categories?: readonly string[] }>
+  | Readonly<{ kind: "policyAgent"; op: "remove"; agent: string }>;
 
 export type ModelConfigDraft = Readonly<{ scope: ConfigScope; edits: readonly ConfigEdit[]; policyConfirmed?: boolean }>;
 
@@ -53,6 +59,13 @@ const editSchema = z.union([
     availability: z.enum(["AVAILABLE", "UNAVAILABLE", "UNKNOWN"]),
   }),
   z.strictObject({ kind: z.literal("policyModel"), op: z.literal("remove"), ref: refString }),
+  z.strictObject({ kind: z.literal("request"), op: z.literal("put"), id, def: z.unknown().refine((value) => value !== undefined) }),
+  z.strictObject({ kind: z.literal("request"), op: z.literal("remove"), id }),
+  z.strictObject({
+    kind: z.literal("policyAgent"), op: z.literal("put"), agent: id,
+    models: z.array(refString).max(1024), categories: z.array(id).max(CONFIG_LIMITS.maxMapEntries).optional(),
+  }),
+  z.strictObject({ kind: z.literal("policyAgent"), op: z.literal("remove"), agent: id }),
 ]);
 const draftSchema = z.strictObject({
   scope: z.enum(["global", "project"]),
@@ -84,7 +97,7 @@ export function parseDraft(value: unknown): ModelConfigDraft | null {
     if (!parsed.success) return null;
     let total = 0;
     for (const edit of parsed.data.edits) {
-      if (edit.kind === "put") {
+      if (edit.kind === "put" || (edit.kind === "request" && edit.op === "put")) {
         const size = JSON.stringify(edit.def ?? null).length;
         if (size > DRAFT_LIMITS.maxDefBytes) return null;
         total += size;
@@ -117,6 +130,8 @@ export type Observation = Readonly<{
   layers?: Readonly<{ global?: RawLayer; project?: RawLayer }>;
   effective?: EffectiveConfig;
   effectiveReason?: ConfigReason;
+  /** Sanitized config key path of `effectiveReason` (e.g. `requests`); never a raw path or message. */
+  effectiveAt?: string;
   native?: NativeSnapshot;
 }>;
 
@@ -215,6 +230,10 @@ function editPath(edit: ConfigEdit): Array<string> {
       return ["activeProfile"];
     case "policyModel":
       return ["policy", "models", edit.ref];
+    case "request":
+      return ["requests", edit.id];
+    case "policyAgent":
+      return ["policy", "agents", edit.agent];
   }
 }
 
@@ -228,11 +247,20 @@ function editValue(edit: ConfigEdit): unknown {
       return edit.value === null ? undefined : edit.value;
     case "policyModel":
       return edit.op === "put" ? { billingRef: edit.billingRef, availability: edit.availability } : undefined;
+    case "request":
+      return edit.op === "put" ? edit.def : undefined;
+    case "policyAgent":
+      return edit.op === "put"
+        ? { models: [...edit.models], ...(edit.categories === undefined ? {} : { categories: [...edit.categories] }) }
+        : undefined;
   }
 }
 
+const isPolicyEdit = (edit: ConfigEdit): boolean => edit.kind === "policyModel" || edit.kind === "policyAgent";
+
 function isRemoval(edit: ConfigEdit): boolean {
-  return edit.kind === "remove" || (edit.kind === "activeProfile" && edit.value === null) || (edit.kind === "policyModel" && edit.op === "remove");
+  return edit.kind === "remove" || (edit.kind === "activeProfile" && edit.value === null) ||
+    ((edit.kind === "policyModel" || edit.kind === "policyAgent" || edit.kind === "request") && edit.op === "remove");
 }
 
 const dotted = (path: ReadonlyArray<string>): string => safeAt(path) ?? path.join(".").slice(0, 200);
@@ -586,7 +614,10 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
       return Object.freeze({ ...base, revision, layers, format: "MODERN" as const, effectiveReason: "STRUCTURE_INVALID" as const });
     }
     if (!effective.ok) {
-      return Object.freeze({ ...base, revision, layers, format: "MODERN" as const, effectiveReason: effective.reason });
+      return Object.freeze({
+        ...base, revision, layers, format: "MODERN" as const, effectiveReason: effective.reason,
+        ...(effective.at === undefined ? {} : { effectiveAt: effective.at }),
+      });
     }
     return Object.freeze({ ...base, revision, layers, format: "MODERN" as const, effective: effective.value });
   }
@@ -603,7 +634,7 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
 
     async preview(draft: ModelConfigDraft, baseRevision: string, legacySpecified: boolean): Promise<PreviewResult> {
       try {
-        const hasPolicy = draft.edits.some((e) => e.kind === "policyModel");
+        const hasPolicy = draft.edits.some(isPolicyEdit);
         if (hasPolicy && draft.scope !== "global") return fail("POLICY_SCOPE_INVALID");
         if (hasPolicy && draft.policyConfirmed !== true) return fail("POLICY_CONFIRMATION_REQUIRED");
 
@@ -643,7 +674,9 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
           native,
         );
         if (reloaded.format === "INVALID") return fail(reloaded.reason ?? "INVALID_SCHEMA", reloaded.at === undefined ? [] : [reloaded.at]);
-        if (reloaded.effective === undefined) return fail(reloaded.effectiveReason ?? "STRUCTURE_INVALID");
+        if (reloaded.effective === undefined) {
+          return fail(reloaded.effectiveReason ?? "STRUCTURE_INVALID", reloaded.effectiveAt === undefined ? [] : [reloaded.effectiveAt]);
+        }
         let compilerValidation: SavePreview["compilerValidation"] = "SKIPPED";
         if (native !== undefined) {
           const compiled = compileConfig(reloaded.effective, native);

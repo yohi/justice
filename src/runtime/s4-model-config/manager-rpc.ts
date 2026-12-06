@@ -15,7 +15,7 @@
 import { randomBytes } from "node:crypto";
 import type { NativeSnapshot } from "../../core/s4-model-config/compile";
 import type { ConcreteModel, EffectiveConfig } from "../../core/s4-model-config/resolve-config";
-import { CONFIG_LIMITS, type AgentDef, type AliasDef, type CategoryDef, type ConfigReason, type ModelRef, type RawLayer } from "../../core/s4-model-config/schema";
+import { CONFIG_LIMITS, type AgentDef, type AliasDef, type CategoryDef, type ConfigReason, type ModelRef, type RawLayer, type RequestDef } from "../../core/s4-model-config/schema";
 import { s4IdSchema } from "../../core/s4-registry";
 import type { S4StatusSnapshot } from "../s4-advisory";
 import {
@@ -68,14 +68,20 @@ export type CandidateView = Readonly<{
   agentPolicy?: "ALLOWED" | "NOT_ALLOWED" | "NO_AGENT_POLICY";
 }>;
 type LayerDefinition = Readonly<{ id: string; models: readonly string[]; categories?: readonly string[]; agent?: string }>;
+/** A named Request as saved (`explicit` is a model / alias label; never any Policy or billing value). */
+export type RequestView = Readonly<{ id: string; agent?: string; category?: string; explicit?: string; allowFallback?: boolean }>;
 export type LayerView = Readonly<{
   activeProfile?: string;
   aliases: readonly LayerDefinition[];
   agents: readonly LayerDefinition[];
   categories: readonly LayerDefinition[];
+  /** Requests belong to the base layer only (a Profile overlay never carries Requests). */
+  requests: readonly RequestView[];
   profiles: readonly Readonly<{ id: string; aliases: readonly LayerDefinition[]; agents: readonly LayerDefinition[]; categories: readonly LayerDefinition[] }>[];
   /** Policy is Global only; only model label and availability are shown (never billingRef). */
   policy?: readonly Readonly<{ model: string; availability: string }>[];
+  /** Global only: Agent -> allowed models / Categories. */
+  policyAgents?: readonly Readonly<{ agent: string; models: readonly string[]; categories?: readonly string[] }>[];
 }>;
 export type EffectiveView = Readonly<{
   profile: string;
@@ -83,6 +89,7 @@ export type EffectiveView = Readonly<{
   aliases: readonly Readonly<{ id: string; layer: string; models: readonly string[] }>[];
   agents: readonly Readonly<{ id: string; layer: string; categories: readonly string[]; candidates: readonly CandidateView[] }>[];
   categories: readonly Readonly<{ id: string; layer: string; agent?: string; candidates: readonly CandidateView[] }>[];
+  requests: readonly Readonly<RequestView & { layer: string }>[];
 }>;
 export type CatalogView = Readonly<{
   state: "AVAILABLE" | "UNAVAILABLE";
@@ -118,6 +125,8 @@ export type ManagerProjection =
       layers: Readonly<{ global?: LayerView; project?: LayerView }>;
       effective?: EffectiveView;
       effectiveReason?: ConfigReason;
+      /** Sanitized key path of `effectiveReason` (e.g. `requests`); absent when it could not be shown safely. */
+      effectiveAt?: string;
       catalog: CatalogView;
       snapshot: SnapshotView;
       /** Always NOT_VERIFIED: configuration never proves what a Native execution used. */
@@ -273,17 +282,35 @@ function definitions<T extends AliasDef | AgentDef | CategoryDef>(map: Readonly<
   });
 }
 
+function requestViews(map: Readonly<Record<string, RequestDef>> | undefined): readonly RequestView[] {
+  return Object.freeze(Object.entries(map ?? {}).slice(0, CONFIG_LIMITS.maxRequests).map(([id, def]) => Object.freeze({
+    id,
+    ...(def.agent === undefined ? {} : { agent: def.agent }),
+    ...(def.category === undefined ? {} : { category: def.category }),
+    ...(def.explicit === undefined ? {} : { explicit: refLabel(def.explicit) }),
+    ...(def.allowFallback === undefined ? {} : { allowFallback: def.allowFallback }),
+  })));
+}
+
 function layerView(layer: RawLayer): LayerView {
   const profiles = Object.entries(layer.profiles ?? {}).slice(0, CONFIG_LIMITS.maxMapEntries).map(([id, overlay]) =>
     Object.freeze({ id, aliases: definitions(overlay.modelAliases), agents: definitions(overlay.agents), categories: definitions(overlay.categories) }));
   const policy = "policy" in layer && layer.policy?.models !== undefined
     ? Object.entries(layer.policy.models).slice(0, 256).map(([model, entry]) => Object.freeze({ model, availability: entry.availability }))
     : undefined;
+  const policyAgents = "policy" in layer && layer.policy?.agents !== undefined
+    ? Object.entries(layer.policy.agents).slice(0, CONFIG_LIMITS.maxMapEntries).map(([agent, entry]) => Object.freeze({
+      agent, models: Object.freeze([...entry.models]),
+      ...(entry.categories === undefined ? {} : { categories: Object.freeze([...entry.categories]) }),
+    }))
+    : undefined;
   return Object.freeze({
     ...(layer.activeProfile === undefined ? {} : { activeProfile: layer.activeProfile }),
     aliases: definitions(layer.modelAliases), agents: definitions(layer.agents), categories: definitions(layer.categories),
+    requests: requestViews(layer.requests),
     profiles: Object.freeze(profiles),
     ...(policy === undefined ? {} : { policy: Object.freeze(policy) }),
+    ...(policyAgents === undefined ? {} : { policyAgents: Object.freeze(policyAgents) }),
   });
 }
 
@@ -327,6 +354,13 @@ function effectiveView(config: EffectiveConfig, native: NativeSnapshot | undefin
     }))),
     categories: Object.freeze([...config.categories].map(([id, c]) => Object.freeze({
       id, layer: layerOf(config.source.categories, id), ...(c.agent === undefined ? {} : { agent: c.agent }), candidates: candidateViews(c.candidates, native, config, undefined),
+    }))),
+    requests: Object.freeze([...config.requests].map(([id, r]) => Object.freeze({
+      id, layer: layerOf(config.source.requests, id),
+      ...(r.agent === undefined ? {} : { agent: r.agent }),
+      ...(r.category === undefined ? {} : { category: r.category }),
+      ...(r.explicit === undefined ? {} : { explicit: modelLabel(r.explicit) }),
+      ...(r.allowFallback === undefined ? {} : { allowFallback: r.allowFallback }),
     }))),
   });
 }
@@ -480,6 +514,7 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       layers,
       ...(observed.effective === undefined ? {} : { effective: effectiveView(observed.effective, observed.native) }),
       ...(observed.effectiveReason === undefined ? {} : { effectiveReason: observed.effectiveReason }),
+      ...(observed.effectiveAt === undefined ? {} : { effectiveAt: observed.effectiveAt }),
       catalog: catalogView(observed.native),
       snapshot: snapshotView(snapshot, observed.revision?.combined),
       observedExecutionModel: "NOT_VERIFIED" as const,
