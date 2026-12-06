@@ -11,9 +11,12 @@ const PLUGIN_ENTRY_SPECIFIERS = ["@yohi/justice", "@yohi/justice/opencode"] as c
 const ALL_SPECIFIERS = [
   "@yohi/justice",
   "@yohi/justice/opencode",
+  "@yohi/justice/server",
+  "@yohi/justice/tui",
   "@yohi/justice/core",
   "@yohi/justice/runtime",
 ] as const;
+const V2_PLUGIN_ENTRY_SPECIFIERS = ["@yohi/justice/server", "@yohi/justice/tui"] as const;
 
 describe("FF-009: distribution entry loader contract", () => {
   // 検証 3: 全エントリの解決可能性（テストランタイム = Bun 上で import 可能）
@@ -24,6 +27,18 @@ describe("FF-009: distribution entry loader contract", () => {
       expect(Object.keys(mod).length).toBeGreaterThan(0);
     },
     15_000,
+  );
+
+  it.each(V2_PLUGIN_ENTRY_SPECIFIERS)(
+    'imports the OpenCode V2 plugin entry "%s" with a valid setup',
+    async (specifier) => {
+      const mod = (await import(specifier)) as {
+        default?: { id?: unknown; setup?: unknown };
+      };
+      expect(typeof mod.default?.id).toBe("string");
+      expect(mod.default?.id).not.toBe("");
+      expect(typeof mod.default?.setup).toBe("function");
+    },
   );
 
   // 検証 1: plugin エントリの全 export がローダ契約を満たす
