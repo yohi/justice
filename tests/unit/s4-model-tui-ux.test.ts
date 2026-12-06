@@ -218,6 +218,27 @@ describe("Requests management (UX-03)", () => {
     expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "request", op: "put", id: "daily", def: { agent: "worker", category: "review", explicit: "p/small" } }] } });
   });
 
+  it("clears optional Request fields and shows the unsaved replacement in its details", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: { global: { ...base.layers.global, requests: [{ id: "daily", agent: "worker", category: "review", explicit: "p/small", allowFallback: true }] } },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script(
+      "requests", "id:daily", "edit",
+      "explicit", "clear",
+      "fallback", "unset",
+      "apply", "back",
+      "id:daily", "view", "back",
+      "back", "preview", "close",
+    );
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { edits: [{ kind: "request", op: "put", id: "daily", def: { agent: "worker", category: "review" } }] },
+    });
+    expect(h.viewed()).toContain('DRAFT (unsaved): {"agent":"worker","category":"review"}');
+  });
+
   it("removes a request as a draft edit and shows the pending removal", async () => {
     const h = createTuiHarness({ server: serverOf(baseRead()) });
     h.script("requests", "id:daily", "remove", "back", "preview", "close");
@@ -272,6 +293,16 @@ describe("Requests management (UX-03)", () => {
     await open(invalid);
     expect(invalid.log.toasts).toContain("Invalid identifier.");
     expect(invalid.log.selectTitles.some((t) => t.startsWith("Request bad"))).toBe(false);
+  });
+
+  it("directs a duplicate Request ID to its existing definition", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("daily");
+    h.script("requests", "new", "back", "close");
+    await open(h);
+    expect(h.log.toasts).toContain("Request daily already exists; open it to edit.");
+    expect(h.log.selectTitles.some((title) => title.startsWith("Request daily (unsaved"))).toBe(false);
+    expect(h.rpcCalls.map((call) => call.input["op"])).toEqual(["read"]);
   });
 
   it("states that requests are not part of any Profile", async () => {
