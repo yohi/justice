@@ -30,6 +30,34 @@ Provenance distinguishes declared, observed and derived. Agent-declared claims c
 
 The V1 gate rules use .justice/gate.yaml; default required-tests, build-green and review-clean are advisory. Gate FAIL is not a global execution denial. Decision records require scope/call/attempt binding; dry-run diagnostics cannot be persisted as formal decisions. Review aggregation, artifact correlation, acceptance and finalization are separate from self-reported completion. Unrelated/stale reviews cannot establish current task acceptance. See [evidence engine](src/core/v2/evidence-engine.ts), [gate definition](src/core/v2/gate-definition.ts), [rule engine](src/core/v2/rule-evaluation-engine.ts), [task lifecycle](src/core/task-lifecycle.ts).
 
+### Gate configuration resolution
+
+The V1 [gate loader](src/runtime/gate-loader.ts) reads `.justice/gate.yaml` through its project file reader. The [built-in rules](src/core/v2/default-gates.ts) are enabled task gates on `task_complete`: `required-tests` and `build-green` check the respective test/build evidence outcome `pass`; `review-clean` checks open review items at severity `major` or higher. Each has `onViolation: warn` and `onMissingEvidence: warn`.
+
+After successful parsing and validation, initialize the rule map with the built-ins and process custom definitions in declaration order by their parsed ID. An unknown ID adds a rule; a matching ID shallowly merges the existing rule with the validated custom rule (`{ ...existing, ...custom }`). Nested `trigger` and `check` objects are replaced, not deep-merged. Validation supplies required fields and defaults, including `enabled: true` when omitted; an omitted optional `description` retains the previous description. Later entries with the same ID therefore override earlier ones. After all entries are merged, exclude rules with `enabled: false`. Disabled entries must still pass schema validation.
+
+A missing file (`ENOENT`, or a null result from the reader) yields enabled built-ins without a loader warning. Other read errors emit a warning and use the built-ins. YAML parsing or schema validation failure (including an empty file or one invalid entry) emits a warning and falls back to the enabled built-ins as a whole; no partially accepted custom configuration is used. A valid empty `gates` array leaves the built-ins unchanged.
+
+### Gate schema and scope
+
+The [YAML parser](src/core/v2/gate-yaml-parser.ts) requires `schemaVersion: 1`, `authority: human_approved`, and a `gates` array; `authorship` is optional and may only be `null`. The authority literal is a schema value, not independent proof of human approval. The [rule schema](src/core/v2/gate-definition.ts) requires a nonempty ID after trimming, `gateType`, `trigger`, `check`, `onViolation` and `onMissingEvidence`. `description` is optional and `enabled` defaults to `true`. Both action fields accept only `pass`, `warn` or `fail`.
+
+Before validation the YAML parser inserts `trigger.scope: task` only for `gateType: task` when the trigger is an object and scope is omitted. The schema itself requires scope, and scope must equal gateType. Task scope permits `task_complete` or `tool_observed`; plan scope must be explicit and permits only `final_review_complete`. A mismatched or otherwise invalid scope/trigger is rejected.
+
+The discriminated check schema accepts:
+
+- `evidence_present`: `evidenceKind` (`test`, `build`, `lint`).
+- `evidence_outcome`: the same `evidenceKind` values plus `requireOutcome` (`pass`, `fail`).
+- `review_open_items`: `minimumSeverity` (`critical`, `major`, `minor`), default `major`.
+
+The configuration, rule, trigger and check schemas reject unknown fields and invalid values; scope normalization does not relax those checks. Examples belong in the [configuration reference](docs/configuration.md#quality-gate-configuration).
+
+### Gate evaluation boundary
+
+Successful loading is not successful evaluation, and fallback is not acceptance of custom configuration. The rule engine selects only enabled rules matching the established scope and trigger; absence of matching rules yields `SKIP`, not PASS. Missing authoritative execution evidence for `evidence_present` or `evidence_outcome` maps a configured missing-evidence `pass` to WARN; review checks use their configured missing-evidence action for unobserved review scopes. The worst applicable rule verdict is returned (FAIL before WARN before PASS). A rule policy verdict does not establish that evidence exists.
+
+Gate decisions remain L0 advisory, even when a rule returns FAIL (`reachableEnforcementLevel: L1`, `appliedEnforcementLevel: L0`). This does not bypass separate acceptance/finalization decisions. Existing evidence trust, authorization, scope, attempt and call-binding requirements remain mandatory; neither configured rules nor defaults establish these prerequisites. V1 gate configuration does not define V2 Daily Advisory or Strict Assurance behavior.
+
 The default public tool justice_review accepts optional scope; V1 also accepts resolve with itemKeys/artifactRef through the trusted artifact and approval boundary (justice_review.resolve). V2 explicitly denies resolution because it has no compatible approval channel. See [tool contract](src/runtime/justice-tools.ts) and [V2 wrapper](src/opencode-v2-plugin.ts). Status/gate helpers are not additional public tools. Gate banner append is best effort and default OFF; it is not proof of headless observation.
 
 ## OpenCode V2 integration

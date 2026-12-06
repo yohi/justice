@@ -170,6 +170,67 @@ Wisdom uses .justice/wisdom.json and, when available, ~/.justice/wisdom.json. JU
 
 Controller/worker category configuration depends on oh-my-openagent. Use [doctor](operations.md#doctor) for pinned controller commands and host-resolved authority; do not infer V2 model settings from V1 categories.
 
+### Quality Gate configuration
+
+Use `.justice/gate.yaml` in the project directory used by the OpenCode V1 plugin. This configures the V1 Quality Control Plane, not OpenCode V2 Daily Advisory or Strict Assurance. Those V2 capabilities have separate observation and authorization contracts.
+
+#### Built-in gates
+
+| ID | Evaluation target |
+| --- | --- |
+| `required-tests` | Authoritative test evidence with outcome `pass` |
+| `build-green` | Authoritative build evidence with outcome `pass` |
+| `review-clean` | No unresolved review items of severity `major` or higher in the applicable observed review scope |
+
+All three are enabled task gates triggered on `task_complete`. Both `onViolation` and `onMissingEvidence` default to `warn` for these built-ins. There is no built-in lint or plan gate.
+
+#### Add, override or disable gates
+
+Create the YAML file with the following example to add a lint gate without removing the built-ins. This example follows the existing [loader test fixture](../tests/runtime/gate-loader.test.ts), with its description translated into English.
+
+```yaml
+schemaVersion: 1
+authority: human_approved
+gates:
+  - id: lint-clean
+    description: "Require passing lint evidence before task completion"
+    gateType: task
+    trigger: { scope: task, on: task_complete }
+    check: { type: evidence_outcome, evidenceKind: lint, requireOutcome: pass }
+    onViolation: warn
+    onMissingEvidence: warn
+    enabled: true
+```
+
+- Add a new gate by choosing a new `id` and supplying a complete rule.
+- Override a built-in by using its exact ID and supplying a complete valid rule with the desired check, trigger and actions. Unmentioned built-ins remain enabled. An omitted `description` retains the previous description when overriding.
+- Disable a built-in by supplying a complete rule with the same ID and `enabled: false`. For example, use `required-tests` as the ID, `test` as the evidence kind and `false` as `enabled` in the example above. An ID and `enabled: false` alone are not a valid rule.
+
+#### Choose a gate scope
+
+| `gateType` | `trigger.scope` | Allowed `trigger.on` |
+| --- | --- | --- |
+| `task` | `task`, or omitted | `task_complete`, `tool_observed` |
+| `plan` | `plan` (required) | `final_review_complete` |
+
+For a plan gate, set `gateType: plan` and `trigger: { scope: plan, on: final_review_complete }` together. The trigger is evaluated only within the corresponding established task or plan context; configuring it does not create that context.
+
+Checks may require evidence presence, a specific evidence outcome, or a review severity threshold. See [gate schema and scope](../SPEC.md#gate-schema-and-scope) for the accepted fields and defaults, and [evaluation boundary](../SPEC.md#gate-evaluation-boundary) for the meaning of the configured actions.
+
+#### Missing or invalid configuration
+
+| Configuration state | Effective behavior |
+| --- | --- |
+| File absent (`ENOENT`) | Built-in gates, without a loader warning |
+| Valid header with `gates: []` | Built-in gates |
+| Other read error | Warn and use built-in gates |
+| Empty file, malformed YAML or invalid schema | Warn and use built-in gates |
+| Valid custom rules | Merge with built-ins, then exclude disabled rules |
+
+One invalid rule rejects the custom configuration as a whole; the fallback does not retain other custom rules or disabled overrides. In particular, a malformed override can cause a built-in you intended to disable to remain enabled. The host can continue even when custom settings were rejected. Inspect the loader warning or use the V1 [doctor](operations.md#doctor); do not mistake a fallback for successful configuration.
+
+The actions `pass`, `warn` and `fail` express rule evaluation policy, not host execution enforcement. Missing authoritative execution evidence cannot be turned into PASS merely by setting `onMissingEvidence: pass`. The Quality Control Plane remains L0 advisory; a Gate FAIL alone does not stop host execution. See [the normative resolution contract](../SPEC.md#gate-configuration-resolution).
+
 ## Strict Assurance configuration
 
 JUSTICE_DAILY_APPROVAL_SHA256 is the explicit production opt-in, not a general approval mechanism. Validated read-only Owner input and bound identity checks are also required. See [contract](../SPEC.md#strict-assurance-and-offline-diagnostics). Daily Advisory and S4 have independent opt-in.
