@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseManagerRequest } from "../../src/runtime/s4-model-config/manager-rpc";
-import { problemHint, renderLocationGuidance, setupChecklist, emptyDraft } from "../../src/runtime/s4-model-tui";
+import { addEdit, candidateProblemLines, concreteRefs, problemHint, renderLocationGuidance, setupChecklist, emptyDraft } from "../../src/runtime/s4-model-tui";
 import { createTuiHarness } from "../helpers/model-tui-harness";
 import { baseRead, noneRead, open, previewOf, serverOf } from "../helpers/model-tui-fixtures";
 
@@ -878,3 +878,200 @@ function previewOkForPolicy(): unknown {
     globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
   };
 }
+
+describe("Draft helpers and advisories for the PR-added paths (coverage follow-ups)", () => {
+  it("explains alias cycles, duplicate chains, an undefined Profile and legacy-only configurations", () => {
+    expect(problemHint("ALIAS_CYCLE", "modelAliases.a")).toContain("Aliases refer to each other");
+    expect(problemHint("DUPLICATE_CANDIDATE", "agents.w")).toContain("lists the same candidate twice");
+    expect(problemHint("UNKNOWN_PROFILE", undefined)).toContain("active Profile is not defined");
+    expect(problemHint("LEGACY_ONLY", undefined)).toContain("nothing is converted automatically");
+  });
+
+  it("keeps a removal of a saved Request or allowance as a pending draft removal", () => {
+    const read = baseRead();
+    const requestDraft = emptyDraft();
+    addEdit(requestDraft, read, { kind: "request", op: "put", id: "daily", def: { agent: "worker" } });
+    addEdit(requestDraft, read, { kind: "request", op: "remove", id: "daily" });
+    expect(requestDraft.edits).toEqual([{ kind: "request", op: "remove", id: "daily" }]); // the saved definition stays removable
+
+    const allowanceDraft = emptyDraft();
+    addEdit(allowanceDraft, read, { kind: "policyAgent", op: "put", agent: "worker", models: ["p/small"] });
+    expect(allowanceDraft.edits).toEqual([{ kind: "policyAgent", op: "put", agent: "worker", models: ["p/small"] }]);
+    addEdit(allowanceDraft, read, { kind: "policyAgent", op: "remove", agent: "worker" });
+    expect(allowanceDraft.edits).toEqual([{ kind: "policyAgent", op: "remove", agent: "worker" }]);
+
+    const droppedDraft = emptyDraft();
+    addEdit(droppedDraft, read, { kind: "policyAgent", op: "put", agent: "ghost", models: ["p/small"] });
+    addEdit(droppedDraft, read, { kind: "policyAgent", op: "remove", agent: "ghost" });
+    expect(droppedDraft.edits).toEqual([]);
+  });
+
+  it("collects concrete references from object forms of Request, definition and Agent allowance models", () => {
+    const draft = emptyDraft();
+    draft.edits.push(
+      { kind: "put", section: "agents", id: "chain", def: { models: [{ model: "p/big", variant: "low" }] } },
+      { kind: "request", op: "put", id: "r1", def: { category: "review", explicit: { model: "p/big", variant: "high" } } },
+      { kind: "policyAgent", op: "put", agent: "worker", models: ["p/small"] },
+    );
+    expect(concreteRefs(draft)).toEqual(["p/big#low", "p/big#high", "p/small"]);
+  });
+
+  it("states that candidate notes need an Effective Configuration", () => {
+    expect(candidateProblemLines(baseRead({ effective: undefined }))).toEqual([]);
+  });
+});
+
+describe("Request editor edge paths (coverage follow-ups)", () => {
+  it("clears the agent and the category of an existing request back to (none)", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("requests", "id:daily", "edit", "agent", "none", "category", "none", "cancel", "back", "back", "close");
+    await open(h);
+    const editorMenus = h.log.selectOptions.filter((_, i) => h.log.selectTitles.at(i)?.startsWith("Request daily"));
+    expect(editorMenus.at(0)?.find((o) => o.value === "agent")?.title).toBe("Agent: worker");
+    expect(editorMenus.at(1)?.find((o) => o.value === "agent")?.title).toBe("Agent: (none)");
+    expect(editorMenus.at(2)?.find((o) => o.value === "category")?.title).toBe("Category: (none)");
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+    expect(previewOf(h)).toBeUndefined();
+  });
+
+  it("shows the pending removal when a removed Request is viewed", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("requests", "id:daily", "remove", "id:daily", "view", "back", "back", "close");
+    await open(h);
+    expect(h.viewed()).toContain("DRAFT (unsaved): pending removal");
+  });
+
+  it("lists the saved Requests even without an Effective Configuration", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead({ effective: undefined })) });
+    h.script("requests", "back", "close");
+    await open(h);
+    const menu = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t.startsWith("Requests"))];
+    expect(menu?.find((o) => o.value === "id:daily")?.description).toContain("defined in global");
+  });
+
+  it("types a free-form agent identifier into the editor and rejects an invalid one", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("helper", "bad id!");
+    h.script("requests", "id:daily", "edit", "agent", "type", "agent", "type", "cancel", "back", "back", "close");
+    await open(h);
+    expect(h.log.toasts).toContain("Invalid identifier.");
+    expect(h.log.selectOptions.some((o) => o.some((x) => x.title === "Agent: helper"))).toBe(true);
+    expect(previewOf(h)).toBeUndefined();
+  });
+
+  it("an in-draft removal hides the definition from the editor pickers that list definitions", async () => {
+    const effective = baseRead().effective;
+    const h = createTuiHarness({
+      server: serverOf(baseRead({
+        effective: { ...effective, agents: [...effective.agents, { id: "planner", layer: "global", categories: [], candidates: [] }] },
+      })),
+    });
+    h.script("categories", "id:review", "remove", "back", "requests", "id:daily", "edit", "category", "cancel", "agent", "cancel", "cancel", "back", "back", "close");
+    await open(h);
+    const agentPicker = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t === "Request agent")];
+    expect(agentPicker?.map((o) => o.title)).toContain("planner"); // listed through the second Effective agent
+    const categoryPicker = h.log.selectOptions[h.log.selectTitles.findIndex((t) => t === "Request category")];
+    expect(categoryPicker?.some((o) => o.title === "review")).toBe(false); // the drafted removal hid it
+    expect(h.log.selectTitles.at(-1)?.startsWith("Justice Model Manager")).toBe(true); // the session unwound cleanly
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+    expect(previewOf(h)).toBeUndefined();
+  });
+});
+
+describe("Global Policy follow-up paths (coverage follow-ups)", () => {
+  it("replaces the billing reference and availability of an existing Policy model after a non-Policy edit", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("budget");
+    h.answer(true);
+    h.script("agents", "id:worker", "link", "id:review", "done", "back", "back", "policy", "models", "m:p/small", "replace", "UNKNOWN", "back", "agents", "back", "back", "close");
+    await open(h);
+    expect(h.log.toasts).toContain("Draft: Policy model p/small (UNKNOWN)");
+  });
+
+  it("rejects a billing reference that is not an identifier", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("p/zz", "bad billing");
+    h.script("policy", "models", "new", "manual", "back", "back", "close");
+    await open(h);
+    expect(h.log.toasts).toContain("Invalid identifier.");
+    expect(h.log.confirms).toEqual([]);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+
+  it("accepts a cancelled billing reference without any draft edit", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("p/zz");
+    h.script("policy", "models", "new", "manual", "back", "back", "close");
+    await open(h);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+    expect(h.log.confirms).toEqual([]);
+  });
+
+  it("makes no Policy removal draft when the independent confirmation is declined", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(false);
+    h.script("policy", "models", "m:p/small", "remove", "back", "back", "close");
+    await open(h);
+    expect(h.log.confirms[0]?.title).toBe("Global Policy edit");
+    expect(previewOf(h)).toBeUndefined();
+  });
+
+  it("cancels a new agent allowance at the agent picker without any draft edit", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("policy", "agents", "new", "cancel", "back", "back", "close");
+    await open(h);
+    expect(h.log.selectTitles).toContain("Agent");
+    expect(h.log.selectTitles.some((t) => t.startsWith("Agent allowance"))).toBe(false);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+
+  it("cancels an allowance edit inside the model list and the Category list", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("policy", "agents", "a:worker", "edit", "cancel", "back", "back", "close");
+    await open(h);
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+
+    const h2 = createTuiHarness({ server: serverOf(baseRead()) });
+    h2.script("policy", "agents", "a:worker", "edit", "done", "cancel", "back", "back", "close");
+    await open(h2);
+    expect(h2.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+  });
+
+  it("sets the allowance of an existing agent after its confirmation and reopens the Policy models menu", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(true);
+    h.script("policy", "agents", "a:worker", "edit", "done", "done", "back", "models", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { edits: [{ kind: "policyAgent", op: "put", agent: "worker", models: ["p/small"] }] },
+    });
+  });
+
+  it("makes no allowance removal draft when the confirmation is declined", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(false);
+    h.script("policy", "agents", "a:worker", "remove", "back", "back", "close");
+    await open(h);
+    expect(previewOf(h)).toBeUndefined();
+  });
+
+  it("makes no allowance draft when the final confirmation of an edit is declined", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(false);
+    h.script("policy", "agents", "a:worker", "edit", "done", "done", "back", "back", "close");
+    await open(h);
+    expect(h.log.confirms[0]?.title).toBe("Global Policy edit");
+    expect(previewOf(h)).toBeUndefined();
+  });
+});
+
+describe("Quick Setup optional steps (coverage follow-ups)", () => {
+  it("opens the Categories, Aliases and empty-Policy steps of Quick Setup", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.script("setup", "categories", "back", "aliases", "back", "policy", "back", "back", "close");
+    await open(h);
+    expect(h.log.selectTitles.filter((t) => t.startsWith("Quick Setup"))).toHaveLength(4);
+    expect(h.log.selectTitles.some((t) => t.startsWith("Categories"))).toBe(true);
+    expect(h.log.selectTitles.some((t) => t.startsWith("Model Aliases"))).toBe(true);
+  });
+});

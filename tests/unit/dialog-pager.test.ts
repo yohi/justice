@@ -63,6 +63,14 @@ describe("shared Dialog pager", () => {
     expect(d.confirms).toEqual([]);
   });
 
+  it("stops at the top of the next page when the view stopped being current after a confirmed page", async () => {
+    let calls = 0;
+    const d = dialogOf();
+    await showPagedDialog({ dialog: d.dialog, renderer: { height: 24, width: 80 }, title: "T", message: longText, isCurrent: () => (calls += 1) <= 3, multiPageWithoutConfirm: "x" });
+    expect(d.confirms).toHaveLength(1);
+    expect(d.alerts).toEqual([]);
+  });
+
   it("without confirm a multi-page text is replaced by the caller's fallback text", async () => {
     const d = dialogOf({ noConfirm: true });
     await showPagedDialog({ dialog: d.dialog, renderer: { height: 24, width: 80 }, title: "T", message: longText, isCurrent: () => true, multiPageWithoutConfirm: longText });
