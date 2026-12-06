@@ -10,8 +10,8 @@ This guide owns human-facing configuration examples. Normative resolution and au
 
 | Layer | Path |
 | --- | --- |
-| Global | $XDG_CONFIG_HOME/opencode/justice.jsonc or ~/.config/opencode/justice.jsonc if unset/empty |
-| Project | <verified-project-root>/.opencode/justice.jsonc |
+| Global | `$XDG_CONFIG_HOME/opencode/justice.jsonc` or `~/.config/opencode/justice.jsonc` if unset/empty |
+| Project | `<verified-project-root>/.opencode/justice.jsonc` |
 
 Both use JSONC with schemaVersion: 1. Same-ID project definitions replace global definitions as a whole. There is no deep merge. Project activeProfile wins; the selected overlay applies once, without inheritance. The implicit default is standard. Only Global can define policy.
 
@@ -37,7 +37,7 @@ Workspace, linked worktree, unverifiable root, symlink, unreadable file or missi
 | policy.models | Global-only concrete model permissions, billingRef, availability |
 | policy.agents | Global-only permitted concrete models and categories |
 
-A model specification is a single {"model":"provider/model"} (optional variant) or ordered {"models":[...]} chain. References may use @alias or a model/variant object. Model selection does not grant permission; policy is explicit. Unknown/cyclic/duplicate references, invalid schema and reserved keys are rejected.
+A model specification is a single {"model":"provider/model"} (optional variant) or ordered {"models":[...]} chain. References may use `@alias` or a model/variant object. Model selection does not grant permission; policy is explicit. Unknown/cyclic/duplicate references, invalid schema and reserved keys are rejected.
 
 ### Modern example
 

@@ -16,7 +16,7 @@ The package root and ./opencode export the V1 factory; ./server and ./tui the V2
 
 The command /justice-start requires a nonempty goal, optional --design and --plan with whitespace-separated relative paths. Flags may precede or follow goal words. Absolute paths, traversal and backslashes are rejected. Unreadable requested design takes precedence over plan readiness; otherwise the plan-required or plan-ready directive is produced. Readiness is not external PR approval.
 
-Plan-ready sets active plan context only. /justice-implement --plan <path> --approved arms one eligible delegation, not an actual task invocation. The flag declares independently verified human approval, not proof by Justice of external PR state. Arm is bound to the active plan, consumed on use, and invalidated by plan changes or a new start. Unarmed/stale delegation receives advisory without plan context or added implementation skills. Common wire canonicalization applies independently and does not grant authorization. The factory does not overwrite user commands present in the V1 config command map; collisions with independently loaded Markdown commands are not guaranteed. The reserved fallback-marker parser is not wired to message handling.
+Plan-ready sets active plan context only. `/justice-implement --plan <path> --approved` arms one eligible delegation, not an actual task invocation. The flag declares independently verified human approval, not proof by Justice of external PR state. Arm is bound to the active plan, consumed on use, and invalidated by plan changes or a new start. Unarmed/stale delegation receives advisory without plan context or added implementation skills. Common wire canonicalization applies independently and does not grant authorization. The factory does not overwrite user commands present in the V1 config command map; collisions with independently loaded Markdown commands are not guaranteed. The reserved fallback-marker parser is not wired to message handling.
 
 See [trigger detector](src/core/trigger-detector.ts), [implementation command](src/core/implement-command.ts), [plan bridge](src/core/plan-bridge-core.ts), [authorization](src/core/plan-authorization.ts), [directives](src/core/workflow-directives.ts) and [task packager](src/core/task-packager.ts).
 
@@ -24,7 +24,7 @@ Plan parsing, task packaging, dependency/routing, feedback, progress, compaction
 
 ## Quality Control Plane
 
-[ObservationHandler](src/hooks/observation-handler.ts) records relevant V1 tool/message/review observations into per-writer JSONL shards at .justice/events/<agentId>/<sessionId>/<writerId>.jsonl. State projection folds the records. Cache does not substitute for event evidence, and missing/corrupt data must not become positive evidence. See [observation model](src/core/v2/observation-model.ts), [projection](src/core/v2/state-projection.ts), [log store](src/runtime/observation-log-store.ts) and [integrity](src/core/v2/integrity.ts).
+[ObservationHandler](src/hooks/observation-handler.ts) records relevant V1 tool/message/review observations into per-writer JSONL shards at `.justice/events/<agentId>/<sessionId>/<writerId>.jsonl`. State projection folds the records. Cache does not substitute for event evidence, and missing/corrupt data must not become positive evidence. See [observation model](src/core/v2/observation-model.ts), [projection](src/core/v2/state-projection.ts), [log store](src/runtime/observation-log-store.ts) and [integrity](src/core/v2/integrity.ts).
 
 Provenance distinguishes declared, observed and derived. Agent-declared claims cannot satisfy Gate PASS. Observed/derived evidence must still meet identity, scope, correlation and predicates. Tool-output interpretation is deterministic, distinguishing metadata errors, recognized output and unparsed/unknown results. Task success is not Feature success.
 
@@ -50,13 +50,13 @@ Exact contracts: [Daily RPC](src/runtime/advisory-rpc.ts), [S4 RPC](src/runtime/
 
 Default OFF. Activation creates a session epoch and attempts a read-only Git baseline. OFF stops future observation; report generation does not mutate repository or session content. Home Daily ON alone may create an empty session and navigate before activation; other Daily and S4/Manager commands do not create sessions.
 
-The Git port requires a stable snapshot and usable HEAD, rejects staged changes, and bounds change sets. No Git mutation. Snapshot failure, missing observations, changed HEAD, concurrent sessions and ambiguous attribution cannot establish an empty change set or completion. Candidate plan selection requires one observed changed plan or completed native read of docs/superpowers/plans/<file>.md in the epoch. Ambiguous/incomplete/unresolved selection cannot establish plan scope.
+The Git port requires a stable snapshot and usable HEAD, rejects staged changes, and bounds change sets. No Git mutation. Snapshot failure, missing observations, changed HEAD, concurrent sessions and ambiguous attribution cannot establish an empty change set or completion. Candidate plan selection requires one observed changed plan or completed native read of `docs/superpowers/plans/<file>.md` in the epoch. Ambiguous/incomplete/unresolved selection cannot establish plan scope.
 
 Report schema justice-daily-advisory-report-v3 fixes advisoryOnly=true, trustLevel=OBSERVED, formalVerdict=UNKNOWN, ownerAuthorityStatus=NOT_PROVEN, coverageCompleteness=NOT_ESTABLISHED and taskBoundary=UNKNOWN. Session attribution and independent GIT_WORKTREE comparison are separate. Worktree scope requires same-worktree delta and usable candidate scope; it never proves authorship. Scope distinguishes within/outside/no observed delta/unknown. Create evidence denotes observed change, not file existence or accepted deliverables.
 
 Test results require structured evidence and runner-specific result lines, not exit code alone. Counts measure commands; sequence orders bounded invocation starts. RED, GREEN, EXECUTION_ERROR, UNKNOWN, NOT_OBSERVED are distinct. Cancellation and unfinished commands cannot establish completed results.
 
-GAP-01 covers scope; GAP-02 declared Create evidence; GAP-03 AC/test declarations and observed evidence; GAP-04 task diagnostics; GAP-05 semantic deviation not evaluated. Plan checkboxes/test links are declarations, not completion or AC satisfaction. No absence of findings establishes formal success. Exact semantics: [report](src/runtime/daily-advisory-report.ts), [commands](src/runtime/daily-advisory-commands.ts), [sessions](src/runtime/daily-advisory-session.ts), [classifiers](src/core/daily-advisory/).
+GAP-01 covers scope; GAP-02 declared Create evidence; GAP-03 AC/test declarations and observed evidence; GAP-04 remains NOT_EVALUATED at the task boundary, with optional declared task/step details; GAP-05 semantic deviation not evaluated. Plan checkboxes/test links are declarations, not completion or AC satisfaction. No absence of findings establishes formal success. Exact semantics: [report](src/runtime/daily-advisory-report.ts), [commands](src/runtime/daily-advisory-commands.ts), [sessions](src/runtime/daily-advisory-session.ts), [classifiers](src/core/daily-advisory/).
 
 ## Strict Assurance and offline diagnostics
 
@@ -103,12 +103,12 @@ English transcription of the ratified record, not a new decision. See [fixed ori
 > **Context:** Phase 0 spikes and detailed design identified five charter departures:
 >
 > 1. Hook Bindings (D44): align observation with actual V1 SDK; message.part.updated and experimental.text.complete for assistant content, message.updated for role/lifecycle, session.error and tool.execute.
-> 2. Storage Paths (§4.5): specify per-writer serialization at events/<agentId>/<sessionId>/<writerId>.jsonl.
+> 2. Storage Paths (§4.5): specify per-writer serialization at `events/<agentId>/<sessionId>/<writerId>.jsonl`.
 > 3. Exit Code Degraded Verdict (D5): fallback exit-code logic is degraded observation, not a direct gate verdict.
 > 4. Artifact Authorship Reduction (§8.3 / D54 / D63): omit authorship metadata from v2.0 event/state projection, retain authority, defer multi-agent handoff dynamics to v2.5.
 > 5. Declared Evidence Limitation (INV-004 / §5.3 M4): declared claims are allowed for L0 advisory output, not authoritative Gate PASS or L1+ deny evidence; only observed/derived evidence is authoritative.
 >
-> **Decision:** Ratify updated hook matrix, per-writer event and archive layout (.justice/events/<agentId>/<sessionId>/<writerId>.jsonl and .justice/archive/events/<agentId>/<sessionId>/<writerId>.<timestamp>.jsonl), removal of authorship tracking from v2.0 envelope/projection and restriction of gate authority to observed/derived evidence.
+> **Decision:** Ratify updated hook matrix, per-writer event and archive layout (`.justice/events/<agentId>/<sessionId>/<writerId>.jsonl` and `.justice/archive/events/<agentId>/<sessionId>/<writerId>.<timestamp>.jsonl`), removal of authorship tracking from v2.0 envelope/projection and restriction of gate authority to observed/derived evidence.
 >
 > **Ratification (2026-08-02)**
 >

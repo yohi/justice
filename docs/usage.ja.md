@@ -19,14 +19,14 @@ OpenCode V2 Native TUIで観測したい作業の前にOpt-inします。Server�
 
 HomeではDaily ONのみ空Sessionの作成と遷移を行ってから有効化できます。最初のプロンプトは遷移・結果表示を待ってください。他のDailyコマンドはSessionが必要で、S4・Model ManagerはSessionを作成しません。
 
-Epoch中は通常どおり作業します。レポートはGitスナップショットを比較し、対応するテストコマンドを識別し、一意なPlan候補を診断します。候補はEpoch中に変更された、またはNative readが完了したdocs/superpowers/plans/<file>.mdです。候補なし・曖昧な場合は利用不能であり、最新ファイルを勝手に選びません。
+Epoch中は通常どおり作業します。レポートはGitスナップショットを比較し、対応するテストコマンドを識別し、一意なPlan候補を診断します。候補はEpoch中に変更された、またはNative readが完了した`docs/superpowers/plans/<file>.md`です。候補なし・曖昧な場合は利用不能であり、最新ファイルを勝手に選びません。
 
 | 診断 | 意味 |
 | --- | --- |
 | GAP-01 | 候補Scopeからの逸脱 |
 | GAP-02 | 宣言されたCreate成果物の変更観測不足 |
 | GAP-03 | 受入条件の証拠・限定的なテスト宣言との関連 |
-| GAP-04 | Plan宣言に基づくTask・Step診断 |
+| GAP-04 | Task・Stepの宣言情報。Task境界の判定はNOT_EVALUATEDのまま |
 | GAP-05 | 意味的な要求・設計の乖離（未評価） |
 
 独立したGit Worktree比較はWorktreeの変更であり、Agentの帰属を示しません。UNKNOWN、NOT_EVALUATED、EVIDENCE_MISSINGは制約・証拠不足であって失敗の証明ではありません。観測上の一致も正式PASSではありません。[技術仕様](../SPEC.md#daily-advisory)と[運用](operations.md)を参照してください。

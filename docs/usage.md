@@ -16,14 +16,14 @@ Opt in before the work to observe in OpenCode V2 native TUI. The server retains 
 
 At home only Daily ON may create an empty session and navigate to it before activation. Wait for the transition/result before the first prompt. Other Daily commands require a session; S4 and Model Manager never create one.
 
-Work normally during the epoch. Reports compare Git snapshots, recognize supported test commands and inspect a uniquely identifiable candidate plan. Candidates are changed plans or completed native read observations of docs/superpowers/plans/<file>.md during the epoch. Missing/ambiguous candidates remain unavailable, not an invitation to select the latest file.
+Work normally during the epoch. Reports compare Git snapshots, recognize supported test commands and inspect a uniquely identifiable candidate plan. Candidates are changed plans or completed native read observations of `docs/superpowers/plans/<file>.md` during the epoch. Missing/ambiguous candidates remain unavailable, not an invitation to select the latest file.
 
 | Diagnostic | Meaning |
 | --- | --- |
 | GAP-01 | Candidate scope deviation |
 | GAP-02 | Missing observation of declared Create deliverable |
 | GAP-03 | Acceptance criteria evidence and limited declared test links |
-| GAP-04 | Task/step diagnostics based on plan declarations |
+| GAP-04 | Task/step declaration details; task-boundary evaluation remains NOT_EVALUATED |
 | GAP-05 | Semantic requirement/design gap; not evaluated |
 
 The independent Git worktree comparison describes worktree changes, not agent authorship. UNKNOWN, NOT_EVALUATED and EVIDENCE_MISSING are limitations, not proof of failure; observed consistency does not establish formal PASS. See [technical semantics](../SPEC.md#daily-advisory) and [operations](operations.md).
