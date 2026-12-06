@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseManagerRequest } from "../../src/runtime/s4-model-config/manager-rpc";
-import { addEdit, candidateProblemLines, concreteRefs, problemHint, renderLocationGuidance, setupChecklist, emptyDraft } from "../../src/runtime/s4-model-tui";
+import { addEdit, candidateProblemLines, concreteRefs, problemHint, renderCatalogModel, renderLocationGuidance, setupChecklist, emptyDraft } from "../../src/runtime/s4-model-tui";
 import { createTuiHarness } from "../helpers/model-tui-harness";
 import { baseRead, noneRead, open, previewOf, serverOf } from "../helpers/model-tui-fixtures";
 
@@ -78,6 +78,15 @@ describe("Native Model Catalog: Provider -> Model -> detail, usable with hundred
         provider, model: `m${String(i).padStart(3, "0")}`, enabled: i % 7 !== 0, variants: i % 2 === 0 ? ["low", "high"] : [],
       }))),
     },
+  });
+
+  it("distinguishes shown Variants from the actual per-model count", () => {
+    const model = {
+      provider: "p", model: "many", enabled: true,
+      variants: Array.from({ length: 16 }, (_, index) => `variant-${index}`),
+      variantCount: 20,
+    } as unknown as Parameters<typeof renderCatalogModel>[0];
+    expect(renderCatalogModel(model)).toContain("  variants: 16 shown of 20");
   });
 
   it("lists providers, then only that provider's models by model ID, then the complete detail", async () => {
@@ -216,6 +225,77 @@ describe("Requests management (UX-03)", () => {
     h.script("requests", "id:daily", "edit", "explicit", "pick", "native", "p", "small", "apply", "back", "back", "preview", "close");
     await open(h);
     expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "request", op: "put", id: "daily", def: { agent: "worker", category: "review", explicit: "p/small" } }] } });
+  });
+
+  it("keeps an object-form explicit reference when only allowFallback changes", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: {
+        global: {
+          ...base.layers.global,
+          requests: [{
+            id: "daily", agent: "worker", explicit: "p/big#low",
+            explicitRef: { model: "p/big", variant: "low" }, allowFallback: true,
+          }],
+        },
+      },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("requests", "id:daily", "edit", "fallback", "false", "apply", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({
+      draft: { edits: [{ kind: "request", op: "put", id: "daily", def: { agent: "worker", explicit: { model: "p/big", variant: "low" }, allowFallback: false } }] },
+    });
+  });
+
+  it("does not seed a Global Request edit from a Project-only effective Request", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: {
+        global: { ...base.layers.global, requests: [] },
+        project: {
+          aliases: [], agents: [], categories: [],
+          requests: [{ id: "project-only", agent: "project-worker", explicit: "p/big#low" }],
+          profiles: [],
+        },
+      },
+      effective: {
+        ...base.effective,
+        requests: [{ id: "project-only", layer: "project", agent: "project-worker", explicit: "p/big#low" }],
+      },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("requests", "id:project-only", "edit", "cancel", "back", "back", "close");
+    await open(h);
+
+    const editorOptions = h.log.selectOptions.find((options) => options.some((option) => option.title.startsWith("Agent:")));
+    expect(editorOptions?.find((option) => option.value === "agent")?.title).toBe("Agent: (none)");
+    expect(editorOptions?.find((option) => option.value === "explicit")?.title).toBe("Explicit model: (none)");
+  });
+
+  it("initializes a shadowed Global Request edit from the saved Global definition", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: {
+        global: { ...base.layers.global, requests: [{ id: "daily", agent: "global-agent", allowFallback: true }] },
+        project: {
+          aliases: [], agents: [], categories: [],
+          requests: [{ id: "daily", agent: "project-agent", allowFallback: false }],
+          profiles: [],
+        },
+      },
+      effective: {
+        ...base.effective,
+        requests: [{ id: "daily", layer: "project", agent: "project-agent", allowFallback: false }],
+      },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("requests", "id:daily", "edit", "fallback", "false", "apply", "back", "back", "preview", "close");
+    await open(h);
+
+    expect(previewOf(h)).toMatchObject({
+      draft: { edits: [{ kind: "request", op: "put", id: "daily", def: { agent: "global-agent", allowFallback: false } }] },
+    });
   });
 
   it("clears optional Request fields and shows the unsaved replacement in its details", async () => {
@@ -489,7 +569,9 @@ describe("Diagnostics are specific and safe (UX-04)", () => {
     await open(h);
     const text = h.viewed();
     expect(text).toContain("[INVALID_SCHEMA at requests]");
-    expect(text).toContain("No named Request is defined");
+    expect(text).toContain("object keyed by Request ID");
+    expect(text).toContain("If it is not an object, correct its type");
+    expect(text).toContain("if it is empty, add a Request");
     const menu = h.log.selectOptions[0]?.find((o) => o.value === "status");
     expect(menu?.description).toContain("INVALID_SCHEMA at requests");
   });
@@ -499,7 +581,7 @@ describe("Diagnostics are specific and safe (UX-04)", () => {
     h.script("modelAliases", "id:fast", "single", "native", "p", "small", "back", "back", "preview", "close");
     await open(h);
     const message = h.log.alerts.find((a) => a.title === "Preview")?.message ?? "";
-    expect(message).toContain("No named Request is defined");
+    expect(message).toContain("object keyed by Request ID");
     expect(message).toContain("[INVALID_SCHEMA at requests]");
   });
 
@@ -698,18 +780,40 @@ describe("F-001: Policy added through offerPolicy needs a confirmation after the
     expect(calls).toBe(2);
   });
 
-  it("Preview path: declining the final confirmation adds no Policy and does not preview again", async () => {
+  it("Preview path: declining a follow-up proposal preserves earlier confirmed Policy edits", async () => {
     const missing = { outcome: "REJECTED", reason: "POLICY_REFERENCE_MISSING", data: { kind: "diagnostic", at: "agents.worker" } };
-    let calls = 0;
+    const previews: Array<Record<string, unknown>> = [];
     const h = createTuiHarness({
-      server: serverOf(baseRead({ layers: { global: { ...baseRead().layers.global, policy: [] } } }), { preview: () => { calls += 1; return missing; } }),
+      server: serverOf(baseRead({ layers: { global: { ...baseRead().layers.global, policy: [] } } }), {
+        preview: (request) => {
+          previews.push(request);
+          return previews.length === 1 ? missing : { outcome: "OK", data: previewOkForPolicy() };
+        },
+      }),
     });
-    h.typed("budget-secret");
-    h.answer(true, false);
-    h.script("modelAliases", "id:fast", "single", "native", "p", "big", "high", "back", "back", "preview", "UNKNOWN", "close");
+    h.typed("budget-2", "followup-secret");
+    h.answer(true, true, false);
+    h.script(
+      "policy", "models", "new", "native", "p", "small", "UNKNOWN", "back", "back",
+      "modelAliases", "id:fast", "single", "native", "p", "big", "high", "back", "back",
+      "preview", "UNKNOWN", "preview", "close",
+    );
     await open(h);
-    expect(calls).toBe(1);
-    expect(policyEdits(h)).toEqual([]);
+    expect(previews, h.log.selectTitles.join(" | ")).toHaveLength(2);
+    expect(previews[1]).toMatchObject({
+      draft: {
+        policyConfirmed: true,
+        edits: [
+          { kind: "policyModel", op: "put", ref: "p/small", billingRef: "budget-2", availability: "UNKNOWN" },
+          { kind: "put", section: "modelAliases", id: "fast" },
+        ],
+      },
+    });
+    const retainedDraft = previews[1]?.["draft"] as { edits: Array<Record<string, unknown>> };
+    expect(retainedDraft.edits.filter((edit) => edit.kind === "policyModel")).toEqual([
+      { kind: "policyModel", op: "put", ref: "p/small", billingRef: "budget-2", availability: "UNKNOWN" },
+    ]);
+    expect(JSON.stringify(h.log.confirms)).not.toContain("followup-secret");
   });
 
   it("an invalid billing reference or a cancelled availability adds nothing and asks no final confirmation", async () => {
@@ -782,6 +886,42 @@ describe("F-002: link edits keep the model references of the target layer", () =
     h.script("agents", "id:worker", "link", "done", "back", "back", "preview", "close");
     await open(h);
     expect(sentDef(h)).toEqual({ model: "@fast", categories: ["review"] }); // never the expanded p/small; nothing else changed
+  });
+
+  it("keeps an object-form model reference when only the Categories change", async () => {
+    const read = withGlobal({
+      agents: [{ id: "worker", models: ["p/big#low"], spec: { model: "p/big", variant: "low" }, categories: ["review"] }],
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("agents", "id:worker", "link", "id:review", "done", "back", "back", "preview", "close");
+    await open(h);
+    expect(sentDef(h)).toEqual({ model: "p/big", variant: "low" });
+  });
+
+  it("offers base Categories in Profile Agent links without changing the overlay model chain", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: {
+        global: {
+          ...base.layers.global,
+          categories: [{ id: "base-review", models: ["p/small"] }],
+          profiles: [{
+            id: "economy", aliases: [],
+            agents: [{ id: "worker", models: ["p/big#low"], spec: { models: ["p/big#low"] }, categories: ["overlay-review"] }],
+            categories: [{ id: "overlay-review", models: ["p/small"] }],
+          }],
+        },
+      },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("profiles", "p:economy", "agents", "id:worker", "link", "id:base-review", "done", "back", "back", "back", "preview", "close");
+    await open(h);
+
+    const categoryOptions = h.log.selectOptions.find((options) => options.some((option) => option.value === "id:overlay-review"));
+    expect(categoryOptions?.map((option) => option.value)).toContain("id:base-review");
+    expect(previewOf(h)).toMatchObject({
+      draft: { edits: [{ kind: "put", section: "agents", id: "worker", profile: "economy", def: { models: ["p/big#low"], categories: ["base-review", "overlay-review"] } }] },
+    });
   });
 
   it("keeps a multi-candidate chain with variants and its order", async () => {
@@ -1013,7 +1153,7 @@ describe("Global Policy follow-up paths (coverage follow-ups)", () => {
     h.script("policy", "models", "m:p/small", "remove", "back", "back", "close");
     await open(h);
     expect(h.log.confirms[0]?.title).toBe("Global Policy edit");
-    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.selectOptions.at(-1)?.find((option) => option.value === "preview")?.disabled).toBe(true);
   });
 
   it("cancels a new agent allowance at the agent picker without any draft edit", async () => {
@@ -1052,7 +1192,7 @@ describe("Global Policy follow-up paths (coverage follow-ups)", () => {
     h.answer(false);
     h.script("policy", "agents", "a:worker", "remove", "back", "back", "close");
     await open(h);
-    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.selectOptions.at(-1)?.find((option) => option.value === "preview")?.disabled).toBe(true);
   });
 
   it("makes no allowance draft when the final confirmation of an edit is declined", async () => {
@@ -1061,7 +1201,7 @@ describe("Global Policy follow-up paths (coverage follow-ups)", () => {
     h.script("policy", "agents", "a:worker", "edit", "done", "done", "back", "back", "close");
     await open(h);
     expect(h.log.confirms[0]?.title).toBe("Global Policy edit");
-    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.selectOptions.at(-1)?.find((option) => option.value === "preview")?.disabled).toBe(true);
   });
 });
 

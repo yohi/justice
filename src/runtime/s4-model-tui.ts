@@ -18,6 +18,7 @@
 //  - Provider / Model / Catalog / long candidate lists rely on that search box.
 
 import { showPagedDialog } from "./dialog-pager";
+import type { ModelRef, ModelSpec } from "../core/s4-model-config/schema";
 import {
   MODEL_CONFIG_RPC_DEFINITION,
   parseManagerRequest,
@@ -115,7 +116,7 @@ const KINDS: readonly Kind[] = ["modelAliases", "agents", "categories"];
 const KIND_TITLE: Readonly<Record<Kind, string>> = { modelAliases: "Model Aliases", agents: "Agents", categories: "Categories" };
 const KIND_ONE: Readonly<Record<Kind, string>> = { modelAliases: "alias", agents: "agent", categories: "category" };
 
-type Definition = Readonly<{ id: string; models: readonly string[]; categories?: readonly string[]; agent?: string }>;
+type Definition = Readonly<{ id: string; models: readonly string[]; spec?: ModelSpec; categories?: readonly string[]; agent?: string }>;
 
 // ---------------------------------------------------------------------------------------------
 // Pure helpers (exported for tests)
@@ -341,7 +342,7 @@ export function problemHint(reason: string | undefined, at: string | undefined):
   const where = at === undefined ? "" : ` at ${at}`;
   switch (reason) {
     case "INVALID_SCHEMA":
-      if (at === "requests") return "No named Request is defined; at least one is required. Open Requests, add one (an agent or a category is required), then Preview again.";
+      if (at === "requests") return "The requests value must be an object keyed by Request ID. If it is not an object, correct its type; if it is empty, add a Request (an agent or a category is required), then Preview again.";
       if (at?.startsWith("requests.") === true) return "A Request is not valid: it needs an agent or a category; only agent, category, explicit and allowFallback are allowed. Fix it under Requests.";
       if (at?.startsWith("policy") === true) return "Global Policy does not match the schema. Re-enter the entry under Global Policy.";
       return at === undefined ? undefined : `Check the definition${where}.`;
@@ -408,11 +409,13 @@ export function candidateProblemLines(read: ReadData): readonly string[] {
   return out;
 }
 
-const requestText = (r: { agent?: string; category?: string; explicit?: string; allowFallback?: boolean }): string =>
+const modelRefLabel = (ref: ModelRef): string => typeof ref === "string" ? ref : `${ref.model}${ref.variant === undefined ? "" : `#${ref.variant}`}`;
+
+const requestText = (r: { agent?: string; category?: string; explicit?: ModelRef; allowFallback?: boolean }): string =>
   [
     r.agent === undefined ? undefined : `agent=${r.agent}`,
     r.category === undefined ? undefined : `category=${r.category}`,
-    r.explicit === undefined ? undefined : `explicit=${r.explicit}`,
+    r.explicit === undefined ? undefined : `explicit=${modelRefLabel(r.explicit)}`,
     r.allowFallback === undefined ? undefined : `allowFallback=${r.allowFallback}`,
   ].filter((x): x is string => x !== undefined).join(" ") || "(empty)";
 
@@ -532,7 +535,9 @@ export function renderCatalogModel(model: CatalogModel): readonly string[] {
     `  provider: ${model.provider}`,
     `  model   : ${model.model}`,
     `  state   : ${model.enabled ? "enabled in the Native catalog" : "DISABLED in the Native catalog"}`,
-    `  variants: ${model.variants.length === 0 ? "none" : String(model.variants.length)}`,
+    `  variants: ${model.variantCount !== undefined && model.variantCount > model.variants.length
+      ? `${model.variants.length} shown of ${model.variantCount}`
+      : model.variants.length === 0 ? "none" : String(model.variants.length)}`,
     ...model.variants.map((v) => `    ${model.provider}/${model.model}#${v}`),
     "",
     "A catalog entry is only a candidate. It does not confirm a contract, billing, authentication or quota,",
@@ -848,7 +853,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           const saved = layerDefs(read, draft.scope, kind, profile).find((d) => d.id === id);
           if (saved === undefined || saved.models.length === 0) return undefined;
           return {
-            ...(saved.models.length === 1 ? { model: saved.models[0] } : { models: [...saved.models] }),
+            ...(saved.spec ?? (saved.models.length === 1 ? { model: saved.models[0] } : { models: [...saved.models] })),
             ...(kind === "agents" && saved.categories !== undefined && saved.categories.length > 0 ? { categories: [...saved.categories] } : {}),
             ...(kind === "categories" && saved.agent !== undefined ? { agent: saved.agent } : {}),
           };
@@ -859,12 +864,25 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
           const data = read;
           if (data === undefined) return [];
           const ids = new Set<string>();
+          const baseScopes: readonly ConfigScope[] = draft.scope === "global" ? ["global"] : ["global", "project"];
+          if (kind === "categories" && profile !== undefined) {
+            for (const scope of baseScopes) for (const d of layerDefs(data, scope, "categories", undefined)) ids.add(d.id);
+          }
           const effective = profile === undefined ? (kind === "modelAliases" ? data.effective?.aliases : kind === "agents" ? data.effective?.agents : data.effective?.categories) : undefined;
           for (const e of effective ?? []) ids.add(e.id);
           for (const d of layerDefs(data, draft.scope, kind, profile)) ids.add(d.id);
           for (const e of draft.edits) {
-            if ((e.kind !== "put" && e.kind !== "remove") || e.section !== kind || e.profile !== profile) continue;
-            if (e.kind === "put") ids.add(e.id); else ids.delete(e.id);
+            if ((e.kind !== "put" && e.kind !== "remove") || e.section !== kind) continue;
+            const baseCategoryEdit = kind === "categories" && profile !== undefined && e.profile === undefined;
+            if (e.profile !== profile && !baseCategoryEdit) continue;
+            if (e.kind === "put") ids.add(e.id);
+            else {
+              const hasBaseFallback = kind === "categories" && profile !== undefined && baseScopes.some((scope) =>
+                (!baseCategoryEdit || scope !== draft.scope) && layerDefs(data, scope, "categories", undefined).some((d) => d.id === e.id),
+              );
+              const hasProfileFallback = baseCategoryEdit && layerDefs(data, draft.scope, "categories", profile).some((d) => d.id === e.id);
+              if (!hasBaseFallback && !hasProfileFallback) ids.delete(e.id);
+            }
           }
           return [...ids].sort((a, b) => a.localeCompare(b));
         };
@@ -1151,20 +1169,20 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         };
 
         // ---- requests (UX-03) --------------------------------------------------------------
-        type RequestFields = { agent?: string; category?: string; explicit?: string; allowFallback?: boolean };
+        type RequestFields = { agent?: string; category?: string; explicit?: ModelRef; allowFallback?: boolean };
         const draftRequestPut = (id: string): Extract<ConfigEdit, { kind: "request"; op: "put" }> | undefined =>
           draft.edits.find((e): e is Extract<ConfigEdit, { kind: "request"; op: "put" }> => e.kind === "request" && e.op === "put" && e.id === id);
         const draftRequestRemove = (id: string): boolean => draft.edits.some((e) => e.kind === "request" && e.op === "remove" && e.id === id);
-        /** Fields to start from: the Draft, else the target file, else the effective Request (a project override replaces it whole). */
+        /** Fields to start from: the Draft, else the target file. Effective Requests are listing-only. */
         const requestBase = (id: string): RequestFields => {
           const drafted = draftRequestPut(id)?.def as RequestFields | undefined;
           if (drafted !== undefined) return { ...drafted };
-          const saved = read === undefined ? undefined : savedRequests(read, draft.scope).find((r) => r.id === id) ?? effectiveRequests(read).find((r) => r.id === id);
+          const saved = read === undefined ? undefined : savedRequests(read, draft.scope).find((r) => r.id === id);
           if (saved === undefined) return {};
           return {
             ...(saved.agent === undefined ? {} : { agent: saved.agent }),
             ...(saved.category === undefined ? {} : { category: saved.category }),
-            ...(saved.explicit === undefined ? {} : { explicit: saved.explicit }),
+            ...(saved.explicit === undefined ? {} : { explicit: saved.explicitRef ?? saved.explicit }),
             ...(saved.allowFallback === undefined ? {} : { allowFallback: saved.allowFallback }),
           };
         };
@@ -1191,7 +1209,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             const picked = await choose<"agent" | "category" | "explicit" | "fallback" | "apply" | "cancel">(`Request ${id} (unsaved; needs an agent or a category)`, [
               { title: `Agent: ${fields.agent ?? "(none)"}`, value: "agent" },
               { title: `Category: ${fields.category ?? "(none)"}`, value: "category" },
-              { title: `Explicit model: ${fields.explicit ?? "(none)"}`, value: "explicit", description: "a model or alias this Request names directly" },
+              { title: `Explicit model: ${fields.explicit === undefined ? "(none)" : modelRefLabel(fields.explicit)}`, value: "explicit", description: "a model or alias this Request names directly" },
               { title: `allowFallback: ${fields.allowFallback === undefined ? "(unset)" : String(fields.allowFallback)}`, value: "fallback", description: "advisory flag only; nothing is retried or dispatched" },
               { title: "Apply to the Draft", value: "apply", disabled: fields.agent === undefined && fields.category === undefined, description: fields.agent === undefined && fields.category === undefined ? "set an agent or a category first" : "replaces the whole Request definition" },
               { title: "Cancel", value: "cancel" },

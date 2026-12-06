@@ -52,13 +52,19 @@ describe("Manager RPC read projection: requests and agent policy", () => {
       layers: { global: { requests: unknown[]; policyAgents: unknown[]; policy: unknown[] } };
       effective: { requests: unknown[] };
     };
-    expect(data.layers.global.requests).toEqual([{ id: "daily", agent: "worker", category: "review", explicit: "p/big#high", allowFallback: false }]);
+    expect(data.layers.global.requests).toEqual([{
+      id: "daily", agent: "worker", category: "review", explicit: "p/big#high",
+      explicitRef: { model: "p/big", variant: "high" }, allowFallback: false,
+    }]);
     expect(data.layers.global.policyAgents).toEqual([{ agent: "worker", models: ["p/small"], categories: ["review"] }]);
     expect(data.layers.global.policy).toEqual([
       { model: "p/small", availability: "UNKNOWN" },
       { model: "p/big#high", availability: "AVAILABLE" },
     ]);
-    expect(data.effective.requests).toEqual([{ id: "daily", layer: "global", agent: "worker", category: "review", explicit: "p/big#high", allowFallback: false }]);
+    expect(data.effective.requests).toEqual([{
+      id: "daily", layer: "global", agent: "worker", category: "review", explicit: "p/big#high",
+      allowFallback: false,
+    }]);
   });
 
   it("never projects a billing reference, even though requests and allowances are now shown", async () => {

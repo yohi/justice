@@ -149,7 +149,7 @@ describe("read", () => {
     expect(data.revision?.combined).toMatch(/^[0-9a-f]{64}$/);
     expect(data.effective?.profile).toBe("standard");
     expect(data.effective?.agents[0]).toMatchObject({ id: "worker", layer: "global" });
-    expect(data.layers.global?.aliases).toEqual([{ id: "fast", models: ["p/small"] }]);
+    expect(data.layers.global?.aliases).toEqual([{ id: "fast", models: ["p/small"], spec: { model: "p/small" } }]);
     expect(data.capability).toEqual({ read: true, preview: true, save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE", globalPolicyEdit: "CONFIRMATION_REQUIRED" });
     expect(data.snapshot).toEqual({ state: "OFF", relation: "NOT_ACTIVE" });
     expect(data.observedExecutionModel).toBe("NOT_VERIFIED");
@@ -158,6 +158,55 @@ describe("read", () => {
     expect(data.catalog.models.find((m) => m.model === "big")?.variants).toEqual(["low"]);
     expect(data.catalog.nativeConfigured).toEqual([{ agent: "worker", model: "p/small" }]);
     expect(h.snapshotOf).toHaveBeenCalledWith("ses_1");
+  });
+
+  it("projects every valid Global Agent Policy definition", async () => {
+    const agents = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`worker-${index}`, { models: ["p/small"] }]),
+    );
+    const data = await readOk(setup({ global: enc(JSON.stringify({ schemaVersion: 1, policy: { agents } })) }));
+
+    expect(data.layers.global?.policyAgents?.map((entry) => entry.agent)).toHaveLength(65);
+    expect(data.layers.global?.policyAgents?.map((entry) => entry.agent)).toContain("worker-64");
+  });
+
+  it("projects saved model references separately from their display labels", async () => {
+    const config = {
+      schemaVersion: 1,
+      agents: { worker: { models: [{ model: "p/big", variant: "low" }], categories: ["review"] } },
+      requests: { daily: { agent: "worker", explicit: { model: "p/big", variant: "low" } } },
+    };
+    const data = await readOk(setup({ global: enc(JSON.stringify(config)) }));
+    const layer = data.layers.global as unknown as {
+      agents: Array<{ id: string; models: string[]; spec?: unknown }>;
+      requests: Array<{ id: string; explicit?: string; explicitRef?: unknown }>;
+    };
+
+    expect(layer.agents[0]).toEqual({
+      id: "worker", models: ["p/big#low"], spec: { models: [{ model: "p/big", variant: "low" }] }, categories: ["review"],
+    });
+    expect(layer.requests[0]).toEqual({
+      id: "daily", agent: "worker", explicit: "p/big#low", explicitRef: { model: "p/big", variant: "low" },
+    });
+  });
+
+  it("reports the actual Variant count for each truncated Native model", async () => {
+    const variants = Array.from({ length: 20 }, (_, index) => ({
+      provider: "p", model: "many", variant: `variant-${index}`, enabled: true,
+    }));
+    const native: NativeSnapshot = {
+      ...NATIVE,
+      catalog: [{ provider: "p", model: "many", enabled: true }, ...variants],
+    };
+    const data = await readOk(setup(undefined, {}, undefined, native));
+    const model = data.catalog.models.find((entry) => entry.model === "many") as unknown as {
+      variants: readonly string[];
+      variantCount?: number;
+    };
+
+    expect(model.variants).toHaveLength(16);
+    expect(model.variantCount).toBe(20);
+    expect(data.catalog.truncated).toBe(false);
   });
 
   it("distinguishes catalog, availability and Agent policy per candidate", async () => {
