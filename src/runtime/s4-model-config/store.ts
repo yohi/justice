@@ -73,6 +73,37 @@ const draftSchema = z.strictObject({
   policyConfirmed: z.boolean().optional(),
 });
 
+function isJsonValue(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object") return false;
+  if (ancestors.has(value)) return false;
+  if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return false;
+
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+        if (descriptor === undefined || !("value" in descriptor) || !isJsonValue(descriptor.value, ancestors)) return false;
+      }
+      return Reflect.ownKeys(value).every((key) => {
+        if (key === "length") return true;
+        if (typeof key !== "string" || !/^(0|[1-9]\d*)$/u.test(key)) return false;
+        const index = Number(key);
+        return Number.isSafeInteger(index) && index < value.length;
+      });
+    }
+    return Reflect.ownKeys(value).every((key) => {
+      if (typeof key !== "string") return false;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return descriptor !== undefined && "value" in descriptor && isJsonValue(descriptor.value, ancestors);
+    });
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 /** Stable JSON (sorted keys) so equal values always digest equally. Throws on cycles via JSON.stringify of the result. */
 export function stableStringify(value: unknown): string {
   const norm = (v: unknown, depth: number): unknown => {
@@ -97,13 +128,16 @@ export function parseDraft(value: unknown): ModelConfigDraft | null {
     if (!parsed.success) return null;
     let total = 0;
     for (const edit of parsed.data.edits) {
-      const serialized = edit.kind === "put" || (edit.kind === "request" && edit.op === "put")
-        ? JSON.stringify(edit.def ?? null)
-        : edit.kind === "policyAgent" && edit.op === "put"
-          ? JSON.stringify({ models: edit.models, ...(edit.categories === undefined ? {} : { categories: edit.categories }) })
-          : undefined;
+      let serialized: string | undefined;
+      if (edit.kind === "put" || (edit.kind === "request" && edit.op === "put")) {
+        if (!isJsonValue(edit.def)) return null;
+        serialized = JSON.stringify(edit.def);
+      } else if (edit.kind === "policyAgent" && edit.op === "put") {
+        const payload: { models: readonly string[]; categories?: readonly string[] } = { models: edit.models };
+        if (edit.categories !== undefined) payload.categories = edit.categories;
+        serialized = JSON.stringify(payload);
+      }
       if (serialized === undefined) {
-        if (edit.kind === "put" || (edit.kind === "request" && edit.op === "put")) return null;
         continue;
       }
       const size = new TextEncoder().encode(serialized).byteLength;
@@ -256,10 +290,12 @@ function editValue(edit: ConfigEdit): unknown {
       return edit.op === "put" ? { billingRef: edit.billingRef, availability: edit.availability } : undefined;
     case "request":
       return edit.op === "put" ? edit.def : undefined;
-    case "policyAgent":
-      return edit.op === "put"
-        ? { models: [...edit.models], ...(edit.categories === undefined ? {} : { categories: [...edit.categories] }) }
-        : undefined;
+    case "policyAgent": {
+      if (edit.op === "remove") return undefined;
+      const value: { models: string[]; categories?: string[] } = { models: [...edit.models] };
+      if (edit.categories !== undefined) value.categories = [...edit.categories];
+      return value;
+    }
   }
 }
 

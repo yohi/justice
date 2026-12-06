@@ -41,6 +41,7 @@ The current source still reaches `savedHas` from `addEdit` only for `isRemoveEdi
 **Files:**
 - Reference: Codecov's PR-specific compare report for the current head
 - Reference: `tests/unit/s4-model-tui-ux.test.ts`
+- Reference: `tests/unit/s4-model-config-store.test.ts`
 - Reference: `src/runtime/s4-model-tui.ts`
 
 **Interfaces:**
@@ -72,11 +73,12 @@ Do not export/change production APIs or add duplicate tests to force the unreach
 
 - [ ] **Step 3: Run the focused UX suite**
 
-Resolve the repository root instead of leaving a placeholder, then run:
+Resolve the repository root instead of leaving a placeholder, then run both focused suites:
 
 ```sh
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 devcontainer exec --workspace-folder "$REPO_ROOT" bun run vitest run tests/unit/s4-model-tui-ux.test.ts
+devcontainer exec --workspace-folder "$REPO_ROOT" bun run vitest run tests/unit/s4-model-config-store.test.ts
 ```
 
 Expected: exit code 0 and zero failed tests.
@@ -94,22 +96,47 @@ git diff --check
 
 Expected: each command exits 0; tests have zero failures, lint has zero errors, and `git diff --check` prints no problems.
 
-### Task 2: Verify PR-specific coverage before push
+### Task 2: Reject non-JSON draft payloads
+
+**Files:**
+- Modify: `src/runtime/s4-model-config/store.ts` — `isJsonValue` and `parseDraft`
+- Test: `tests/unit/s4-model-config-store.test.ts` — `describe("parseDraft")`
+- Reference: `docs/superpowers/specs/2026-12-06-pr447-codecov-coverage-design.md` — Draft parsing acceptance criteria
+
+**Interfaces:**
+- Consumes: `parseDraft(value: unknown): ModelConfigDraft | null` and the existing strict `draftSchema`.
+- Produces: rejection (`null`) for non-JSON put/request definitions without mutating input or config state; preserves valid JSON and existing payload byte limits.
+
+- [ ] **Step 1: Add rejection cases** for non-finite numbers, undefined object values, undefined array values, sparse arrays, BigInt, cyclic objects, accessors, symbol-keyed properties, and non-plain objects. Keep existing function/symbol/missing-definition cases and valid JSON acceptance cases.
+- [ ] **Step 2: Run the focused test and confirm the new lossy/non-JSON cases fail** while existing cases pass:
+
+```sh
+bun run vitest run tests/unit/s4-model-config-store.test.ts
+```
+
+- [ ] **Step 3: Implement recursive JSON-value validation in `isJsonValue`** and call it for put definitions in `parseDraft` before measuring serialized bytes. Keep parsing failure as `null`; do not alter the store's direct typed `preview` behavior.
+- [ ] **Step 4: Run `tests/unit/s4-model-config-store.test.ts` and confirm all acceptance cases pass.**
+
+```sh
+bun run vitest run tests/unit/s4-model-config-store.test.ts
+```
+
+### Task 3: Verify PR-specific coverage before push
 
 - [ ] **Step 1: Check the already-pushed PR baseline**
 
-Run `gh pr view 447 --repo yohi/justice --json headRefOid,headRefName,updatedAt` and `gh pr checks 447 --repo yohi/justice`, then open the Codecov URL above. This is the baseline for the remote head only; it does not verify any new local test or commit. Require `codecov/patch` to pass at **84.00% or higher** before proceeding.
+Run `gh pr view 447 --repo yohi/justice --json headRefOid,headRefName,updatedAt` and `gh pr checks 447 --repo yohi/justice`, then open the Codecov URL above. Record the baseline SHA, status, and percentage. This is informational only, does not verify any new local test or commit, and may be below 84.00% while remediation is in progress.
 
 - [ ] **Step 2: Add coverage tests only when justified**
 
-If the latest current-head comparison is below 84%, inspect its changed lines and add tests only for reachable changed behavior. Use RED-GREEN-REFACTOR: add a focused test, run it and confirm the expected assertion fails, implement the smallest correction, rerun to green, then refactor only while green. If any test is added, resolve `REPO_ROOT` as in Task 1 Step 3 and rerun:
+If the latest current-head comparison is below 84%, inspect its changed lines and add tests only for reachable changed behavior. For coverage-only tests of already-correct production behavior, verify the reachable branch is uncovered and add a focused test that passes against unchanged production code; do not alter production code. For an independently approved defect fix, add a regression test, confirm it fails before the fix, make the smallest correction, then rerun to green. Any production file changed for a defect fix must be explicitly included in the allowlist at Step 3. If any test is added, resolve `REPO_ROOT` as in Task 1 Step 3 and rerun:
 
 ```sh
 devcontainer exec --workspace-folder "$REPO_ROOT" bun run vitest run tests/unit/s4-model-tui-ux.test.ts
 devcontainer exec --workspace-folder "$REPO_ROOT" bun run vitest run tests/unit/s4-model-config-store.test.ts
 ```
 
-Then rerun all commands from Task 1 Step 4; require exit code 0, zero test failures, and zero lint errors before Step 3. If the remaining miss is unreachable, document the evidence and request a product decision; do not lower the threshold, expose internals, or retry blindly.
+Always rerun both focused suites from Task 1 Step 3, whether or not this coverage step added tests. Then rerun all commands from Task 1 Step 4; require exit code 0, zero test failures, and zero lint errors before Step 3. If the remaining miss is unreachable, document the evidence and request a product decision; do not lower the threshold, expose internals, or retry blindly.
 
 - [ ] **Step 3: Stage only approved files, commit, and push**
 
@@ -134,4 +161,4 @@ git add tests/unit/s4-model-tui-ux.test.ts
 
 Verify the cached file list is a subset of the allowlist and contains no unrelated or untracked work. Require `git diff --cached --check` to be clean. Commit with a Japanese Conventional Commit message, then push to `origin/feature/s4-model-manager-ux` without force-pushing.
 
-After push, compare `git rev-parse HEAD` with `gh pr view 447 --repo yohi/justice --json headRefOid,headRefName,updatedAt`. Open the Codecov URL and verify it shows that exact SHA, then run `gh pr checks 447 --repo yohi/justice`; require `codecov/patch` to be terminal and passing at **84.00% or higher**. If it is pending, wait and recheck. If it remains pending 15 minutes after the coverage-upload job completes, or the upload/check fails, treat the result as unverified: inspect the workflow and Codecov details, do not retry blindly, and leave the pushed commit intact. If the new head is below 84%, inspect its latest line-level comparison and use Step 2 for reachable gaps; if only an unreachable miss remains, document and escalate rather than changing the threshold or production API.
+After push, compare `git rev-parse HEAD` with `gh pr view 447 --repo yohi/justice --json headRefOid,headRefName,updatedAt`. Open the Codecov URL and verify it shows that exact SHA, then run `gh pr checks 447 --repo yohi/justice`; require `codecov/patch` to be terminal and passing at **84.00% or higher**. If it is pending, wait and recheck. If it remains pending 15 minutes after the coverage-upload job completes, or the upload/check fails, treat the result as unverified: inspect the workflow and Codecov details, do not retry blindly, and leave the pushed commit intact. If the new head is below 84%, inspect its latest line-level comparison and use Task 3 Step 2 for reachable gaps; if only an unreachable miss remains, document and escalate rather than changing the threshold or production API.

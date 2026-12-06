@@ -84,6 +84,13 @@ describe("parseDraft", () => {
     expect(parseDraft({ scope: "project", edits: [{ kind: "activeProfile", value: null }] })).not.toBeNull();
   });
 
+  it("rejects non-JSON definitions without mutating the input", () => {
+    const definition = { model: "p/big", omitted: undefined };
+    const draft = putAlias("x", definition);
+    expect(parseDraft(draft)).toBeNull();
+    expect(Object.hasOwn(definition, "omitted")).toBe(true);
+  });
+
   it.each([
     ["extra key", { ...putAlias("x", {}), path: "/etc/passwd" }],
     ["arbitrary path edit", { scope: "global", edits: [{ kind: "put", section: "modelAliases", id: "x", def: {}, path: "/x" }] }],
@@ -91,6 +98,19 @@ describe("parseDraft", () => {
     ["undefined put definition", putAlias("x", undefined)],
     ["non-JSON put definition (function)", putAlias("x", () => undefined)],
     ["non-JSON put definition (symbol)", putAlias("x", Symbol("definition"))],
+    ["non-JSON put definition (non-finite number)", putAlias("x", { model: Number.NaN })],
+    ["non-JSON put definition (undefined object member)", putAlias("x", { model: "p/x", extra: undefined })],
+    ["non-JSON put definition (undefined array member)", putAlias("x", { models: ["p/x", undefined] })],
+    ["non-JSON put definition (sparse array)", putAlias("x", { models: new Array(1) })],
+    ["non-JSON put definition (BigInt)", putAlias("x", { model: 1n })],
+    ["non-JSON put definition (cycle)", (() => {
+      const definition: Record<string, unknown> = {};
+      definition.self = definition;
+      return putAlias("x", definition);
+    })()],
+    ["non-JSON put definition (accessor)", putAlias("x", Object.defineProperty({}, "model", { get: () => "p/x", enumerable: true }))],
+    ["non-JSON put definition (symbol key)", putAlias("x", { [Symbol("extra")]: "ignored" })],
+    ["non-JSON put definition (non-plain object)", putAlias("x", new Date(0))],
     ["non-JSON request definition (function)", { scope: "global", edits: [{ kind: "request", op: "put", id: "x", def: () => undefined }] }],
     ["non-JSON request definition (symbol)", { scope: "global", edits: [{ kind: "request", op: "put", id: "x", def: Symbol("definition") }] }],
     ["unknown edit kind", { scope: "global", edits: [{ kind: "exec", command: "rm" }] }],
@@ -201,7 +221,7 @@ describe("store.preview — JSONC range edits", () => {
     expect(after.replaceAll("\r\n", "")).not.toContain("\n");
   });
 
-  it("omits undefined object members when rendering a JSON value", async () => {
+  it("omits undefined object members when rendering a typed preview value", async () => {
     const { store } = harness({ global: enc(GLOBAL) });
     const preview = await store.preview(putAlias("deep", { model: "p/big", ignored: undefined }), await revisionOf(store), false);
     expect(preview.ok).toBe(true);
