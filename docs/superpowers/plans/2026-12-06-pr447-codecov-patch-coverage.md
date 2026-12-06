@@ -51,7 +51,7 @@ Record the PR head, patch percentage and hit/miss/partial counts. Inspect line-l
 
 - [ ] **Step 2: Check reachability and existing UX tests**
 
-The current comparison reports 86.81% patch coverage (above the 84% target) and one miss at `savedHas`'s `activeProfile` case. Confirm the call path excludes this case from `addEdit`'s remove-only `savedHas` call. Preserve the existing UX tests:
+The pre-remediation comparison for head `5a809db` reported 86.81% patch coverage and one miss at `savedHas`'s `activeProfile` case. The post-remediation comparison for head `7eee93ed` passed `codecov/patch` at 86.82043%, above the 84% target; consult that head's Codecov line-level comparison for current misses. The `activeProfile` case is excluded from `addEdit`'s remove-only `savedHas` call. Preserve the existing UX tests:
 
 - `makes no draft when the user declines the confirmation` — enters `budget-2`, answers `false`, scripts Policy model-add through Preview, and verifies only the read RPC ran and Preview is disabled.
 - `Quick Setup: declining the final confirmation adds nothing and the Draft stays as it was` — scripts the shared `QUICK` setup followed by Policy selection, answers `true` then `false`, and verifies no Policy edit was added.
