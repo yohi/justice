@@ -1,0 +1,57 @@
+# Operations and troubleshooting
+
+[README](../README.md) · [Usage](usage.md)
+
+## V2 status checks
+
+If commands are missing, check the fixed host version and both package exports (./server and ./tui). A server-only host does not expose native commands. There is no synthetic or alternate CLI fallback for these management operations.
+
+In an existing session use /justice-status, /justice-s4-status or /justice-model as appropriate. They report distinct states. A timeout or disconnect is not successful ON/OFF; inspect status rather than automatically retry. S4 and Manager RPC timeout is 45 seconds. Daily reports are read-only; ON/OFF change the observation epoch.
+
+## Daily Git baseline
+
+| Reason | Meaning / action |
+| --- | --- |
+| NOT_GIT_REPOSITORY | Select a Git worktree |
+| UNBORN_HEAD | Baseline requires an initial commit |
+| STAGED_CHANGES_PRESENT | Index changes are outside supported baseline; preserve them and resolve intentionally |
+| GIT_TIMEOUT | Git observation timed out |
+| SNAPSHOT_UNSTABLE | Concurrent changes prevented stable snapshot |
+| TOO_MANY_CHANGES | Bounded snapshot limit exceeded |
+| GIT_UNAVAILABLE | Cause not classified; do not invent one |
+
+Justice does not stage, reset, clean, commit or change Git settings. Do not run destructive Git commands just to make advisory green. Use a stable worktree and a fresh epoch if appropriate. Ignored files are not covered; untracked generated files may appear outside scope. Concurrent sessions, changed HEAD or missing observation can make attribution unknown even when worktree comparison remains possible.
+
+Test counts are command invocations, not individual tests. Python unittest/pytest have result-line classifiers; other recognized runners may remain UNKNOWN. Exit code alone is insufficient. Cancel, command execution error and unfinished background tests are distinct from completed RED. A red-green sequence does not prove TDD causality.
+
+## Model configuration
+
+| Symptom | Action |
+| --- | --- |
+| CONFIG_INVALID | Check schema, alias expansion, profile, policy and mixed formats |
+| CONTEXT_UNAVAILABLE | Check server XDG/home, existing Global base, canonical main-worktree root and fixed-path readability |
+| WORKSPACE_UNSUPPORTED | Use a supported session context |
+| UNKNOWN_AVAILABILITY | Establish availability independently or leave UNKNOWN |
+| CHANGED_REQUIRES_REON | Review file changes and explicitly reactivate S4 |
+| NO_SAFE_CONDITIONAL_UPDATE | Use Manual Edit Guidance; Save unavailable by design |
+| SKIPPED compiler status | Restore native catalog access if compilation is required |
+
+Failed reactivation does not restore an older snapshot. Do not expose billing references, credentials, internal paths or raw server errors. See [configuration](configuration.md).
+
+## Doctor
+
+For V1:
+
+```bash
+bunx @yohi/justice doctor
+# local build
+./dist/runtime/doctor-cli.js doctor
+```
+
+Doctor inspects configured Justice entries, resolution and loader compatibility, logs, observation data and gate configuration. Failed checks may return nonzero. Controller diagnostics specifically target OpenCode 1.18.29; host-resolved configuration, not local file scan, is the authority.
+
+The four pinned controller commands are justice-implement-brainstorming, justice-implement-writing-plans, justice-implement-subagent-driven-development and justice-implement-executing-plans. Doctor distinguishes configured/missing/misconfigured/unsupported. Configured is not applied or observed execution. Unsupported is not inferred from local files.
+
+## Evidence and maintenance
+
+Preserve original logs and artifacts. Distinguish implementation, tests, observed host behavior and production authority. See [Linux provider verification](agents/review-artifact-linux-provider.md), [upstream drift](agents/upstream-drift.md), [release runbook](release/rc-runbook.md), [release history](../CHANGELOG.md) and [historical evidence](../SPEC.md#historical-evidence-and-governance).

@@ -852,11 +852,11 @@ describe("registerS4Plugin with model configuration", () => {
   });
 });
 
-describe("README new-format example", () => {
+describe("Configuration guide new-format example", () => {
   const block = (marker: string): string => {
-    const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
-    const match = new RegExp(`<!-- ${marker} -->\\n\`\`\`jsonc\\n([\\s\\S]*?)\\n\`\`\``, "u").exec(readme);
-    if (match?.[1] === undefined) throw new Error(`README block ${marker} not found`);
+    const guide = readFileSync(new URL("../../docs/configuration.md", import.meta.url), "utf8");
+    const match = new RegExp(`<!-- ${marker} -->\\n\`\`\`jsonc\\n([\\s\\S]*?)\\n\`\`\``, "u").exec(guide);
+    if (match?.[1] === undefined) throw new Error(`Configuration guide block ${marker} not found`);
     return match[1];
   };
 

@@ -257,12 +257,11 @@ describe("S4 multi-request configuration and lifecycle boundaries", () => {
   });
 });
 
-describe("README configuration example", () => {
+describe("Configuration guide legacy example", () => {
   it("registers S4 and guides both roles with distinct models", async () => {
-    const readme = readFileSync("README.md", "utf8");
-    const section = readme.slice(readme.indexOf("#### 設定"));
-    const match = /```jsonc\n([\s\S]*?)\n```/.exec(section);
-    if (match?.[1] === undefined) throw new Error("README example not found");
+    const guide = readFileSync("docs/configuration.md", "utf8");
+    const match = /<!-- s4-legacy-config-example -->\n```jsonc\n([\s\S]*?)\n```/.exec(guide);
+    if (match?.[1] === undefined) throw new Error("Configuration guide legacy example not found");
     const s4 = (JSON.parse(match[1]) as { plugins: Array<{ options: { s4: unknown } }> }).plugins[0]?.options.s4;
     const custom = [
       { id: "example-coder", mode: "subagent", model: { providerID: "example-a", id: "model-a" } },
