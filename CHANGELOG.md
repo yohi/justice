@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [6.4.1](https://github.com/yohi/justice/compare/v6.4.0...v6.4.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* JSONCパーサーのバンドル依存解決を修正 ([46d547c](https://github.com/yohi/justice/commit/46d547c524d74005cb33874dbae554e56f157cb9))
+* Justice V2プラグインのJSONCパーサー読み込みを修正 ([8c876ce](https://github.com/yohi/justice/commit/8c876cef537ce33f567bcae80cf9066b63a0f565))
+
 ## [6.4.0](https://github.com/yohi/justice/compare/v6.3.0...v6.4.0) (2026-12-04)
 
 
