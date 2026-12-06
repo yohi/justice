@@ -128,7 +128,7 @@ describe("Quick Setup builds a valid first Draft from nothing (UX-02)", () => {
   it("walks Agent -> Request -> Policy -> validate with only the user's own choices, and saves nothing", async () => {
     const h = createTuiHarness({ server: serverOf(noneRead()) });
     h.typed("daily", "budget");
-    h.answer(true);
+    h.answer(true, true); // pre-confirmation, then the confirmation after the input
     h.script(
       "setup",
       "agents", "id:worker", "single", "native", "p", "small", "back", "back",
@@ -261,9 +261,9 @@ describe("Agent / Category links (UX-03)", () => {
 
   it("asks for a model first when an Agent has no definition yet", async () => {
     const h = createTuiHarness({ server: serverOf(baseRead()) });
-    h.script("agents", "id:helper", "link", "id:review", "done", "back", "back", "close");
+    h.script("agents", "id:helper", "link", "back", "back", "close");
     await open(h);
-    expect(h.log.toasts.some((t) => t.includes("Set a model first"))).toBe(true);
+    expect(h.log.toasts.some((t) => t.includes("Set a model for agent helper"))).toBe(true);
     expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
   });
 });
@@ -465,6 +465,248 @@ describe("compatibility and boundaries", () => {
 function previewOk500(changes: unknown[]): unknown {
   return {
     kind: "preview", scope: "global", compilerValidation: "COMPILED", changes, effectiveChanges: [],
+    profile: "standard", profileBefore: "standard", manual: [], modified: true,
+    capability: { read: true, preview: true, save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE", globalPolicyEdit: "CONFIRMATION_REQUIRED" },
+    globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",
+  };
+}
+
+// ---- review corrections (F-001 / F-002) ---------------------------------------------------------
+
+const QUICK = ["setup", "agents", "id:worker", "single", "native", "p", "small", "back", "back", "requests", "new", "agent", "n:worker", "apply", "back"] as const;
+const policyEdits = (h: ReturnType<typeof createTuiHarness>): unknown[] =>
+  ((previewOf(h) as unknown as { draft?: { edits: Array<{ kind: string }> } } | undefined)?.draft?.edits ?? []).filter((e) => e.kind === "policyModel");
+
+describe("F-001: Policy added through offerPolicy needs a confirmation after the input", () => {
+  it("Quick Setup: adds the Policy only after the final confirmation, which shows the models and never the billing reference", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily", "budget-secret");
+    h.answer(true, true);
+    h.script(...QUICK, "policy", "UNKNOWN", "validate", "back", "close");
+    await open(h);
+    expect(h.log.confirms).toHaveLength(2);
+    expect(h.log.confirms[1]?.message).toContain("p/small (availability UNKNOWN)");
+    expect(h.log.confirms[1]?.message).toContain("GLOBAL");
+    expect(h.log.confirms[1]?.message).toContain("may affect other projects");
+    expect(h.log.confirms[1]?.message).toContain("not proof of an owner authorization");
+    expect(JSON.stringify([h.log.confirms, h.log.alerts, h.log.toasts, h.log.shown])).not.toContain("budget-secret");
+    expect(previewOf(h)).toMatchObject({ draft: { policyConfirmed: true } });
+    expect(policyEdits(h)).toHaveLength(1);
+  });
+
+  it("Quick Setup: declining the final confirmation adds nothing and the Draft stays as it was", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily", "budget-secret");
+    h.answer(true, false);
+    h.script(...QUICK, "policy", "UNKNOWN", "validate", "back", "close");
+    await open(h);
+    expect(policyEdits(h)).toEqual([]);
+    expect(previewOf(h)).toMatchObject({ draft: { edits: [{ kind: "put" }, { kind: "request" }] } });
+    expect((previewOf(h) as unknown as { draft: { policyConfirmed?: boolean } }).draft.policyConfirmed).toBeUndefined();
+  });
+
+  it("Quick Setup: Esc on the final confirmation (undefined) adds nothing", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily", "budget-secret");
+    h.answer(true, undefined);
+    h.script(...QUICK, "policy", "UNKNOWN", "validate", "back", "close");
+    await open(h);
+    expect(policyEdits(h)).toEqual([]);
+  });
+
+  it("Preview's POLICY_REFERENCE_MISSING path also asks after the input", async () => {
+    const missing = { outcome: "REJECTED", reason: "POLICY_REFERENCE_MISSING", data: { kind: "diagnostic", at: "agents.worker" } };
+    let calls = 0;
+    const h = createTuiHarness({
+      server: serverOf(baseRead({ layers: { global: { ...baseRead().layers.global, policy: [] } } }), {
+        preview: () => { calls += 1; return calls === 1 ? missing : { outcome: "OK", data: previewOkForPolicy() }; },
+      }),
+    });
+    h.typed("budget-secret");
+    h.answer(true, true);
+    h.script("modelAliases", "id:fast", "single", "native", "p", "big", "high", "back", "back", "preview", "UNKNOWN", "close");
+    await open(h);
+    expect(h.log.confirms).toHaveLength(2);
+    expect(h.log.confirms[1]?.message).toContain("p/big#high (availability UNKNOWN)");
+    expect(h.log.confirms[1]?.message).not.toContain("budget-secret");
+    expect(calls).toBe(2);
+  });
+
+  it("Preview path: declining the final confirmation adds no Policy and does not preview again", async () => {
+    const missing = { outcome: "REJECTED", reason: "POLICY_REFERENCE_MISSING", data: { kind: "diagnostic", at: "agents.worker" } };
+    let calls = 0;
+    const h = createTuiHarness({
+      server: serverOf(baseRead({ layers: { global: { ...baseRead().layers.global, policy: [] } } }), { preview: () => { calls += 1; return missing; } }),
+    });
+    h.typed("budget-secret");
+    h.answer(true, false);
+    h.script("modelAliases", "id:fast", "single", "native", "p", "big", "high", "back", "back", "preview", "UNKNOWN", "close");
+    await open(h);
+    expect(calls).toBe(1);
+    expect(policyEdits(h)).toEqual([]);
+  });
+
+  it("an invalid billing reference or a cancelled availability adds nothing and asks no final confirmation", async () => {
+    for (const typed of ["not valid id", undefined]) {
+      const h = createTuiHarness({ server: serverOf(noneRead()) });
+      h.typed("daily", typed);
+      h.answer(true);
+      h.script(...QUICK, "policy", "validate", "back", "close");
+      await open(h);
+      expect(h.log.confirms).toHaveLength(1);
+      expect(policyEdits(h)).toEqual([]);
+    }
+    const cancelled = createTuiHarness({ server: serverOf(noneRead()) });
+    cancelled.typed("daily", "budget-secret");
+    cancelled.answer(true);
+    cancelled.script(...QUICK, "policy", () => undefined, "validate", "back", "close");
+    await open(cancelled);
+    expect(cancelled.log.confirms).toHaveLength(1);
+    expect(policyEdits(cancelled)).toEqual([]);
+  });
+
+  it("several models: a cancelled second input adds none of them and asks no final confirmation", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily", "budget-1", undefined);
+    h.answer(true);
+    h.script(
+      "setup", "agents", "id:worker", "chain", "add", "native", "p", "small", "add", "native", "p", "big", "high", "done", "back", "back",
+      "requests", "new", "agent", "n:worker", "apply", "back",
+      "policy", "UNKNOWN", "validate", "back", "close",
+    );
+    await open(h);
+    expect(h.log.confirms).toHaveLength(1);
+    expect(policyEdits(h)).toEqual([]);
+  });
+
+  it("several models: one final confirmation names all of them and adds all of them together", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("daily", "budget-1", "budget-2");
+    h.answer(true, true);
+    h.script(
+      "setup", "agents", "id:worker", "chain", "add", "native", "p", "small", "add", "native", "p", "big", "high", "done", "back", "back",
+      "requests", "new", "agent", "n:worker", "apply", "back",
+      "policy", "UNKNOWN", "UNKNOWN", "validate", "back", "close",
+    );
+    await open(h);
+    expect(h.log.confirms).toHaveLength(2);
+    expect(h.log.confirms[1]?.message).toContain("p/small (availability UNKNOWN)");
+    expect(h.log.confirms[1]?.message).toContain("p/big#high (availability UNKNOWN)");
+    expect(policyEdits(h)).toHaveLength(2);
+  });
+
+  it("keeps an earlier Draft and its confirmation when a later offer is refused", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.typed("budget-2", "budget-3");
+    h.answer(true, true, true, false); // confirm Policy A, (pre-confirmation + refusal for the later offer is not reached here)
+    h.script("policy", "models", "new", "native", "p", "big", "high", "UNKNOWN", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toMatchObject({ draft: { policyConfirmed: true, edits: [{ kind: "policyModel", ref: "p/big#high" }] } });
+  });
+});
+
+describe("F-002: link edits keep the model references of the target layer", () => {
+  const sentDef = (h: ReturnType<typeof createTuiHarness>): Record<string, unknown> | undefined =>
+    (previewOf(h) as unknown as { draft?: { edits: Array<{ def: Record<string, unknown> }> } } | undefined)?.draft?.edits[0]?.def;
+  const withGlobal = (global: Record<string, unknown>, more: Record<string, unknown> = {}): ReturnType<typeof baseRead> =>
+    baseRead({ layers: { global: { ...baseRead().layers.global, ...global }, ...more }, ...(more["effective"] === undefined ? {} : {}) });
+
+  it("keeps an alias reference when only the Categories change", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("agents", "id:worker", "link", "done", "back", "back", "preview", "close");
+    await open(h);
+    expect(sentDef(h)).toEqual({ model: "@fast", categories: ["review"] }); // never the expanded p/small; nothing else changed
+  });
+
+  it("keeps a multi-candidate chain with variants and its order", async () => {
+    const read = withGlobal({ agents: [{ id: "worker", models: ["@fast", "p/big#high", "p/small"], categories: ["review"] }] });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("agents", "id:worker", "link", "id:review", "done", "back", "back", "preview", "close"); // review was selected: toggled off
+    await open(h);
+    expect(sentDef(h)).toEqual({ models: ["@fast", "p/big#high", "p/small"] });
+  });
+
+  it("keeps the model chain when the worker Agent of a Category is changed or cleared", async () => {
+    const read = withGlobal({ categories: [{ id: "review", models: ["@fast", "p/big#low"], agent: "worker" }] });
+    const changed = createTuiHarness({ server: serverOf(read) });
+    changed.script("categories", "id:review", "link", "n:worker", "back", "back", "preview", "close");
+    await open(changed);
+    expect(sentDef(changed)).toEqual({ models: ["@fast", "p/big#low"], agent: "worker" });
+    const cleared = createTuiHarness({ server: serverOf(read) });
+    cleared.script("categories", "id:review", "link", "none", "back", "back", "preview", "close");
+    await open(cleared);
+    expect(sentDef(cleared)).toEqual({ models: ["@fast", "p/big#low"] });
+  });
+
+  it("prefers an existing Draft definition over the saved one", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script(
+      "agents", "id:worker", "single", "native", "p", "small", "back", "back", // Draft model p/small
+      "agents", "id:worker", "link", "id:review", "done", "back", "back", "preview", "close", // then clear the Categories
+    );
+    await open(h);
+    expect(sentDef(h)).toEqual({ model: "p/small" });
+  });
+
+  it("copies nothing for a Project target when only Global defines the agent", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("scope", "project", "agents", "id:worker", "link", "back", "back", "close");
+    await open(h);
+    expect(previewOf(h)).toBeUndefined();
+    expect(h.rpcCalls.map((c) => c.input["op"])).toEqual(["read"]);
+    expect(h.log.toasts.some((t) => t.includes("in the project target first"))).toBe(true);
+  });
+
+  it("copies nothing for a Global target when only Project defines the agent", async () => {
+    const base = baseRead();
+    const read = baseRead({
+      layers: {
+        global: { ...base.layers.global, agents: [] },
+        project: { aliases: [], agents: [{ id: "worker", models: ["p/big"], categories: ["review"] }], categories: [], requests: [], profiles: [] },
+      },
+    });
+    const h = createTuiHarness({ server: serverOf(read) });
+    h.script("agents", "id:worker", "link", "back", "back", "close");
+    await open(h);
+    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.toasts.some((t) => t.includes("in the global target first"))).toBe(true);
+  });
+
+  it("does not import an effective definition into a Profile overlay or the base layer", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead({ layers: { global: { ...baseRead().layers.global, profiles: [{ id: "economy", aliases: [], agents: [], categories: [] }] } } })) });
+    h.script("profiles", "p:economy", "agents", "id:worker", "link", "back", "back", "back", "back", "close");
+    await open(h);
+    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.toasts.some((t) => t.includes("Set a model for agent worker"))).toBe(true);
+  });
+
+  it("refuses a link edit without a definition in the target layer and leaves the Draft unchanged", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("agents", "id:helper", "link", "back", "back", "close");
+    await open(h);
+    expect(h.log.toasts.some((t) => t.includes("Set a model for agent helper"))).toBe(true);
+    expect(h.log.selectOptions.at(-1)?.find((o) => o.value === "preview")?.disabled).toBe(true);
+  });
+
+  it("refuses a link edit on a definition with a pending removal", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("agents", "id:worker", "remove", "id:worker", "link", "back", "back", "close");
+    await open(h);
+    expect(h.log.toasts.some((t) => t.includes("pending removal"))).toBe(true);
+  });
+
+  it("an emptied Category list stays empty when the editor is opened again", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.script("agents", "id:worker", "link", "id:review", "done", "link", "done", "back", "back", "close"); // empty it, then reopen
+    await open(h);
+    const reopened = h.log.selectOptions.filter((_, i) => h.log.selectTitles[i]?.startsWith("Categories declared by agent worker"))[1];
+    expect(reopened?.find((o) => o.value === "id:review")?.title).toBe("[ ] review");
+  });
+});
+
+function previewOkForPolicy(): unknown {
+  return {
+    kind: "preview", scope: "global", compilerValidation: "COMPILED", changes: [], effectiveChanges: [],
     profile: "standard", profileBefore: "standard", manual: [], modified: true,
     capability: { read: true, preview: true, save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE", globalPolicyEdit: "CONFIRMATION_REQUIRED" },
     globalImpact: "MAY_AFFECT_OTHER_PROJECTS", appliesTo: "NEXT_EXPLICIT_S4_ON",

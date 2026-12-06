@@ -816,19 +816,42 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
         /** Attribute-only edit (Agent -> Categories, Category -> worker Agent); the model chain is kept as it is. */
         const setLink = (kind: Kind, id: string, profile: string | undefined, link: { categories?: readonly string[]; agent?: string | null }): boolean => {
           if (read === undefined || kind === "modelAliases") return false;
-          const models = currentChain(kind, id, profile);
-          if (models.length === 0) { toast("Set a model first: a definition needs at least one model.", "warning"); return false; }
-          const merged: Record<string, unknown> = { ...extras(kind, id, profile) };
+          // The model references come ONLY from this target layer (Draft, else saved definition): never from the
+          // Effective Configuration, which would copy an inherited or alias-expanded definition into this file.
+          const base = requireLinkBase(kind, id, profile);
+          if (base === undefined) return false;
+          const def: Record<string, unknown> = { ...base };
           if (kind === "agents" && link.categories !== undefined) {
-            if (link.categories.length === 0) delete merged["categories"]; else merged["categories"] = [...link.categories];
+            if (link.categories.length === 0) delete def["categories"]; else def["categories"] = [...link.categories];
           }
           if (kind === "categories" && link.agent !== undefined) {
-            if (link.agent === null) delete merged["agent"]; else merged["agent"] = link.agent;
+            if (link.agent === null) delete def["agent"]; else def["agent"] = link.agent;
           }
-          const only = models.length === 1 ? models[0] : undefined;
-          addEdit(draft, read, { kind: "put", section: kind, id, ...(profile === undefined ? {} : { profile }), def: { ...(only === undefined ? { models: [...models] } : { model: only }), ...merged } });
+          addEdit(draft, read, { kind: "put", section: kind, id, ...(profile === undefined ? {} : { profile }), def });
           dirty();
           return true;
+        };
+        const requireLinkBase = (kind: Kind, id: string, profile: string | undefined): Record<string, unknown> | undefined => {
+          const base = linkBase(kind, id, profile);
+          if (base === undefined) {
+            toast(draftRemove(kind, id, profile) !== undefined
+              ? "This definition has a pending removal: cancel it first."
+              : `Set a model for ${KIND_ONE[kind]} ${id} in the ${draft.scope} target first: it has no definition there to keep (nothing is copied from another layer).`, "warning");
+          }
+          return base;
+        };
+        /** The definition of this target layer as a plain object: the existing Draft put, else the saved one; else undefined. */
+        const linkBase = (kind: Kind, id: string, profile: string | undefined): Record<string, unknown> | undefined => {
+          const drafted = draftPut(kind, id, profile)?.def;
+          if (typeof drafted === "object" && drafted !== null && !Array.isArray(drafted)) return JSON.parse(JSON.stringify(drafted)) as Record<string, unknown>;
+          if (draftRemove(kind, id, profile) !== undefined || read === undefined) return undefined;
+          const saved = layerDefs(read, draft.scope, kind, profile).find((d) => d.id === id);
+          if (saved === undefined || saved.models.length === 0) return undefined;
+          return {
+            ...(saved.models.length === 1 ? { model: saved.models[0] } : { models: [...saved.models] }),
+            ...(kind === "agents" && saved.categories !== undefined && saved.categories.length > 0 ? { categories: [...saved.categories] } : {}),
+            ...(kind === "categories" && saved.agent !== undefined ? { agent: saved.agent } : {}),
+          };
         };
 
         /** IDs of a section as the user would see them: effective + target file + Draft (removals applied). */
@@ -1001,9 +1024,13 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
               return;
             }
             if (action === "link") {
+              if (requireLinkBase(kind, id, profile) === undefined) continue; // checked before any picker opens
               if (kind === "agents") {
-                const current = (draftPut(kind, id, profile)?.def as { categories?: readonly string[] } | undefined)?.categories
-                  ?? layerDefs(data, draft.scope, kind, profile).find((d) => d.id === id)?.categories ?? [];
+                // A Draft definition is authoritative: an emptied list stays empty (never restored from the saved file).
+                const drafted = draftPut(kind, id, profile)?.def as { categories?: readonly string[] } | undefined;
+                const current = drafted !== undefined
+                  ? drafted.categories ?? []
+                  : layerDefs(data, draft.scope, kind, profile).find((d) => d.id === id)?.categories ?? [];
                 const categories = await toggleList(`Categories declared by agent ${id}`, visibleIds("categories", profile), current);
                 if (categories !== undefined && setLink(kind, id, profile, { categories })) toast(`Draft: ${id} declares ${categories.length} categor${categories.length === 1 ? "y" : "ies"}`);
               } else if (kind === "categories") {
@@ -1464,7 +1491,7 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             "Edit Global Policy",
           );
           if (!yes) return false;
-          const pending: Extract<ConfigEdit, { kind: "policyModel" }>[] = [];
+          const pending: Extract<ConfigEdit, { kind: "policyModel"; op: "put" }>[] = [];
           for (const ref of missing) {
             const billing = await ask(`Billing reference for ${ref}`, "Identifier of the billing condition you approved (not a secret value).", "budget-id");
             if (billing === undefined || !ID_PATTERN.test(billing)) return false;
@@ -1476,6 +1503,11 @@ export function createModelConfigTuiPlugin(): ModelConfigTuiPlugin {
             if (availability === undefined) return false;
             pending.push({ kind: "policyModel", op: "put", ref, billingRef: billing, availability });
           }
+          // Independent confirmation AFTER every value was entered; nothing reaches the Draft before it.
+          // The billing references are never shown.
+          const summary = pending.map((e) => `${e.ref} (availability ${e.availability})`).join(", ");
+          if (!(await confirmPolicyEdit(`Allow in Global Policy: ${summary}.`))) return false;
+          if (!live()) return false;
           for (const edit of pending) addEdit(draft, data, edit);
           draft.policyConfirmed = true;
           dirty();

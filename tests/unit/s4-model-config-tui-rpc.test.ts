@@ -81,7 +81,7 @@ describe("TUI with the real Server manager", () => {
   it("walks the Global Policy flow with explicit confirmation and redacts the billing reference", async () => {
     const { h } = wire();
     h.typed("deep", "budget-1");
-    h.answer(true);
+    h.answer(true, true); // pre-confirmation, then the independent confirmation after the input
     h.script("modelAliases", "new", "single", "native", "p", "big", "high", "back", "back", "preview", "UNKNOWN", () => undefined, "close");
     await h.command().run();
     const text = viewed(h);
@@ -91,7 +91,8 @@ describe("TUI with the real Server manager", () => {
     expect(text).not.toContain("<billingRef>");
     expect(text).not.toContain("budget-1");
     expect(text).not.toContain("budget-secret");
-    expect(h.log.confirms).toHaveLength(1);
+    expect(h.log.confirms).toHaveLength(2);
+    expect(h.log.confirms.map((c) => c.message).join("\n")).not.toContain("budget-1");
   });
 
   it("previews a Project-scope draft as project-only", async () => {

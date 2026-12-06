@@ -1175,7 +1175,7 @@ describe("Global Policy", () => {
   it("offers a Policy edit only after an explicit confirmation and never invents billing or availability", async () => {
     const h = createTuiHarness({ server: policyServer() });
     h.typed("deep", "budget-1");
-    h.answer(true);
+    h.answer(true, true); // pre-confirmation, then the confirmation after all input
     h.script("modelAliases", "new", "single", "native", "p", "big", "high", "back", "back", "preview", "UNKNOWN", () => undefined, "close");
     await open(h);
     const previews = h.rpcCalls.filter((c) => c.input.op === "preview");
@@ -1186,6 +1186,9 @@ describe("Global Policy", () => {
       edits: expect.arrayContaining([{ kind: "policyModel", op: "put", ref: "p/big#high", billingRef: "budget-1", availability: "UNKNOWN" }]),
     });
     expect(h.log.confirms[0]?.message).toContain("GLOBAL");
+    expect(h.log.confirms).toHaveLength(2);
+    expect(h.log.confirms[1]?.message).toContain("p/big#high (availability UNKNOWN)");
+    expect(h.log.confirms[1]?.message).not.toContain("budget-1");
   });
 
   it("does not edit Policy when the user declines", async () => {
