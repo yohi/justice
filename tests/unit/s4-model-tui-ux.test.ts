@@ -186,6 +186,19 @@ describe("Quick Setup builds a valid first Draft from nothing (UX-02)", () => {
       draft: { scope: "project", edits: [{ kind: "put", section: "modelAliases", id: "temp" }] },
     });
   });
+
+  it("discards a Project draft when Quick Setup's Global switch is confirmed", async () => {
+    const h = createTuiHarness({ server: serverOf(noneRead()) });
+    h.typed("temp");
+    h.answer(true);
+    h.script("scope", "project", "modelAliases", "new", "single", "native", "p", "small", "back", "back", "setup", "back", "preview", "close");
+    await open(h);
+    expect(h.log.confirms.at(-1)?.message).toContain("Switching discards the 1 unsaved draft edit");
+    expect(previewOf(h)).toBeUndefined();
+    expect(h.log.selectTitles).toContain("Quick Setup — unsaved Draft (target: Global)");
+    const mainMenu = h.log.selectOptions.at(-1);
+    expect(mainMenu?.find((o) => o.value === "preview")?.disabled).toBe(true);
+  });
 });
 
 describe("Requests management (UX-03)", () => {
@@ -375,6 +388,16 @@ describe("Global Policy / Availability management (UX-03)", () => {
     });
   });
 
+  it("cancels a pending Agent allowance removal without retaining the edit", async () => {
+    const h = createTuiHarness({ server: serverOf(baseRead()) });
+    h.answer(true);
+    h.script("policy", "agents", "a:worker", "remove", "a:worker", "cancelRemoval", "back", "back", "preview", "close");
+    await open(h);
+    expect(previewOf(h)).toBeUndefined();
+    const menus = h.log.selectOptions.filter((options) => options.some((o) => o.value === "a:worker"));
+    expect(menus.at(-1)?.find((o) => o.value === "a:worker")?.description).not.toContain("pending removal");
+  });
+
   it("lets the user enter a concrete Policy model reference manually", async () => {
     const h = createTuiHarness({ server: serverOf(baseRead()) });
     h.typed("provider/custom#high", "billing-custom");
@@ -434,6 +457,8 @@ describe("Diagnostics are specific and safe (UX-04)", () => {
     ["STRUCTURE_INVALID", "agents.worker.categories", "agents.worker.categories"],
     ["INVALID_MODEL_REF", "requests.daily.explicit", "provider/model#variant"],
     ["INVALID_SCHEMA", "requests.daily", "agent or a category"],
+    ["INVALID_SCHEMA", "policy.models", "Global Policy does not match the schema"],
+    ["INVALID_SCHEMA", "agents", "Check the definition at agents."],
     ["BASE_INVALID", undefined, "candidate diagnostics"],
     ["LIMIT_EXCEEDED", "requests", "16 Requests"],
   ])("gives a next step for %s at %s", (reason, at, expected) => {
@@ -464,6 +489,26 @@ describe("Diagnostics are specific and safe (UX-04)", () => {
     expect(text).toContain("p/c — catalog: DISABLED in the Native catalog; availability: no Global Policy entry");
     expect(text).not.toContain("p/ok —");
     expect(text).toContain("none of this proves availability, billing or quota");
+  });
+
+  it("caps candidate diagnostics at 100 entries and reports the remainder", async () => {
+    const effective = {
+      ...baseRead().effective,
+      categories: [],
+      agents: [{
+        id: "worker", layer: "global", categories: [],
+        candidates: Array.from({ length: 101 }, (_, i) => ({
+          model: `p/${i}`, catalog: "DISABLED", availability: "UNKNOWN",
+        })),
+      }],
+    };
+    const h = createTuiHarness({ server: serverOf(baseRead({ effective })) });
+    h.script("status", "close");
+    await open(h);
+    const text = h.viewed();
+    expect(text).toContain("p/99 —");
+    expect(text).not.toContain("p/100 —");
+    expect(text).toContain("(1 more candidate note(s) not listed here; see each definition)");
   });
 
   it("never prints an absolute path, a credential or a billing reference", async () => {
