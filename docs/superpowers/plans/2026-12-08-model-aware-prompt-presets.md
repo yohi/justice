@@ -8,11 +8,11 @@
 
 **Tech Stack:** TypeScript (strict), Bun, Vitest 4, zod, OpenCode V2.3.2 plugin API (`@opencode/plugin` 2.3.2, type imports only).
 
-**Spec:** `docs/superpowers/specs/2026-12-07-model-aware-prompt-presets-design.md` (revision 2)
+**Spec:** `docs/superpowers/specs/2026-12-07-model-aware-prompt-presets-design.md` (revision 3)
 
 ## Global Constraints
 
-- HOLD: Task 0 runs only after explicit Human Owner approval. Tasks 6–8 (runtime hook, visibility, wiring) start only after Task 0 records `FULL` or `LIMITED_NO_WORKSPACE` and the Owner approves. Tasks 1–5 (pure core) may run after plan approval without Task 0.
+- HOLD: approval of this plan authorizes no task. Task 0 runs only after its own explicit Human Owner approval. Tasks 1–5 (pure core) run only after a separate explicit Owner approval for pure-core work; they do not need Task 0. Tasks 6–9 start only after Task 0 records `FULL` or `LIMITED_NO_WORKSPACE` and the Owner explicitly approves. `NOT_EVALUATED` and `HOLD` both block Tasks 6–9.
 - `src/core/**` never imports `@opencode-ai/*` or `@opencode/*` (enforced by `tests/arch/core-no-opencode-imports.test.ts`).
 - Fail-open everywhere: no preset failure may throw into the Host, S4, Daily, or the Model Manager `read`.
 - Immutable public state: `readonly` / `ReadonlyArray` / `Object.freeze` on every returned value.
@@ -25,7 +25,7 @@
 - Token counts are never estimated; the only measures are `addedChars` (JS `length`) and `addedBytes` (UTF-8).
 - Never log or snapshot preset text, prompt content, raw exception text, absolute paths, or credentials.
 - Tests mock all I/O; no real disk in unit tests. Inspect private fields via `unknown` casts, never `any`.
-- Verification inside `.devcontainer/` as root: `docker exec -u root -w /workspaces/justice <container> bun run test|typecheck|lint|build`. Local `typecheck` has 8 known pre-existing errors in `opencode-v2-plugin.ts` / `s4-plugin.ts` (SDK type mismatch); compare the count with master instead of treating them as regressions.
+- Verification follows AGENTS.md and the spec's "Verification policy": `bun run test`, `bun run typecheck`, `bun run lint`, `bun run build` run fresh inside `.devcontainer/` (as root: `docker exec -u root -w /workspaces/justice <container> bun run <cmd>`) and pass with zero errors. No pre-existing failure is exempted by default. If a command fails for an environment reason, stop and request a task-scoped explicit Owner exception; under an approved exception, compare diagnostics by identity (file, line, code) against the base commit, never by count. Report `NOT_RUN`, `PRE_EXISTING_FAILURE`, `NEW_FAILURE`, `APPROVED_EXCEPTION` separately.
 - Commits: Conventional Commits in Japanese, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Git runs on the host, never inside the devcontainer. Never commit to `master`.
 - Docs: English first, then existing Japanese translations (`README.ja.md`, `docs/usage.ja.md` where affected).
 
@@ -48,12 +48,12 @@
 
 **Interfaces:**
 
-- Produces: a recorded `phase1Permission: "FULL" | "LIMITED_NO_WORKSPACE" | "HOLD"` consumed by Task 6 as the constant `MODEL_PRESET_PATH_PERMISSION`.
+- Produces: a recorded `phase1Permission: "NOT_EVALUATED" | "HOLD" | "LIMITED_NO_WORKSPACE" | "FULL"` (with `holdReason: "UNSAFE" | "NOT_PROVEN"` when `HOLD`). Only `FULL` or `LIMITED_NO_WORKSPACE` is carried into Task 6 as the constant `MODEL_PRESET_PATH_PERMISSION`. Until Task 0 runs, the recorded value is `NOT_EVALUATED`, which is not a failure.
 
-- [ ] **Step 1: Confirm Owner approval for Phase 0 is recorded in the conversation or issue #451. If absent, stop.**
-- [ ] **Step 2: Start the isolated Host 2.3.2 with a mock provider** using the existing procedure (`env -i … --standalone`, temp XDG dirs, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, plugin dir with `dist/` + minimal `package.json`). The spike plugin registers `session.hook("context")` and pushes a part with a unique per-call nonce, and logs `{ sessionID, model, agent, systemMarkerCount }` to a temp file (no prompt text).
-- [ ] **Step 3: Record O1, O2 and each row of the spec's "Request path eligibility" table** as `PROVEN_SAFE` / `PROVEN_UNSAFE` / `NOT_PROVEN`, comparing the hook log with the mock provider access log (model in request, nonce present once, no prior nonce present).
-- [ ] **Step 4: Derive `phase1Permission` by the spec's Phase 1 permission table** and write the spike document: environment, procedure summary, per-row result with evidence pointers (no absolute host paths), derived permission.
+- [ ] **Step 1: Confirm Owner approval for Phase 0 is recorded in the conversation or issue #451. If absent, stop (permission stays `NOT_EVALUATED`).**
+- [ ] **Step 2: Start the isolated Host 2.3.2 with a mock provider** using the existing procedure (`env -i … --standalone`, temp XDG dirs, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, plugin dir with `dist/` + minimal `package.json`). The spike plugin registers `session.hook("context")`, pushes a marker part carrying a unique per-call nonce and the observed model, and logs `{ sessionID, model, agent, systemMarkerCount }` to a temp file (no prompt text). No new verification infrastructure.
+- [ ] **Step 3: Record O1, O2 and each row of the spec's "Request path eligibility" table** as `PROVEN_SAFE` / `PROVEN_UNSAFE` / `NOT_PROVEN` using the spec's single safety criterion: in every observed final provider request of the path (mock provider access log), there is no Justice marker or exactly one whose model equals that request's model. Whether the hook fired is recorded as supporting evidence only. For retry, fallback and model replacement, explicitly check that no marker for a different model reaches the final provider request. An unobserved path is `NOT_PROVEN`.
+- [ ] **Step 4: Derive `phase1Permission` by the spec's ordered determination rules (1–5)** and write the spike document: environment, procedure summary, per-row result with evidence pointers (no absolute host paths), derived permission and hold reason.
 - [ ] **Step 5: Commit the spike document; if `HOLD`, stop and report to the Owner.**
 
 ```bash
@@ -162,17 +162,25 @@ export function resolvePreset(ref: unknown, registry: PresetRegistry, config: Re
 - Produces:
 
 ```ts
-export type MarkerScan = Readonly<{ kind: "NONE" } | { kind: "SAME" } | { kind: "STALE" }>;
-export function scanMarkers(system: ReadonlyArray<unknown>, preset: Pick<PresetDefinition, "id" | "revision">): MarkerScan;
+export type CandidateMarkerScan = Readonly<{ kind: "NONE" } | { kind: "SAME" } | { kind: "STALE" }>;
+export type ResidualMarkerScan = Readonly<{ kind: "NONE" } | { kind: "PRESENT" }>;
+/** With a candidate preset: distinguishes no marker, only identical markers, and any stale marker. */
+export function scanForCandidate(system: ReadonlyArray<unknown>, candidate: Pick<PresetDefinition, "id" | "revision">): CandidateMarkerScan;
+/** Without a candidate (NO_MATCH / PRESET_DISABLED / AMBIGUOUS / IDENTITY_UNAVAILABLE): detects any residual Justice marker. */
+export function scanResidual(system: ReadonlyArray<unknown>): ResidualMarkerScan;
 export function measure(text: string): Readonly<{ addedChars: number; addedBytes: number }>;
 ```
 
+Both scanners only read `system`; they never mutate, remove, or replace parts.
+
 - [ ] **Step 1: Write failing tests:**
   - `formatPresetText starts with the exact marker line` → `"[justice-model-preset id=a rev=1]\nbody"`.
-  - `scan NONE on empty or foreign parts` → `[]`, `[{type:"text",text:"hello"}]`, `[{type:"image"}]`, `[null]` → NONE.
+  - `scan NONE on empty or foreign parts` → `[]`, `[{type:"text",text:"hello"}]`, `[{type:"image"}]`, `[null]` → `scanForCandidate` NONE and `scanResidual` NONE.
   - `scan SAME for identical id and revision` → SAME.
   - `scan STALE for different revision or id` → STALE; when both SAME and a STALE part are present → STALE.
-  - `ignores marker-like text not at start` → `"note [justice-model-preset id=a rev=1]"` → NONE.
+  - `residual scan detects any Justice marker` → a marker with any id/revision → `scanResidual` PRESENT.
+  - `scanners do not mutate system` (frozen input array accepted; contents unchanged).
+  - `ignores marker-like text not at start` → `"note [justice-model-preset id=a rev=1]"` → NONE for both scanners.
   - `measure multi-byte` → `measure("é日")` → `{ addedChars: 2, addedBytes: 5 }`.
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** A part counts only if it is an object with `type === "text"`, string `text`, and the first line matches `^\[justice-model-preset id=([^ \]]+) rev=([^ \]]+)\]$`. Bytes via `new TextEncoder().encode(text).length`.
@@ -237,7 +245,7 @@ Preset ids: `gpt-6`, `gpt-6.2-sol`, `claude`, `kimi-k2.7-code`, `glm-5.3-flash`,
 
 ---
 
-### Task 6: Runtime plugin and context hook (requires Task 0 = FULL or LIMITED_NO_WORKSPACE)
+### Task 6: Runtime plugin and context hook (requires Task 0 = FULL or LIMITED_NO_WORKSPACE and explicit Owner approval)
 
 **Files:**
 
@@ -273,7 +281,8 @@ Never rejects: any registration failure returns a plugin whose state is `ERROR` 
   - `LIMITED_NO_WORKSPACE with workspaceID registers no hook` → `UNSUPPORTED_PATH`; `FULL` with workspaceID → hook registered.
   - `APPLIED pushes exactly one text part` whose text equals `formatPresetText(preset)`; snapshot has `presetId`, `presetRevision`, `matchBasis`, `addedChars`, `addedBytes` from `measure`.
   - `same marker → DUPLICATE_SKIPPED, nothing pushed`; `stale marker → STALE_PRESET_DETECTED, nothing pushed, system array length and contents unchanged`.
-  - `missing model → IDENTITY_UNAVAILABLE`; `NO_MATCH` / `AMBIGUOUS` / `PRESET_DISABLED` recorded with `addedChars: 0`.
+  - `missing model → IDENTITY_UNAVAILABLE`; `NO_MATCH` / `AMBIGUOUS` / `PRESET_DISABLED` recorded with `addedChars: 0` and no `residualMarker`.
+  - `residual marker without candidate is surfaced` → for each of `NO_MATCH`, `PRESET_DISABLED`, `AMBIGUOUS`, `IDENTITY_UNAVAILABLE` with a Justice marker already in `system`: state is that resolution state, `residualMarker: true`, nothing pushed, `system` unchanged.
   - `context model wins over S4/native` → event model `{p,m1,high}` while context options also carry an `s4` block naming another model → preset for `m1`.
   - `model switch between calls yields the new preset`.
   - `concurrent calls resolve from their own model` (two sessions and two models via `Promise.all`; no cross-session leakage).
@@ -283,7 +292,7 @@ Never rejects: any registration failure returns a plugin whose state is `ERROR` 
   - `re-registration emulates restart OFF→ON→OFF` and `resume: same sessionID in fresh registration starts NOT_OBSERVED`.
   - `snapshot is deep-frozen and contains no preset text`.
 - [ ] **Step 2: Run** — FAIL.
-- [ ] **Step 3: Implement.** Parse config with `parsePresetConfig(context.options?.presets, BUILTIN_PRESET_IDS)`; map `Resolution` + `MarkerScan` to `PresetDecisionState` per the spec tables; LRU via a `Map` with delete-and-reinsert; `maxSessions` default 64; wrap the whole callback in `try/catch`.
+- [ ] **Step 3: Implement.** Parse config with `parsePresetConfig(context.options?.presets, BUILTIN_PRESET_IDS)`; call `scanForCandidate` when the resolution is `CANDIDATE`, otherwise `scanResidual`, and map to `PresetDecisionState` / `residualMarker` per the spec's two marker tables; LRU via a `Map` with delete-and-reinsert; `maxSessions` default 64; wrap the whole callback in `try/catch`.
 - [ ] **Step 4: Run** — PASS. Run `tests/arch` — PASS.
 - [ ] **Step 5: Commit** — `feat: 独立 context hook による Model Preset 適用を追加`.
 
@@ -314,9 +323,22 @@ Never rejects: any registration failure returns a plugin whose state is `ERROR` 
   - `omits identifiers outside vocabulary` (300-char `observedModel.id` → `observedModel` dropped, status AVAILABLE).
   - `presetSnapshot not called when session validation fails` (spy call count 0 on a rejected session).
   - `parseManagerResponse accepts read with and without presets`.
-- [ ] **Step 2: Write failing tests (TUI):** `renderStatus shows Model Preset lines`: AVAILABLE → line `Model Preset: ENABLED last decision=APPLIED preset=claude rev=1 (EXACT) +<chars> chars/<bytes> bytes (last observed, not current execution)`; UNAVAILABLE or absent → `Model Preset: UNAVAILABLE`; DISABLED → `Model Preset: DISABLED`.
+  - `size degradation order` at the existing `bounded()` boundary (build fixtures whose base read size is just under the bound): AVAILABLE fits → AVAILABLE; AVAILABLE exceeds but UNAVAILABLE fits → `presets.status = "UNAVAILABLE"`; UNAVAILABLE also exceeds → `presets` field absent and `outcome: "OK"`; base read already exceeding the bound without presets → identical to the existing response (existing contract unchanged).
+  - `residualMarker passes sanitization` (`true` kept; any other value dropped).
+- [ ] **Step 2: Write failing tests (TUI):** `renderStatus shows Model Preset lines`:
+  - AVAILABLE, APPLIED → exactly these lines (two-space indent on lines 2–3; the `variant=<variant>` suffix appears only when a variant is present):
+
+    ```text
+    Model Preset: ENABLED (last observed decision; not the current execution, S4 recommendation, or native configured model)
+      Observed model: <providerID>/<id> variant=<variant>
+      Decision: APPLIED preset=claude rev=1 match=EXACT added=<chars> chars/<bytes> bytes
+    ```
+
+  - AVAILABLE with `residualMarker` → the decision line ends with `RESIDUAL_MARKER (anomaly)`; `STALE_PRESET_DETECTED` → the decision line contains `(anomaly)`.
+  - AVAILABLE, `NOT_OBSERVED` → decision line `Decision: NOT_OBSERVED` and no `Observed model` line.
+  - UNAVAILABLE or absent → `Model Preset: UNAVAILABLE`; DISABLED → `Model Preset: DISABLED`.
 - [ ] **Step 3: Run both** — FAIL.
-- [ ] **Step 4: Implement.** In `read()`, call `deps.presetSnapshot` only after the existing session validation and stale check, inside `try/catch`, then `sanitizePresetSnapshot`; include `presets` only when the dep exists. Keep the response under the existing `bounded()` limit (if the bounded check fails with presets, retry without presets as UNAVAILABLE).
+- [ ] **Step 4: Implement.** In `read()`, call `deps.presetSnapshot` only after the existing session validation and stale check, inside `try/catch`, then `sanitizePresetSnapshot`; include `presets` only when the dep exists. Apply the spec's size degradation order (AVAILABLE → UNAVAILABLE → omit field) against the existing `bounded()` limit; never let presets turn a fitting base read into a failure, and leave the base-read failure path unchanged.
 - [ ] **Step 5: Run** the two files plus `tests/unit/s4-model-config-*.test.ts` and `tests/integration/opencode-v2-s4-*.test.ts` — PASS (S4 behavior unchanged).
 - [ ] **Step 6: Commit** — `feat: Model Manager に Model Preset の read-only 表示を追加`.
 
@@ -357,6 +379,6 @@ Never rejects: any registration failure returns a plugin whose state is `ERROR` 
 
 - [ ] **Step 1: Write the docs** per the spec's Documentation and Evaluation sections. Preserve the S4 example markers in `docs/configuration.md` (`<!-- s4-model-config-example:* -->`).
 - [ ] **Step 2: Run docs regression** — `bun run vitest run` filtered to tests that parse `docs/configuration.md` (`grep -rln "configuration.md" tests`) — PASS.
-- [ ] **Step 3: Full verification in the devcontainer:** `bun run test`, `bun run typecheck` (error count equal to master's), `bun run lint` (0 errors), `bun run build` — record each result; report anything not runnable as NOT_RUN.
+- [ ] **Step 3: Full verification in the devcontainer:** `bun run test`, `bun run typecheck`, `bun run lint`, `bun run build`, each run fresh and required to pass with zero errors (Global Constraints, Verification). On an environment-caused failure, stop and request a task-scoped Owner exception; do not compare error counts. Report each command as PASS, `NOT_RUN`, `PRE_EXISTING_FAILURE`, `NEW_FAILURE`, or `APPROVED_EXCEPTION`.
 - [ ] **Step 4: Isolated-Host evidence (AC-02):** one run showing the preset in the mock provider request for a root primary call and absence for any path excluded by `MODEL_PRESET_PATH_PERMISSION`; append the result to the Task 0 spike document.
 - [ ] **Step 5: Commit** — `docs: Model Preset の設定・適用範囲・評価方法を記載`.

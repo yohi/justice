@@ -3,8 +3,12 @@
 - Date: 2026-12-07
 - Issue: [#451](https://github.com/yohi/justice/issues/451)
 - Baseline: Justice v6.5.0, OpenCode V2.3.2 (`@opencode/plugin` 2.3.2), master `b312a9f8`
-- Status: DRAFT, revision 2 (limited correction of review findings F-001 to F-004). Implementation HOLD
-  remains active until Phase 0 mandatory conditions hold and the Human Owner explicitly approves.
+- Status: DRAFT, revision 3 (revision 2: review findings F-001 to F-004; revision 3: plan-review
+  findings F-001, F-002, F-004, F-005).
+- Implementation HOLD: approval of this design or of the implementation plan does not authorize any
+  implementation. Pure-core work requires a separate explicit Human Owner approval. Phase 0 requires its
+  own Owner approval. Runtime wiring and activation require a Phase 0 permission of `FULL` or
+  `LIMITED_NO_WORKSPACE` and an explicit Owner approval.
 
 ## Intent
 
@@ -80,8 +84,8 @@ the user picking prompts by hand when switching models.
 ## Calls made by the designer (check while reading)
 
 - C1: No runtime path classifier is added. Eligibility is decided per hook, not per request: the
-  `context` hook is enabled only if Phase 0 shows that every path reaching it is safe (see
-  "Request path eligibility"). Child sessions are treated like any other path reaching the hook.
+  `context` hook is enabled only if Phase 0 shows every required path `PROVEN_SAFE` under the single
+  safety criterion (see "Request path eligibility"). Child sessions are treated like any other path.
 - C2: Visibility is delivered by passing an optional `presetSnapshot` provider into `registerS4Plugin`
   (additive option; existing behavior unchanged). If S4 or RPC is unavailable, only visibility is lost.
 - C3: When presets are OFF or config is invalid, no hook is registered, but a lightweight state object
@@ -100,66 +104,89 @@ isolated-host procedure (no new verification infrastructure), and record the res
 `NOT_PROVEN` means not observed, not that it is impossible. The spike is throwaway evidence, not product
 code, and runs only after separate Owner approval.
 
+Safety criterion (single definition used for every path): a path is `PROVEN_SAFE` only if, in every
+observed final provider request of that path, the request contains either no Justice preset or exactly
+one Justice preset that matches that request's own model. Whether the path reaches the `context` hook is
+recorded as supporting evidence but is never sufficient on its own: a path that skips `context` can still
+forward a previously built request carrying a preset for a different model (for example a fallback that
+reuses the original request). A path whose behavior was not observed is `NOT_PROVEN`, never
+`PROVEN_SAFE`.
+
 Observations:
 
 - O1: For a root primary request, `context` fires and its `model` equals the model in the provider request
   (including after `experimental.model.resolve` replaces it, if testable).
 - O2: `system` is rebuilt for every request: a part pushed in one call is absent from the next call's
   `system`, so re-pushing per call does not accumulate.
-- O3: Per path in the table below: does the path reach `context`, and if so, does `model` equal its
-  provider request's model and does O2 hold for it.
+- O3: For each path in the table below, the safety criterion above. For retry, fallback and model
+  replacement, the observation explicitly checks that no preset for a different model reaches the final
+  provider request.
 
 Phase 0 observations are evidence for an enablement decision. They are not runtime conditions: the
 runtime does not and cannot re-check them per request.
 
 ### Request path eligibility
 
-| Path | Runtime-identifiable from public fields? | Treatment |
+| Path | Class | Required result |
 | --- | --- | --- |
-| Root primary request | No (indistinguishable from other `context` calls) | Must be `PROVEN_SAFE` (mandatory) |
-| Child (subagent) primary request | No | Must be `PROVEN_SAFE` or proven not to reach `context` |
-| Retry with same model | No | Must be `PROVEN_SAFE` or proven not to reach `context` |
-| Fallback / model replacement | No | Must be `PROVEN_SAFE` or proven not to reach `context` |
-| Session resume (after Host restart) | No | Must be `PROVEN_SAFE` or proven not to reach `context` |
-| Workspace-scoped location | Yes, at registration (`context.location.workspaceID`) | If not `PROVEN_SAFE`: no hook in that location, plugin state `UNSUPPORTED_PATH` |
-| Compaction | Separate hook in type map | Must be proven not to reach `context`, or `PROVEN_SAFE` |
-| Title | Separate hook (`SessionTitle` lacks `agent`) | Must be proven not to reach `context`, or `PROVEN_SAFE` |
-| Generate | Separate hook in type map | Must be proven not to reach `context`, or `PROVEN_SAFE` |
+| Root primary request | Mandatory (O1/O2) | `PROVEN_SAFE` |
+| Child (subagent) primary request | Non-identifiable | `PROVEN_SAFE` |
+| Retry with same model | Non-identifiable | `PROVEN_SAFE` |
+| Fallback / model replacement | Non-identifiable | `PROVEN_SAFE` |
+| Session resume (after Host restart) | Non-identifiable | `PROVEN_SAFE` |
+| Compaction | Non-identifiable (separate hook in the type map, but if it reaches `context` it cannot be told apart) | `PROVEN_SAFE` |
+| Title | Non-identifiable (separate hook; `SessionTitle` lacks `agent`) | `PROVEN_SAFE` |
+| Generate | Non-identifiable (separate hook in the type map) | `PROVEN_SAFE` |
+| Workspace-scoped location | Identifiable at registration (`context.location.workspaceID`) | If not `PROVEN_SAFE`: no hook in that location, plugin state `UNSUPPORTED_PATH` |
 
 Rules:
 
 - Paths are never inferred from agent names, session ID formats, message content, or timing.
-- No additional hook (for example correlating `experimental.model.resolve`, which has `kind`) is the
-  default answer. It may be offered to the Owner as one option only if the HOLD below is reached.
-- If every path that reaches `context` is `PROVEN_SAFE`, no classifier is added.
+- No additional hook, path classifier, or verification infrastructure is introduced. A correlation hook
+  (for example via `experimental.model.resolve`, which has `kind`) may be offered to the Owner as one
+  option only after a HOLD; it is never the default.
 
-Phase 1 permission, determined uniquely by the Phase 0 result:
+Phase 1 permission values: `NOT_EVALUATED` (Phase 0 not run), `HOLD`, `LIMITED_NO_WORKSPACE`, `FULL`.
+`NOT_EVALUATED` is not a failure; it blocks runtime wiring exactly like `HOLD` but is reported
+separately. `HOLD` carries a reason: `UNSAFE` (some required result is `PROVEN_UNSAFE`) or `NOT_PROVEN`
+(none unsafe, some `NOT_PROVEN`).
 
-| Phase 0 result | Phase 1 permission |
-| --- | --- |
-| O1 and O2 `PROVEN_SAFE`, and every non-identifiable path `PROVEN_SAFE` or proven not to reach `context` | Full Phase 1 (hook enabled wherever the plugin is ON) |
-| As above, but the workspace path is not `PROVEN_SAFE` | Limited Phase 1: hook disabled in workspace-scoped locations only |
-| O1 or O2 is `PROVEN_UNSAFE` or `NOT_PROVEN` | HOLD the whole feature; Owner decides |
-| Any non-identifiable path reaching `context` is `PROVEN_UNSAFE` or `NOT_PROVEN` | HOLD the whole feature; Owner decides whether to accept the path's behavior, limit scope by another approved means, or stop |
+Determination, applied in this order (first matching rule wins):
 
-Mandatory conditions for any delivery: O1 and O2 `PROVEN_SAFE`. Condition for limited delivery: the only
-unsafe or unproven path is one identifiable at registration (currently workspace only).
+1. Phase 0 not run → `NOT_EVALUATED`.
+2. O1 or O2 is not `PROVEN_SAFE` → `HOLD`.
+3. Any non-identifiable path is not `PROVEN_SAFE` → `HOLD`.
+4. All of the above hold and the workspace path is not `PROVEN_SAFE` → `LIMITED_NO_WORKSPACE`.
+5. Otherwise → `FULL`.
+
+After `HOLD`, the Owner decides whether to accept an observed behavior, limit scope by another approved
+means, or stop.
 
 ### Existing marker handling
 
-Every pushed text starts with a marker line `[justice-model-preset id=<id> rev=<revision>]`. Before
-pushing, the hook scans `event.system` text parts for Justice markers:
+Every pushed text starts with a marker line `[justice-model-preset id=<id> rev=<revision>]`. The hook
+scans `event.system` text parts for Justice markers on every call, whether or not a candidate preset was
+resolved.
+
+With a candidate preset (resolution produced a winner that is not disabled):
 
 | Found | Action | Decision state |
 | --- | --- | --- |
 | No marker | Push resolved preset | `APPLIED` |
-| Marker with the same id and revision as the resolved preset | Do not push | `DUPLICATE_SKIPPED` |
-| Marker with a different id or revision (stale preset) | Do not push; do not remove | `STALE_PRESET_DETECTED` |
+| Only markers with the same id and revision as the candidate | Do not push | `DUPLICATE_SKIPPED` |
+| Any marker with a different id or revision (stale preset) | Do not push; do not remove | `STALE_PRESET_DETECTED` |
 
-`STALE_PRESET_DETECTED` is not a safe outcome. It means context reuse that O2 claimed does not happen.
-It is surfaced in the snapshot as an anomaly and is a reason to revisit the Phase 0 evidence. It is never
-treated as a successful skip. Host or other-plugin system parts are never removed or replaced, including
-stale Justice markers.
+Without a candidate (`NO_MATCH`, `PRESET_DISABLED`, `AMBIGUOUS`, `IDENTITY_UNAVAILABLE`):
+
+| Found | Action | Decision state |
+| --- | --- | --- |
+| No marker | Nothing | The resolution state, `residualMarker` absent |
+| Any Justice marker | Nothing pushed or removed | The resolution state, with `residualMarker: true` |
+
+`STALE_PRESET_DETECTED` and `residualMarker: true` are anomalies, not safe outcomes. They mean context
+reuse that O2 claimed does not happen. They are surfaced in the snapshot and are a reason to revisit the
+Phase 0 evidence, and are never presented as a normal non-application. Host or other-plugin system parts
+are never removed or replaced, including stale Justice markers.
 
 ### Phase 1 — Components
 
@@ -279,6 +306,7 @@ type PresetSnapshot = Readonly<{
     presetId?: string;
     presetRevision?: string;
     matchBasis?: "EXACT" | "FAMILY";
+    residualMarker?: true; // a Justice marker was present although no candidate was resolved
     addedChars: number;   // 0 unless APPLIED
     addedBytes: number;   // UTF-8, 0 unless APPLIED
   }>;
@@ -302,8 +330,16 @@ Invariants:
 - No raw exception text, prompt or preset body, credentials, or absolute paths appear in the snapshot.
 - The snapshot is fetched only after the manager's existing session/location validation succeeds, for the
   validated `sessionID`. It does not bypass that validation.
-- Snapshot fetch, validation, or size-limit failure yields `PresetsView.status = "UNAVAILABLE"` and never
-  fails the existing Model Manager `read` response.
+- Snapshot fetch or validation failure yields `PresetsView.status = "UNAVAILABLE"` and never fails the
+  existing Model Manager `read` response.
+- Size limit: if the read response with the `AVAILABLE` projection exceeds the existing manager bound,
+  degrade to the `UNAVAILABLE` projection; if that still exceeds the bound, omit the `presets` field. A
+  read response that was valid without presets never fails because of presets. If the read response
+  fails the bound even without presets, the existing manager contract applies unchanged.
+- The TUI shows the observed information: `providerID`, model `id`, `variant` (when present), preset id and
+  revision, match basis, last decision state, `residualMarker` (when present), `addedChars` and
+  `addedBytes`, labeled as the last observed decision. It is never presented as the currently executing
+  model, the S4-recommended model, or the native configured model.
 - The `presets` field is optional on the wire, so older server or TUI builds tolerate its absence; the TUI
   shows "unavailable" when it is missing.
 - Where the manager already serves a fixed non-supported answer (for example `WORKSPACE_UNSUPPORTED`),
@@ -334,8 +370,9 @@ content, absolute paths, or credentials.
   whole text including marker; `addedChars` / `addedBytes` with multi-byte text; marker format.
 - Unit (runtime, mocked context): OFF registers no hook but reports `DISABLED`; invalid config reports
   `CONFIG_INVALID`; `APPLIED` pushes exactly one part; same marker → `DUPLICATE_SKIPPED`; different
-  marker → `STALE_PRESET_DETECTED` with nothing pushed or removed; missing/invalid `model` →
-  `IDENTITY_UNAVAILABLE`; model switch between calls yields the new preset; context model differing from
+  marker → `STALE_PRESET_DETECTED` with nothing pushed or removed; a Justice marker with `NO_MATCH`,
+  `PRESET_DISABLED`, `AMBIGUOUS` or `IDENTITY_UNAVAILABLE` → that state with `residualMarker: true`;
+  missing/invalid `model` → `IDENTITY_UNAVAILABLE`; model switch between calls yields the new preset; context model differing from
   the S4-recommended or native agent model uses the context model; concurrent sessions do not leak
   decisions; dispose stops injection; thrown errors do not propagate; S4 hook registration unaffected;
   workspace location under limited permission registers no hook (`UNSUPPORTED_PATH`).
@@ -344,7 +381,7 @@ content, absolute paths, or credentials.
   new call's model.
 - Unit (manager): snapshot provider throwing, returning oversized or invalid data, or absent → `read`
   still succeeds with `presets.status = "UNAVAILABLE"`; snapshot is not fetched when session validation
-  fails.
+  fails; size-limit degradation order AVAILABLE → UNAVAILABLE → field omitted at the bound boundary.
 - Config tests: valid/invalid `options.presets`; S4 tests and the S4 examples in `docs/configuration.md`
   pass unchanged (no S4 schema change).
 - Real-Host evidence: Phase 0 spike record (paths per the eligibility table); after Phase 1, one
@@ -381,10 +418,23 @@ infrastructure is built.
 | AC-04 | Fail-open tests; manager `UNAVAILABLE` tests; no changes to S4/Daily/Strict paths; HOLD rules |
 | AC-05 | No LLM/network calls; whole-text cap; `addedChars`/`addedBytes`; tokens `NOT_MEASURED`; decision states; default OFF |
 | AC-06 | Evaluation method in `docs/model-selection.md` |
-| AC-07 | Documentation updates and the four AGENTS.md verification commands at implementation time |
+| AC-07 | Documentation updates and the four AGENTS.md verification commands at implementation time, with no unconditional exemption |
+
+### Verification policy
+
+The AGENTS.md rule applies unchanged: `bun run test`, `bun run typecheck`, `bun run lint` and
+`bun run build` run fresh and pass with zero errors before completion. No pre-existing failure is
+exempted by default. If an environment-caused failure blocks a command, only a task-scoped explicit
+Human Owner exception may permit proceeding; even then, diagnostics are compared by identity (file, line,
+code) against the base, not by count. Results are reported separately as `NOT_RUN`,
+`PRE_EXISTING_FAILURE`, `NEW_FAILURE`, and `APPROVED_EXCEPTION`. Whether GitHub CI results may serve as the
+verification venue is an Owner decision.
 
 ## Open items for the Owner
 
 - After Phase 0: if HOLD is reached, choose between accepting an observed path behavior, limiting scope by
   another approved means (for example a correlation hook), or stopping.
 - Approval to run Phase 0 itself (separate from this design approval).
+- Approval to start pure-core work (plan Tasks 1–5), separate from plan approval.
+- Whether GitHub CI results may serve as the verification venue, and any task-scoped verification
+  exception.
