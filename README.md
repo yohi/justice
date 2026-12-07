@@ -70,6 +70,7 @@ S4 reads justice.jsonc from the server's Global OpenCode configuration directory
 - [Installation](docs/installation.md)
 - [Usage](docs/usage.md) · [日本語](docs/usage.ja.md)
 - [Configuration reference](docs/configuration.md)
+- [Model selection guide](docs/model-selection.md)
 - [Architecture and compatibility](docs/architecture.md)
 - [Operations and troubleshooting](docs/operations.md)
 - [Technical specification](SPEC.md)
