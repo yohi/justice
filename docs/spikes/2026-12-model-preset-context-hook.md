@@ -238,3 +238,10 @@ variant).
 phase1Permission: HOLD   # literal rule 3; LIMITED_NO_WORKSPACE if the Owner accepts "path absent"
 holdReason: NOT_PROVEN
 ```
+
+### Matching contract update (Owner decision, 2026-12-08)
+
+The registry rows above were written with provider/id pairs. The Owner later removed `providerID` from the
+selection criteria: matching is by model `id` only, and the built-in Registry is five family mappings
+(`gpt-6-luna`, `gpt-6.2-sol`, `kimi-k2.7-code`, `glm-5.3-flash`, `deepseek-v4.1-flash`). The Phase 0
+observations are unchanged and are not re-run for this change.

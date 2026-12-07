@@ -1,7 +1,11 @@
 export const PRESET_MAX_CHARS = 1500;
 
-export type Identity = Readonly<{ providerID: string; id: string; variant?: string }>;
-export type FamilyIdentity = Readonly<{ providerID: string; id: string }>;
+/**
+ * Provider-independent model identity. The Host-reported providerID is never a selection criterion.
+ * A matching id does not authenticate the model or its provider.
+ */
+export type Identity = Readonly<{ id: string; variant?: string }>;
+export type FamilyIdentity = Readonly<{ id: string }>;
 export type PresetSource = Readonly<{ url: string; referencedAt: string; revision?: string }>;
 
 export type PresetDefinition = Readonly<{

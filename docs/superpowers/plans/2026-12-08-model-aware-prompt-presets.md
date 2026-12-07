@@ -12,6 +12,7 @@
 
 ## Global Constraints
 
+- Matching is by model `id` only; `providerID` is never a selection criterion (Owner decision, 2026-12-08). The built-in Registry is the five family mappings `gpt-6`/`gpt-6-luna`, `gpt-6.2-sol`, `kimi-k2.7-code`, `glm-5.3-flash`, `deepseek-v4.1-flash`.
 - HOLD: approval of this plan authorizes no task. Task 0 runs only after its own explicit Human Owner approval. Tasks 1–5 (pure core) run only after a separate explicit Owner approval for pure-core work; they do not need Task 0. Tasks 6–9 start only after Task 0 records `FULL` or `LIMITED_NO_WORKSPACE` and the Owner explicitly approves. `NOT_EVALUATED` and `HOLD` both block Tasks 6–9.
 - `src/core/**` never imports `@opencode-ai/*` or `@opencode/*` (enforced by `tests/arch/core-no-opencode-imports.test.ts`).
 - Fail-open everywhere: no preset failure may throw into the Host, S4, Daily, or the Model Manager `read`.
@@ -78,8 +79,8 @@ git commit -m "docs: Model Preset 向け context hook の Phase 0 検証結果�
 
 ```ts
 export const PRESET_MAX_CHARS = 1500;
-export type Identity = Readonly<{ providerID: string; id: string; variant?: string }>;
-export type FamilyIdentity = Readonly<{ providerID: string; id: string }>;
+export type Identity = Readonly<{ id: string; variant?: string }>;
+export type FamilyIdentity = Readonly<{ id: string }>;
 export type PresetSource = Readonly<{ url: string; referencedAt: string; revision?: string }>;
 export type PresetDefinition = Readonly<{
   id: string; revision: string;
@@ -97,13 +98,13 @@ export type RegistryValidation = Readonly<{ ok: true } | { ok: false; error: "DU
 - [ ] **Step 1: Write failing tests** in `tests/core/model-preset-registry-validate.test.ts`:
   - `accepts a valid two-preset registry` → `{ ok: true }`.
   - `rejects duplicate preset id` → `DUPLICATE_ID`.
-  - `rejects the same exact identity in two presets` (same providerID/id/variant) → `DUPLICATE_EXACT`; same providerID/id with different variants → `{ ok: true }`.
+  - `rejects the same exact identity in two presets` (same id/variant, any provider) → `DUPLICATE_EXACT`; same id with different variants → `{ ok: true }`.
   - `rejects the same family identity in two presets` → `DUPLICATE_FAMILY`.
   - `rejects text whose marker+body exceeds 1500 chars` (body length chosen so `markerLine(def).length + 1 + body.length === 1501`) → `TEXT_TOO_LONG`; `=== 1500` → ok.
-  - `rejects ids outside s4IdSchema` (`" bad"`, 257 chars, `""` providerID, `""` variant) → `INVALID_ID`.
+  - `rejects ids outside s4IdSchema` (`" bad"`, 257 chars, `""` model id, `""` variant) → `INVALID_ID`.
   - `rejects a preset with neither exact nor family entries` → `EMPTY_MATCH`.
 - [ ] **Step 2: Run `bun run vitest run tests/core/model-preset-registry-validate.test.ts`** — expected FAIL (module not found).
-- [ ] **Step 3: Implement `types.ts`, `markerLine` / `formatPresetText` in `format.ts`, and `validateRegistry`.** Validate every identifier field (`id`, `revision`, `providerID`, model `id`, `variant` when present) with `s4IdSchema.safeParse`.
+- [ ] **Step 3: Implement `types.ts`, `markerLine` / `formatPresetText` in `format.ts`, and `validateRegistry`.** Validate every identifier field (`id`, `revision`, model `id`, `variant` when present) with `s4IdSchema.safeParse`.
 - [ ] **Step 4: Run the test file** — expected PASS. Run `tests/arch/core-no-opencode-imports.test.ts` — PASS.
 - [ ] **Step 5: Commit** — `feat: Model Preset の型と Registry 検証を追加`.
 
@@ -139,7 +140,7 @@ export function resolvePreset(ref: unknown, registry: PresetRegistry, config: Re
   - `case-sensitive, no normalization` → `{p,"M1","high"}`, `{p," m1","high"}` → NO_MATCH / IDENTITY_UNAVAILABLE respectively.
   - `provider mismatch never matches` → `{q,m1,high}` → NO_MATCH.
   - `treats empty variant as unavailable identity` → `{p,m1,""}` → IDENTITY_UNAVAILABLE.
-  - `missing or malformed ref` → `undefined`, `{}`, `{providerID:1,id:"m1"}` → IDENTITY_UNAVAILABLE.
+  - `missing or malformed ref` → `undefined`, `{}`, `{providerID:"p"}`, `{id:1}` → IDENTITY_UNAVAILABLE; a missing or different `providerID` with a valid `id` still resolves (provider is not a selection criterion, Owner decision 2026-12-08).
   - `disabled winner does not fall back` → disabled `{"B"}`, `{p,m2}` → PRESET_DISABLED B EXACT (not A FAMILY).
   - `same-tier ambiguity via invalid fixture` → two presets with the same exact identity → AMBIGUOUS.
 - [ ] **Step 2: Run the file** — expected FAIL.

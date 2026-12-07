@@ -12,10 +12,10 @@ const validId = (value: unknown): value is string => s4IdSchema.safeParse(value)
 function toIdentity(ref: unknown): Identity | undefined {
   if (typeof ref !== "object" || ref === null) return undefined;
   const r = ref as Record<string, unknown>;
-  if (!validId(r.providerID) || !validId(r.id)) return undefined;
-  if (r.variant === undefined) return Object.freeze({ providerID: r.providerID, id: r.id });
+  if (!validId(r.id)) return undefined;
+  if (r.variant === undefined) return Object.freeze({ id: r.id });
   if (!validId(r.variant)) return undefined;
-  return Object.freeze({ providerID: r.providerID, id: r.id, variant: r.variant });
+  return Object.freeze({ id: r.id, variant: r.variant });
 }
 
 const UNAVAILABLE: Resolution = Object.freeze({ state: "IDENTITY_UNAVAILABLE" });
@@ -29,7 +29,7 @@ export function resolvePreset(ref: unknown, registry: PresetRegistry, config: Re
 
     const exact = registry.filter((p) =>
       (p.match.exact ?? []).some(
-        (e) => e.providerID === identity.providerID && e.id === identity.id && e.variant === identity.variant,
+        (e) => e.id === identity.id && e.variant === identity.variant,
       ),
     );
     let matchBasis: "EXACT" | "FAMILY" = "EXACT";
@@ -37,7 +37,7 @@ export function resolvePreset(ref: unknown, registry: PresetRegistry, config: Re
     if (exact.length === 0) {
       matchBasis = "FAMILY";
       hits = registry.filter((p) =>
-        (p.match.family ?? []).some((f) => f.providerID === identity.providerID && f.id === identity.id),
+        (p.match.family ?? []).some((f) => f.id === identity.id),
       );
     }
     const preset = hits[0];

@@ -21,7 +21,7 @@ the user picking prompts by hand when switching models.
 
 ## Goals
 
-- G1: Deterministic, local preset resolution from the request's `Model.Ref` (`providerID`, `id`, `variant?`).
+- G1: Deterministic, local preset resolution from the request's `Model.Ref` (`id`, `variant?`; `providerID` is observed but never a selection criterion).
 - G2: Automatic application on the primary `context` hook after a single persistent opt-in.
 - G3: Short, versioned, built-in presets with traceable rationale (source URL, reference date, revision).
 - G4: Bounded added context, observable selection/non-application reason, default OFF.
@@ -204,14 +204,15 @@ are never removed or replaced, including stale Justice markers.
 
 Types:
 
-- `Identity = { providerID: string; id: string; variant?: string }`. `providerID` is required in the
-  registry; there is no provider-wildcard and no implicit cross-provider match.
-- `FamilyIdentity = { providerID: string; id: string }`. A family is an explicit enumeration of identities,
+- `Identity = { id: string; variant?: string }`. Matching is by model `id` only (Owner decision,
+  2026-12-08): the Host-reported `providerID` is kept for observation and diagnostics, is never a selection
+  criterion, and its absence never blocks resolution of a valid `id`.
+- `FamilyIdentity = { id: string }`. A family is an explicit enumeration of model ids,
   not a pattern.
 
 Comparison:
 
-- Input is the request's public `Model.Ref` (`providerID`, `id`, `variant?`).
+- Input is the request's public `Model.Ref` (`id`, `variant?`; any `providerID` is ignored).
 - Strings are compared by exact, case-sensitive equality. No normalization (no trimming, case folding,
   alias expansion, prefix/suffix stripping, substring, or regular expression matching).
 - Product or display names are not identities. Only provider/model IDs that OpenCode actually reports and
@@ -222,7 +223,10 @@ Variant semantics:
 
 - Exact entry with `variant`: matches only a request with that exact variant.
 - Exact entry without `variant`: matches only a request with no variant.
-- Family entry: matches the listed `providerID` + `id` with any variant or none.
+- Family entry: matches the listed `id` with any variant or none. Different providers that offer the same
+  `id` receive the same preset. Ids that differ per provider are enumerated explicitly.
+- Constraint: a provider can serve a different model under an identical `id`. A matching `id` does not
+  authenticate the model or its provider; the `disabled` option is the mitigation.
 
 Resolution order (first applicable step wins):
 
@@ -365,7 +369,7 @@ content, absolute paths, or credentials.
 ### Testing
 
 - Unit (core): resolution order; exact vs family; exact-over-family across presets; variant semantics
-  (with, without, family any-variant); no normalization or fuzzy match; provider mismatch; same-tier
+  (with, without, family any-variant); no normalization or fuzzy match; same id across different, unregistered and missing providers; same-tier
   ambiguity via invalid fixture; registry validation failures; `PRESET_DISABLED` without fallback; cap on
   whole text including marker; `addedChars` / `addedBytes` with multi-byte text; marker format.
 - Unit (runtime, mocked context): OFF registers no hook but reports `DISABLED`; invalid config reports

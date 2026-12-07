@@ -6,7 +6,7 @@ import { PRESET_MAX_CHARS, type PresetDefinition } from "../../src/core/model-pr
 const make = (over: Partial<PresetDefinition> = {}): PresetDefinition => ({
   id: "preset-a",
   revision: "r1",
-  match: { exact: [{ providerID: "anthropic", id: "claude-x" }] },
+  match: { exact: [{ id: "claude-x" }] },
   text: "body",
   sources: [{ url: "https://example.com", referencedAt: "2026-12-01" }],
   evidence: "model-specific",
@@ -15,12 +15,12 @@ const make = (over: Partial<PresetDefinition> = {}): PresetDefinition => ({
 
 describe("validateRegistry", () => {
   it("accepts a valid two-preset registry", () => {
-    const b = make({ id: "preset-b", match: { family: [{ providerID: "openai", id: "gpt" }] } });
+    const b = make({ id: "preset-b", match: { family: [{ id: "gpt" }] } });
     expect(validateRegistry([make(), b])).toEqual({ ok: true });
   });
 
   it("rejects duplicate preset id", () => {
-    const b = make({ match: { exact: [{ providerID: "x", id: "y" }] } });
+    const b = make({ match: { exact: [{ id: "y" }] } });
     expect(validateRegistry([make(), b])).toEqual({ ok: false, error: "DUPLICATE_ID" });
   });
 
@@ -29,15 +29,15 @@ describe("validateRegistry", () => {
     expect(validateRegistry([make(), b])).toEqual({ ok: false, error: "DUPLICATE_EXACT" });
   });
 
-  it("allows same providerID/id with different variants", () => {
-    const a = make({ match: { exact: [{ providerID: "p", id: "m", variant: "v1" }] } });
-    const b = make({ id: "preset-b", match: { exact: [{ providerID: "p", id: "m", variant: "v2" }] } });
+  it("allows same id with different variants", () => {
+    const a = make({ match: { exact: [{ id: "m", variant: "v1" }] } });
+    const b = make({ id: "preset-b", match: { exact: [{ id: "m", variant: "v2" }] } });
     expect(validateRegistry([a, b])).toEqual({ ok: true });
   });
 
   it("rejects the same family identity in two presets", () => {
-    const a = make({ match: { family: [{ providerID: "p", id: "f" }] } });
-    const b = make({ id: "preset-b", match: { family: [{ providerID: "p", id: "f" }] } });
+    const a = make({ match: { family: [{ id: "f" }] } });
+    const b = make({ id: "preset-b", match: { family: [{ id: "f" }] } });
     expect(validateRegistry([a, b])).toEqual({ ok: false, error: "DUPLICATE_FAMILY" });
   });
 
@@ -54,10 +54,10 @@ describe("validateRegistry", () => {
     const cases: PresetDefinition[] = [
       make({ id: " bad" }),
       make({ id: "a".repeat(257) }),
-      make({ match: { exact: [{ providerID: "", id: "m" }] } }),
-      make({ match: { exact: [{ providerID: "p", id: "m", variant: "" }] } }),
+      make({ match: { exact: [{ id: "" }] } }),
+      make({ match: { exact: [{ id: "m", variant: "" }] } }),
       make({ revision: " r" }),
-      make({ match: { family: [{ providerID: "p", id: "" }] } }),
+      make({ match: { family: [{ id: "" }] } }),
     ];
     for (const c of cases) {
       expect(validateRegistry([c])).toEqual({ ok: false, error: "INVALID_ID" });

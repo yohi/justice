@@ -36,9 +36,19 @@ describe("builtin model preset registry", () => {
   });
 });
 
-describe("builtin registry contents (Host-confirmed identities)", () => {
-  it("registers only identities confirmed from the Host catalog", () => {
-    const exact = BUILTIN_PRESETS.flatMap((d) => [...(d.match.exact ?? []), ...(d.match.family ?? [])]).map((e) => `${e.providerID}/${e.id}`);
-    expect(exact).toEqual(["openai/gpt-6.2-sol"]);
+describe("builtin registry contents (Host-confirmed model ids)", () => {
+  it("registers exactly the five approved family mappings", () => {
+    const mappings = BUILTIN_PRESETS.map((d) => [
+      d.id,
+      d.match.exact ?? [],
+      (d.match.family ?? []).map((f) => f.id),
+    ]);
+    expect(mappings).toEqual([
+      ["gpt-6", [], ["gpt-6-luna"]],
+      ["gpt-6.2-sol", [], ["gpt-6.2-sol"]],
+      ["kimi-k2.7-code", [], ["kimi-k2.7-code"]],
+      ["glm-5.3-flash", [], ["glm-5.3-flash"]],
+      ["deepseek-v4.1-flash", [], ["deepseek-v4.1-flash"]],
+    ]);
   });
 });
