@@ -4,6 +4,8 @@
 
 This guide owns human-facing configuration examples. Normative resolution and authority rules are in [SPEC.md](../SPEC.md#s4-model-configuration-and-guidance); exact field definitions are in [schema.ts](../src/core/s4-model-config/schema.ts).
 
+For role-based model choices and subscription-capacity trade-offs, see the [model selection guide](model-selection.md).
+
 ## S4 model configuration
 
 ### Files and precedence
