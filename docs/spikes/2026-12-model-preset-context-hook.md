@@ -313,3 +313,12 @@ title). All requests went to the loopback Mock.
 - Host options are delivered as the tuple second element; `presets` absent means OFF.
 - Remaining unverified here: Workspace-scoped registration, the `APPLIED` Model Manager display on the
   real Host, other Host versions, and any model quality or token effect (`NOT_MEASURED`).
+
+### Plugin entry forms (PR preparation, 2026-12-08)
+
+The product verification above used the legacy tuple form under the `plugin` key. The fixed Host 2.3.2 config
+schema (`@opencode/schema`) defines `plugins` as an array of a package string or an object
+`{ package, options? }`, which is the form used in the user documentation. One extra run on the isolated Host
+with `plugins: [{ package, options: { presets: { enabled: true } } }]` and `mock/gpt-6.2-sol` produced the
+`gpt-6.2-sol` marker (rev 2) in the final provider request, so `options.presets` reaches the server plugin
+through the object form too. No real LLM request was made.

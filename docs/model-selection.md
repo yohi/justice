@@ -142,9 +142,9 @@ Model Presets are opt-in, Justice-authored guidance that is added to the request
 
 ### Supported presets
 
-Matching uses the model id only (case-sensitive, exact). All built-in entries are family entries (any variant) because Host 2.3.2 reports `variant: "default"`. Model ids were confirmed from the Host 2.3.2 catalog on 2026-12-08. Every preset is at revision 2 with evidence `hypothesis`: the text is general guidance derived from vendor material, not model-specific proof.
+Matching uses the model id only (case-sensitive, exact). All built-in entries are family entries (any variant) because Host 2.3.2 reports `variant: "default"`. Model ids were confirmed from the Host 2.3.2 catalog on 2026-12-08. Every preset is at revision 2 with evidence `hypothesis`: the text is general guidance, not model-specific proof. The source URLs come from the research recorded in Issue #451 (2026-12-07). They were not re-fetched or re-verified when the texts were written (2026-12-08); the `referencedAt` value `2026-12-08` is the date the registry cited them, not a date they were inspected.
 
-| Preset id | Matched model id | Sources (referenced 2026-12-08) |
+| Preset id | Matched model id | Sources (listed in Issue #451; not re-fetched during implementation) |
 | --- | --- | --- |
 | `gpt-6` | `gpt-6-luna` | <https://developers.openai.com/api/docs/guides/latest-model>, <https://developers.openai.com/api/docs/guides/reasoning-best-practices>, <https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra> |
 | `gpt-6.2-sol` | `gpt-6.2-sol` | same three OpenAI sources |
