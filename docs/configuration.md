@@ -164,6 +164,37 @@ Single-request legacy settings may use top-level agent/category/explicit/allowFa
 
 Use Manual Edit Guidance's SET/REMOVE in the selected file. Start a new file with {"schemaVersion":1}. Preserve comments and unrelated values. Global policy input requires independent confirmation in the draft; hidden billingRef must be filled with the user's actual value. Preview validates parser, schema and resolver; compiler validation only runs when native catalog facts are available. Production Manager cannot save. Reload observes saved configuration, not activation. Explicit ON captures the current profile/revision.
 
+## Model Preset configuration
+
+Model Presets add short, model-specific guidance to the request context. They are default OFF and independent of S4, Daily Assurance and Strict Assurance. See the [model selection guide](model-selection.md#model-presets) for the supported models, sources and evaluation method.
+
+Enable them with the `presets` option of the Justice plugin entry:
+
+<!-- model-preset-config-example -->
+```jsonc
+{
+  "plugins": [{
+    "package": "@yohi/justice",
+    "options": {
+      "presets": { "enabled": true, "disabled": ["gpt-6.2-sol"] }
+    }
+  }]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | boolean, required | `true` turns Model Presets on. Absent `presets` or `enabled: false` means OFF. |
+| `disabled` | string array, optional | Built-in preset ids to opt out of. At most 64 entries. Unknown ids are ignored for matching. |
+
+- Keys are strict. Any unknown key, wrong type or more than 64 `disabled` entries makes the option invalid, and Model Presets stay OFF.
+- The option is read once at plugin registration. Restart the Host to apply a change.
+- Matching uses the model id only (case-sensitive, exact). The Host provider id is never a selection criterion. An exact id and variant entry beats a family entry (id, any variant). Conflicting entries of the same tier are rejected.
+- A disabled preset never falls back to another preset.
+- A provider may serve a different model under an identical id. A matching id does not authenticate the model or its provider. Use `disabled` to opt out.
+- Each preset is one marker line plus a body, capped at 1,500 characters. This cap is separate from the 8,192 S4 guidance characters.
+- Failures are fail-open: an invalid option, a failed match or a hook error adds no preset and does not affect the session.
+
 ## V1 configuration
 
 V1 enableAdvisoryOutputAppend (default false) enables best-effort gate banner append. The notifier remains the established channel. .justice/gate.yaml defines project gate rules; see [SPEC](../SPEC.md#quality-control-plane).
