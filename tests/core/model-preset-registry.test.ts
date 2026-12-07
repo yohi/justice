@@ -35,3 +35,10 @@ describe("builtin model preset registry", () => {
     expect(BUILTIN_PRESET_IDS.size).toBe(BUILTIN_PRESETS.length);
   });
 });
+
+describe("builtin registry contents (Host-confirmed identities)", () => {
+  it("registers only identities confirmed from the Host catalog", () => {
+    const exact = BUILTIN_PRESETS.flatMap((d) => [...(d.match.exact ?? []), ...(d.match.family ?? [])]).map((e) => `${e.providerID}/${e.id}`);
+    expect(exact).toEqual(["openai/gpt-6.2-sol"]);
+  });
+});

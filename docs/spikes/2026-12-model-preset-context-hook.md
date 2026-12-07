@@ -167,3 +167,74 @@ observed behavior, limit scope by another approved means, or stop.
   marker-free.
 - The catalog statuses reflect an isolated Host with no credentials. User-configured providers were not
   inspected.
+
+## Addendum (2026-12-08): model replacement, native fallback and the real Host catalog
+
+This addendum adds evidence. It does not change or re-run any earlier observation.
+
+### Model replacement via `experimental.model.resolve` (isolated Host 2.3.2, Mock Provider)
+
+An observation-only spike plugin (outside the repository, never product code) replaced `mock/model-a`
+with `mock/model-b` for `kind: "primary"` requests inside `experimental.model.resolve`, and the same plugin
+pushed a marker naming the model it saw in `context`.
+
+| Run | model.resolve | `context` model | Final provider request | Markers in the request |
+| --- | --- | --- | --- | --- |
+| R9: one turn | `model-a` → `model-b` | `mock/model-b` | `model-b` | exactly 1, naming `mock/model-b` |
+| R10: turn 1 unreplaced, turn 2 replaced, same session | turn 2 `model-a` → `model-b` | `mock/model-a`, then `mock/model-b` | `model-a`, then `model-b` | turn 1: 1 for `model-a`; turn 2: 1 for `model-b`, none for `model-a` |
+
+- The title request (`kind: "title"`) was left unreplaced and carried no marker.
+- Replacement runs before `context`, so `context` always saw the replaced model. No marker for the
+  pre-replacement model reached any final provider request, including the turn that followed an earlier
+  `model-a` turn in the same session.
+- Result for the replacement mechanism: `PROVEN_SAFE` (2 runs, 3 final requests with markers).
+
+### Native fallback
+
+- The public plugin contract in `@opencode/plugin` 2.3.2 has no fallback hook or option. `SessionRetry`
+  only decides `retry` and `delay`; it cannot change the model.
+- Persistent failure (R6) retried the same model and never switched. A search of the 2.3.2 CLI binary
+  found no model-fallback option for the Session loop. The only matches concern the `claude-agent`
+  provider's own SDK (`model_refusal_fallback`), which is not a Host Session path and was not observed.
+- Conclusion: no native provider fallback exists in Host 2.3.2 to observe. A plugin that implements its
+  own fallback can only do so through `experimental.model.resolve` (the replacement path above) or by
+  other hooks not observed here. This is recorded as "path absent", not as `PROVEN_SAFE`.
+
+### Real Host catalog (read-only `models` CLI, model IDs only)
+
+`opencode2 models` against the running Host listed provider/model IDs only. No credentials, settings or
+tokens were read or printed. The `/api/model` route returned no data for this client, so variant IDs
+could not be obtained. A catalog listing is not evidence of family equivalence, billing route or
+availability.
+
+| Target | Host-listed identities (provider/id) | Status |
+| --- | --- | --- |
+| GPT-6.2 Sol | `openai/gpt-6.2-sol` (also `-fast`, `-ultrafast`) | `CONFIRMED` identity; registered |
+| GPT-6 Luna | `openai/gpt-6-luna` (also `-fast`) | `CONFIRMED` identity; not registered (high/max variants unverified) |
+| Kimi K2.7 Code | `ollama-cloud/kimi-k2.7-code`, `opencode-go/kimi-k2.7-code` | `CONFIRMED` identity; not registered |
+| GLM-5.3 Flash | `ollama-cloud/glm-5.3-flash`, `opencode-go/glm-5.3-flash` | `CONFIRMED` identity; not registered |
+| DeepSeek V4.1 Flash | `ollama-cloud/deepseek-v4.1-flash`, `opencode-go/deepseek-v4.1-flash` | `CONFIRMED` identity; not registered |
+| Claude Sonnet / Opus | `claude-agent/sonnet`, `claude-agent/opus` (aliases of the Claude agent provider) | `IDENTITY_UNVERIFIED`; not registered |
+
+Registration rule used: a Host-listed provider/id pair is a confirmed identity. The same model name under
+different providers is a different identity and is registered only when the Owner approves it.
+
+### Variant finding
+
+Host 2.3.2 always reported `variant: "default"` (earlier observation). Under the design's variant
+semantics an exact entry without `variant` matches only a request with no variant, so it would never match
+a real request. The built-in `gpt-6.2-sol` preset is therefore a family entry (`providerID` + `id`, any
+variant).
+
+### Derived Phase 1 permission after the addendum
+
+- Fallback / model replacement: replacement is `PROVEN_SAFE`; native fallback does not exist in 2.3.2.
+  Applying rule 3 literally, an unobserved path is `NOT_PROVEN`, so the literal result stays `HOLD`
+  with reason `NOT_PROVEN`. If the Owner rules that a path absent from the Host is not `NOT_PROVEN`, rule 4
+  applies and the result is `LIMITED_NO_WORKSPACE`. The determination rules were not changed.
+- Workspace-scoped location: still `NOT_PROVEN` (not observed, by Owner instruction).
+
+```text
+phase1Permission: HOLD   # literal rule 3; LIMITED_NO_WORKSPACE if the Owner accepts "path absent"
+holdReason: NOT_PROVEN
+```
