@@ -73,6 +73,7 @@ S4はServerのGlobal OpenCode設定ディレクトリと検証済みProjectの.o
 - [インストール](docs/installation.md)
 - [利用ガイド](docs/usage.ja.md) · [English](docs/usage.md)
 - [設定リファレンス](docs/configuration.md)
+- [モデル選択ガイド（英語）](docs/model-selection.md)
 - [アーキテクチャと互換性](docs/architecture.md)
 - [運用・トラブルシューティング](docs/operations.md)
 - [技術仕様](SPEC.md)
