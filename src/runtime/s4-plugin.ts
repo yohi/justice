@@ -97,6 +97,8 @@ export type S4PluginOptions = Readonly<{
   isSessionNotFound?: (error: unknown) => boolean;
   /** Internal test seam only; production reads the fixed Global/Project paths through a verified-root port. */
   configReadPort?: ConfigReadPort;
+  /** Optional read-only Model Preset snapshot provider for Model Manager visibility (untrusted output). */
+  presetSnapshot?: (sessionID: string) => unknown;
 }>;
 
 function safeHome(): string | undefined {
@@ -179,6 +181,7 @@ export async function registerS4Plugin(
         getSession: (sessionID: string): Promise<unknown> => context.session.get({ sessionID }),
         snapshotOf: (sessionID: string) => service.statusSnapshot(sessionID, directory),
         ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
+        ...(options.presetSnapshot === undefined ? {} : { presetSnapshot: options.presetSnapshot }),
       });
       try {
         const registration = await rpc.register(MODEL_CONFIG_RPC_DEFINITION, { [MODEL_CONFIG_RPC_METHOD]: manager.handle });

@@ -419,6 +419,26 @@ const requestText = (r: { agent?: string; category?: string; explicit?: ModelRef
     r.allowFallback === undefined ? undefined : `allowFallback=${r.allowFallback}`,
   ].filter((x): x is string => x !== undefined).join(" ") || "(empty)";
 
+function presetLines(presets: ReadData["presets"]): readonly string[] {
+  if (presets === undefined || presets.status !== "AVAILABLE") return ["Model Preset: UNAVAILABLE"];
+  const { plugin, lastDecision: d } = presets.snapshot;
+  if (plugin !== "ENABLED") return [`Model Preset: ${plugin}`];
+  const lines = ["Model Preset: ENABLED (last observed decision; not the current execution, S4 recommendation, or native configured model)"];
+  const m = d.observedModel;
+  if (d.state !== "NOT_OBSERVED" && m !== undefined) {
+    lines.push(`  Observed model: ${m.providerID === undefined ? "" : `${m.providerID}/`}${m.id}${m.variant === undefined ? "" : ` variant=${m.variant}`}`);
+  }
+  if (d.state === "NOT_OBSERVED") return [...lines, "  Decision: NOT_OBSERVED"];
+  const parts: string[] = [d.state];
+  if (d.presetId !== undefined) parts.push(`preset=${d.presetId}`);
+  if (d.presetRevision !== undefined) parts.push(`rev=${d.presetRevision}`);
+  if (d.matchBasis !== undefined) parts.push(`match=${d.matchBasis}`);
+  if (d.state === "APPLIED") parts.push(`added=${d.addedChars} chars/${d.addedBytes} bytes`);
+  if (d.residualMarker === true) parts.push("RESIDUAL_MARKER (anomaly)");
+  else if (d.state === "STALE_PRESET_DETECTED") parts.push("(anomaly)");
+  return [...lines, `  Decision: ${parts.join(" ")}`];
+}
+
 export function renderStatus(read: ReadData, draft: Draft): readonly string[] {
   const lines: string[] = [
     "Justice Model Manager — advisory only; not authorization",
@@ -464,6 +484,7 @@ export function renderStatus(read: ReadData, draft: Draft): readonly string[] {
     `Native Agent Configured Model: ${read.catalog.nativeConfigured.length === 0 ? "NOT_CONFIGURED / UNKNOWN" : read.catalog.nativeConfigured.map((c) => `${c.agent}=${c.model}`).join(", ")}`,
     `Observed Execution Model: ${read.observedExecutionModel}`,
     `Native application: ${read.nativeApplication} (configuration does not change Native execution)`,
+    ...presetLines(read.presets),
     `Save: ${read.capability.save ? "available" : `UNAVAILABLE (${read.capability.saveReason ?? "UNKNOWN"}) — see Manual Edit Guidance`}`,
   );
   return lines;

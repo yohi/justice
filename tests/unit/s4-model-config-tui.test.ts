@@ -1613,3 +1613,52 @@ describe("Preview and Manual Edit Guidance across reloads and draft changes (F-0
     expect(ops(h)).not.toContain("save");
   });
 });
+
+describe("renderStatus Model Preset lines", () => {
+  const snapshot = (decision: Record<string, unknown> = {}, plugin = "ENABLED") => ({
+    status: "AVAILABLE",
+    snapshot: {
+      plugin,
+      enabled: plugin === "ENABLED",
+      lastDecision: {
+        state: "APPLIED",
+        observedModel: { providerID: "openai", id: "gpt-6.2-sol", variant: "high" },
+        presetId: "gpt-6.2-sol",
+        presetRevision: "1",
+        matchBasis: "EXACT",
+        addedChars: 120,
+        addedBytes: 130,
+        ...decision,
+      },
+    },
+  });
+  const render = (presets?: unknown): string => renderStatus(readData(presets === undefined ? {} : { presets }), emptyDraft()).join("\n");
+
+  it("shows the exact APPLIED lines", () => {
+    expect(render(snapshot())).toContain(
+      [
+        "Model Preset: ENABLED (last observed decision; not the current execution, S4 recommendation, or native configured model)",
+        "  Observed model: openai/gpt-6.2-sol variant=high",
+        "  Decision: APPLIED preset=gpt-6.2-sol rev=1 match=EXACT added=120 chars/130 bytes",
+      ].join("\n"),
+    );
+  });
+  it("omits the variant suffix and handles a missing providerID", () => {
+    const text = render(snapshot({ observedModel: { id: "gpt-6.2-sol" } }));
+    expect(text).toContain("\n  Observed model: gpt-6.2-sol\n");
+  });
+  it("flags anomalies", () => {
+    expect(render(snapshot({ state: "NO_MATCH", residualMarker: true, addedChars: 0, addedBytes: 0 }))).toMatch(/Decision: NO_MATCH.* RESIDUAL_MARKER \(anomaly\)\n/);
+    expect(render(snapshot({ state: "STALE_PRESET_DETECTED", addedChars: 0, addedBytes: 0 }))).toMatch(/Decision: STALE_PRESET_DETECTED.*\(anomaly\)/);
+  });
+  it("shows NOT_OBSERVED without a model line", () => {
+    const text = render(snapshot({ state: "NOT_OBSERVED", observedModel: undefined, presetId: undefined, addedChars: 0, addedBytes: 0 }));
+    expect(text).toContain("  Decision: NOT_OBSERVED");
+    expect(text).not.toContain("Observed model:");
+  });
+  it("shows UNAVAILABLE when absent or unavailable, DISABLED when disabled", () => {
+    expect(render()).toContain("Model Preset: UNAVAILABLE");
+    expect(render({ status: "UNAVAILABLE" })).toContain("Model Preset: UNAVAILABLE");
+    expect(render(snapshot({ state: "NOT_OBSERVED" }, "DISABLED"))).toContain("Model Preset: DISABLED");
+  });
+});
