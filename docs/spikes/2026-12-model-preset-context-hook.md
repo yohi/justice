@@ -258,3 +258,58 @@ observations are unchanged and are not re-run for this change.
 ```text
 phase1Permission: LIMITED_NO_WORKSPACE
 ```
+
+## Product verification on isolated Host (2026-12-08)
+
+Scope: the implemented product (`src/opencode-v2-plugin.ts` with the Model Preset plugin, repository HEAD
+`1bcbb5d8`) on the real OpenCode 2.3.2 Host, isolated (`env -i`, temporary HOME/XDG directories,
+`OPENCODE_DISABLE_PROJECT_CONFIG=1`, `--standalone`), against a local Mock Provider only (an
+OpenAI-compatible server on the loopback interface). No real LLM request, no credentials, no persistent
+configuration change. The real services were not touched.
+
+### Method
+
+- The bundle was produced from the working tree with the same `bun build` options as `package.json`
+  (`--target node --format esm`, `effect`, `@opencode/*` and `jsonc-parser` external), written outside the
+  repository, with a minimal `package.json` (`exports` `./server` and `./tui`) and a copied
+  `node_modules/jsonc-parser`. The existing `dist/` was stale and was not used.
+- Plugin entry: `["<plugin dir>", { "presets": ... }]` (tuple `[path, options]`); options reach
+  `context.options` of the server plugin.
+- The Mock Provider defines the five registry model ids under provider `mock`, plus `gpt-6.2-sol` under a
+  second provider `mock2`, and `model-a` (unregistered). It logs, per request, the model, the roles, the
+  system text and every line that starts with `[justice-model-preset`, with the lines that follow it.
+- Each scenario used a fresh isolated directory set and a temporary `git init` project with commits.
+- "Body" below means the text after the marker line inside the same system message, compared byte-for-byte
+  with the registry text read from the source (`BUILTIN_PRESETS`).
+- Every `run` that creates a session produced two Mock requests: an auxiliary title request (no tools, its own system prompt) and
+  the main request (tools, the agent system prompt). Markers are expected on, and appear only on, the main
+  request. The auxiliary title request never carried a marker in any scenario.
+
+### Results
+
+| # | Check | Result | Evidence (main requests; Mock requests per run = 2) |
+| --- | --- | --- | --- |
+| 1 | `enabled: true`, each of the 5 ids | PASS | `gpt-6-luna` -> `id=gpt-6 rev=2`; `gpt-6.2-sol` -> `id=gpt-6.2-sol rev=2`; `kimi-k2.7-code`, `glm-5.3-flash`, `deepseek-v4.1-flash` -> `id=<same> rev=2`. Exactly one marker per request, body identical to the registry, bodies differ per model, no marker in non-system messages |
+| 2 | Same id under another provider (`mock2/gpt-6.2-sol`) | PASS | Same marker `id=gpt-6.2-sol rev=2` and identical body: matching is provider-independent |
+| 3 | Model switch inside one session (same session id): `gpt-6.2-sol`, `glm-5.3-flash`, `model-a`, `gpt-6.2-sol` via `run --continue --model` | PASS | Turn 2 carries only the `glm-5.3-flash` marker (no `gpt-6.2-sol` marker); turn 3 (`model-a`, not registered) carries no marker; turn 4 carries only `gpt-6.2-sol`. No stale marker (the hook output is not persisted in history) |
+| 4a | No `options.presets` (default OFF), models `gpt-6.2-sol`, `glm-5.3-flash`, `model-a` | PASS | 6 requests, 0 markers |
+| 4b | `presets: { enabled: false }` | PASS | 2 requests, 0 markers |
+| 4c | `presets: { enabled: true, disabled: ["gpt-6.2-sol"] }` | PASS | `gpt-6.2-sol`: 0 markers; `glm-5.3-flash` in the same configuration: marker applied |
+| 4d | `disabled: ["nope"]` (unknown id) | PASS | Ignored, presets stay ON (`gpt-6.2-sol` marker applied), consistent with the design ("unknown ids are ignored and reported") |
+| 4e | Invalid block (`{ enabled: true, bogus: 1 }`) | PASS | 0 markers, the run completes normally (fail-open, presets OFF) |
+| 5 | System text join / CRLF | PASS (record) | The Host joins all system parts into ONE system message. The preset is the last part: the marker sits on line 222 of 227 (`gpt-6.2-sol`), 222 of 228 (`gpt-6-luna`), 277 of 282 (`kimi-k2.7-code`), 200 of 205 (`glm-5.3-flash`, `deepseek-v4.1-flash`), i.e. it is not the first line but always starts a line, and the Mock's line-start detection finds it. `crlfInSystem` was false in every request |
+| 6 | Workspace-scoped location | NOT_RUN | Not observable by Owner instruction (R-002). Stays unverified on the Host; the refusal (`UNSUPPORTED_PATH`) is enforced only by the unit test |
+| 7 | Model Manager display | PARTIAL | TUI via tmux, `/justice-on` created an empty session without any LLM request (Mock count unchanged), `/justice-model` -> "Status / Effective Configuration" page 2/2 shows `Preset: ENABLED (last observed decision; not the current execution, S4 recommendation, or native model)` and `Decision: NOT_OBSERVED`. The `APPLIED` display after a real turn was not exercised (it would need model selection and a prompt inside the TUI; judged not worth the cost) |
+
+Mock request totals: 35 requests across 18 `run` invocations (2 per fresh-session run: one auxiliary title
+request and one main request; check 3 produced 5 requests for its 4 turns because only the first turn creates a
+title). All requests went to the loopback Mock.
+
+### Observations
+
+- The auxiliary title request (same model, no tools) is not affected by the preset. This is not a product
+  defect: the preset is an agent system-prompt guidance. It is recorded because the same model receives two
+  different system prompts per run.
+- Host options are delivered as the tuple second element; `presets` absent means OFF.
+- Remaining unverified here: Workspace-scoped registration, the `APPLIED` Model Manager display on the
+  real Host, other Host versions, and any model quality or token effect (`NOT_MEASURED`).
