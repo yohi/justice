@@ -11,7 +11,7 @@ describe("builtin model preset registry", () => {
     for (const def of BUILTIN_PRESETS) {
       expect(def.sources.length).toBeGreaterThan(0);
       expect(def.sources.some((s) => s.referencedAt >= "2026-12-07")).toBe(true);
-      expect(def.revision).toBe("1");
+      expect(def.revision).toBe("2");
     }
   });
 
@@ -37,6 +37,12 @@ describe("builtin model preset registry", () => {
 });
 
 describe("builtin registry contents (Host-confirmed model ids)", () => {
+  it("texts are substantively different and every evidence is hypothesis", () => {
+    const texts = new Set(BUILTIN_PRESETS.map((d) => d.text));
+    expect(texts.size).toBe(BUILTIN_PRESETS.length);
+    for (const d of BUILTIN_PRESETS) expect(d.evidence).toBe("hypothesis");
+  });
+
   it("registers exactly the five approved family mappings", () => {
     const mappings = BUILTIN_PRESETS.map((d) => [
       d.id,

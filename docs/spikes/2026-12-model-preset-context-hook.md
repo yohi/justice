@@ -245,3 +245,16 @@ The registry rows above were written with provider/id pairs. The Owner later rem
 selection criteria: matching is by model `id` only, and the built-in Registry is five family mappings
 (`gpt-6-luna`, `gpt-6.2-sol`, `kimi-k2.7-code`, `glm-5.3-flash`, `deepseek-v4.1-flash`). The Phase 0
 observations are unchanged and are not re-run for this change.
+
+### Owner rulings R-001 / R-002 (2026-12-08)
+
+- R-001: for fixed Host OpenCode 2.3.2, the native Session has no fallback path, so "native fallback" is
+  `NOT_APPLICABLE`. This is not `PROVEN_SAFE`. Model replacement keeps its `PROVEN_SAFE` evidence (R9, R10).
+  The ruling does not extend to other Host versions or to third-party plugins that implement their own
+  fallback.
+- R-002: Phase 1 Permission is changed to `LIMITED_NO_WORKSPACE`. The Preset hook must not be registered in
+  a Workspace-scoped location.
+
+```text
+phase1Permission: LIMITED_NO_WORKSPACE
+```

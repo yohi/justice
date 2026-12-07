@@ -14,29 +14,116 @@ import type { PresetDefinition, PresetRegistry } from "./types";
  * general guidance and is a `hypothesis`, not model-specific evidence. Entries are family entries
  * (any variant) because Host 2.3.2 always reports `variant: "default"`.
  */
-const BASE_TEXT = [
-  "Model-aware guidance (advisory; never overrides user, project or system instructions).",
-  "- Work in small, verifiable steps and state your assumptions.",
-  "- Run the project's own checks before declaring a task complete.",
-  "- Report only results you actually observed; say plainly what was not verified.",
-  "- Keep answers concise and structured.",
-].join("\n");
+const REFERENCED_AT = "2026-12-08";
+const lines = (...rows: ReadonlyArray<string>): string => rows.join("\n");
 
-const family = (id: string, modelId: string): PresetDefinition => ({
-  id,
-  revision: "1",
-  match: { family: [{ id: modelId }] },
-  text: BASE_TEXT,
-  sources: [{ url: "docs/spikes/2026-12-model-preset-context-hook.md", referencedAt: "2026-12-08" }],
-  evidence: "hypothesis",
-});
+const OPENAI_SOURCES = [
+  {
+    url: "https://developers.openai.com/api/docs/guides/latest-model",
+    referencedAt: REFERENCED_AT,
+  },
+  {
+    url: "https://developers.openai.com/api/docs/guides/reasoning-best-practices",
+    referencedAt: REFERENCED_AT,
+  },
+  {
+    url: "https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra",
+    referencedAt: REFERENCED_AT,
+  },
+] as const;
 
+/**
+ * Texts are Justice-authored and advisory. Evidence is `hypothesis` for all five: none of the
+ * referenced guides is a model-specific Prompting Guide for the exact registered model id, and
+ * no quality or token effect has been measured (`NOT_MEASURED`).
+ */
 const DEFINITIONS: ReadonlyArray<PresetDefinition> = [
-  family("gpt-6", "gpt-6-luna"),
-  family("gpt-6.2-sol", "gpt-6.2-sol"),
-  family("kimi-k2.7-code", "kimi-k2.7-code"),
-  family("glm-5.3-flash", "glm-5.3-flash"),
-  family("deepseek-v4.1-flash", "deepseek-v4.1-flash"),
+  {
+    id: "gpt-6",
+    revision: "2",
+    match: { family: [{ id: "gpt-6-luna" }] },
+    text: lines(
+      "Model guidance (advisory; user, project and Host instructions win).",
+      "Work from principles, not scripts. For each task, pin down the goal, the constraints,",
+      "the deliverable and the acceptance criteria, then choose the implementation yourself.",
+      "Prefer the simplest approach that meets them. Do not add steps, sub-agents or",
+      "orchestration the task does not need. Verify against the acceptance criteria and",
+      "report what you actually checked.",
+    ),
+    sources: OPENAI_SOURCES,
+    evidence: "hypothesis",
+  },
+  {
+    id: "gpt-6.2-sol",
+    revision: "2",
+    match: { family: [{ id: "gpt-6.2-sol" }] },
+    text: lines(
+      "Model guidance (advisory; user, project and Host instructions win).",
+      "Make technical decisions from evidence. When a design choice matters, name the",
+      "trade-off and the invariant it must keep, then decide. Keep observed facts separate",
+      "from inferences and say how confident you are. Stop analysing once the decision is",
+      "supported, and converge on a concrete result: a change, a verdict or a recommendation.",
+    ),
+    sources: OPENAI_SOURCES,
+    evidence: "hypothesis",
+  },
+  {
+    id: "kimi-k2.7-code",
+    revision: "2",
+    match: { family: [{ id: "kimi-k2.7-code" }] },
+    text: lines(
+      "Model guidance (advisory; user, project and Host instructions win).",
+      "Stay inside the stated task boundary and implementation scope. Aim at a finished,",
+      "working deliverable. Read only the files the task needs, run only the checks that",
+      "prove it works, and stop when they pass. Do not extend thinking, widen context",
+      "loading or start review rounds beyond what the task requires.",
+    ),
+    sources: [
+      { url: "https://huggingface.co/moonshotai/Kimi-K2.7-Code", referencedAt: REFERENCED_AT },
+      {
+        url: "https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/guides/interaction.md",
+        referencedAt: REFERENCED_AT,
+      },
+    ],
+    evidence: "hypothesis",
+  },
+  {
+    id: "glm-5.3-flash",
+    revision: "2",
+    match: { family: [{ id: "glm-5.3-flash" }] },
+    text: lines(
+      "Model guidance (advisory; user, project and Host instructions win).",
+      "Treat each request as: Goal, Context, Constraints, Done when. If one is missing,",
+      "infer it from the request and state it in one line. Produce the concrete artifact and",
+      "check the Done-when condition. Keep to the one small task: do not split it, delegate",
+      "it or re-plan unless it is blocked.",
+    ),
+    sources: [
+      { url: "https://docs.z.ai/devpack/resources/best-practice", referencedAt: REFERENCED_AT },
+      { url: "https://huggingface.co/zai-org/GLM-5.3-Flash", referencedAt: REFERENCED_AT },
+    ],
+    evidence: "hypothesis",
+  },
+  {
+    id: "deepseek-v4.1-flash",
+    revision: "2",
+    match: { family: [{ id: "deepseek-v4.1-flash" }] },
+    text: lines(
+      "Model guidance (advisory; user, project and Host instructions win).",
+      "State the problem, the thing under analysis, the evidence and the expected output,",
+      "then implement, analyse or verify directly. Base each conclusion on something you",
+      "read or ran, and cite it briefly. Keep explanations short and do not repeat an",
+      "analysis you have already completed.",
+    ),
+    sources: [
+      {
+        url: "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
+        referencedAt: REFERENCED_AT,
+      },
+      { url: "https://api-docs.deepseek.com/guides/thinking_mode/", referencedAt: REFERENCED_AT },
+    ],
+    evidence: "hypothesis",
+  },
 ];
 
 function deepFreezeDefinition(def: PresetDefinition): PresetDefinition {

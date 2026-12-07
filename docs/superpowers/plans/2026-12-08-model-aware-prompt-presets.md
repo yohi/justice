@@ -12,6 +12,7 @@
 
 ## Global Constraints
 
+- Phase 1 Permission is `LIMITED_NO_WORKSPACE` (Owner rulings R-001/R-002, 2026-12-08): native fallback is `NOT_APPLICABLE` on Host 2.3.2; the hook is never registered in a Workspace-scoped location.
 - Matching is by model `id` only; `providerID` is never a selection criterion (Owner decision, 2026-12-08). The built-in Registry is the five family mappings `gpt-6`/`gpt-6-luna`, `gpt-6.2-sol`, `kimi-k2.7-code`, `glm-5.3-flash`, `deepseek-v4.1-flash`.
 - HOLD: approval of this plan authorizes no task. Task 0 runs only after its own explicit Human Owner approval. Tasks 1–5 (pure core) run only after a separate explicit Owner approval for pure-core work; they do not need Task 0. Tasks 6–9 start only after Task 0 records `FULL` or `LIMITED_NO_WORKSPACE` and the Owner explicitly approves. `NOT_EVALUATED` and `HOLD` both block Tasks 6–9.
 - `src/core/**` never imports `@opencode-ai/*` or `@opencode/*` (enforced by `tests/arch/core-no-opencode-imports.test.ts`).

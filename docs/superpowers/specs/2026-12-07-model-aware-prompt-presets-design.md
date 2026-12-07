@@ -159,6 +159,11 @@ Determination, applied in this order (first matching rule wins):
 4. All of the above hold and the workspace path is not `PROVEN_SAFE` → `LIMITED_NO_WORKSPACE`.
 5. Otherwise → `FULL`.
 
+Owner rulings (2026-12-08): R-001 treats the native fallback path of fixed Host 2.3.2, which does not exist, as
+`NOT_APPLICABLE` (not `PROVEN_SAFE`; not generalized to other Host versions or third-party fallbacks);
+model replacement stays `PROVEN_SAFE`. R-002 sets the Phase 1 Permission to `LIMITED_NO_WORKSPACE`, so the
+hook is never registered in a Workspace-scoped location. See `docs/spikes/2026-12-model-preset-context-hook.md`.
+
 After `HOLD`, the Owner decides whether to accept an observed behavior, limit scope by another approved
 means, or stop.
 
