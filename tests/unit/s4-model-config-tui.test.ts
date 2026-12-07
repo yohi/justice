@@ -1656,6 +1656,19 @@ describe("renderStatus Model Preset lines", () => {
     expect(text).toContain("  Decision: NOT_OBSERVED");
     expect(text).not.toContain("Observed model:");
   });
+  it("warns about unknown disabled ids only when present, separate from the decision", () => {
+    const withUnknown = (decision: Record<string, unknown> = {}): unknown => {
+      const v = snapshot(decision) as { snapshot: Record<string, unknown> };
+      return { ...v, snapshot: { ...v.snapshot, unknownDisabled: ["gpt-6-luna", "x1"] } };
+    };
+    const text = render(withUnknown({ state: "NOT_OBSERVED", observedModel: undefined, presetId: undefined, addedChars: 0, addedBytes: 0 }));
+    expect(text).toContain("Model Preset: ENABLED");
+    expect(text).toContain("  Warning: Unknown disabled preset IDs (ignored): gpt-6-luna, x1");
+    expect(text).toContain("  Use preset IDs, not model IDs.");
+    expect(text).toContain("  Decision: NOT_OBSERVED");
+    expect(text).not.toMatch(/CONFIG_INVALID|PRESET_DISABLED/);
+    expect(render(snapshot())).not.toContain("Unknown disabled");
+  });
   it("shows UNAVAILABLE when absent or unavailable, DISABLED when disabled", () => {
     expect(render()).toContain("Model Preset: UNAVAILABLE");
     expect(render({ status: "UNAVAILABLE" })).toContain("Model Preset: UNAVAILABLE");

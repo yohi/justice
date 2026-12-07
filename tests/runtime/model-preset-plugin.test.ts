@@ -122,6 +122,29 @@ describe("registerModelPresetPlugin", () => {
     });
   });
 
+  it("reports unknown disabled ids before any context call, keeps ENABLED and still applies", async () => {
+    const h = harness({ presets: { enabled: true, disabled: ["m1-model-id", "p2"] /* unknown ids are judged against built-in ids; p2 still disables the injected preset */ } });
+    const p = await registerModelPresetPlugin(h.context, FULL);
+    const before = p.snapshotOf("s");
+    expect(before).toMatchObject({ plugin: "ENABLED", enabled: true, unknownDisabled: expect.arrayContaining(["m1-model-id"]) });
+    expect(before.lastDecision.state).toBe("NOT_OBSERVED");
+    expect(Object.isFrozen(before.unknownDisabled)).toBe(true);
+    const system: unknown[] = [];
+    await h.hooks[0]!(ev("s", { id: "m1" }, system));
+    expect(system).toHaveLength(1);
+    const p2sys: unknown[] = [];
+    await h.hooks[0]!(ev("s2", { id: "m2" }, p2sys));
+    expect(p2sys).toHaveLength(0);
+    expect(p.snapshotOf("s2").lastDecision.state).toBe("PRESET_DISABLED");
+  });
+
+  it("does not carry unknownDisabled when every disabled id is known or none is given", async () => {
+    for (const options of [ON, { presets: { enabled: true, disabled: ["gpt-6"] } }]) {
+      const p = await registerModelPresetPlugin(harness(options).context);
+      expect("unknownDisabled" in p.snapshotOf("s")).toBe(false);
+    }
+  });
+
   it("matches without providerID", async () => {
     const h = harness(ON);
     const p = await registerModelPresetPlugin(h.context, FULL);

@@ -26,6 +26,8 @@ export type PresetDecisionState =
 export type PresetSnapshot = Readonly<{
   plugin: PresetPluginState;
   enabled: boolean;
+  /** Registration-time config note: `disabled` ids that match no built-in preset id. Omitted when empty. */
+  unknownDisabled?: ReadonlyArray<string>;
   lastDecision: Readonly<{
     state: PresetDecisionState;
     observedModel?: Readonly<{ providerID?: string; id: string; variant?: string }>;
@@ -106,6 +108,7 @@ export async function registerModelPresetPlugin(
   const decisions = new Map<string, PresetSnapshot["lastDecision"]>();
   const maxSessions = normalizeMaxSessions(options?.maxSessions);
   let pluginState: PresetPluginState = "DISABLED";
+  let unknownDisabled: ReadonlyArray<string> = [];
   let disposed = false;
   let registration: { dispose(): Promise<void> | void } | undefined;
 
@@ -125,6 +128,7 @@ export async function registerModelPresetPlugin(
       return deepFreeze({
         plugin: pluginState,
         enabled: pluginState === "ENABLED",
+        ...(unknownDisabled.length === 0 ? {} : { unknownDisabled: [...unknownDisabled] }),
         lastDecision: { ...lastDecision },
       });
     },
@@ -146,6 +150,7 @@ export async function registerModelPresetPlugin(
       pluginState = config.state;
       return plugin;
     }
+    unknownDisabled = config.unknownDisabled;
     const registry = options?.registry ?? BUILTIN_PRESETS;
     if (!validateRegistry(registry).ok) {
       pluginState = "ERROR";

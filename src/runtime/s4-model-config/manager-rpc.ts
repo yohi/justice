@@ -124,6 +124,7 @@ const PRESET_DECISION_STATES = new Set<unknown>([
   "NOT_OBSERVED", "APPLIED", "DUPLICATE_SKIPPED", "STALE_PRESET_DETECTED", "NO_MATCH", "AMBIGUOUS",
   "PRESET_DISABLED", "IDENTITY_UNAVAILABLE", "ERROR",
 ]);
+const PRESET_UNKNOWN_DISABLED_MAX = 64;
 const nonNegativeInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const presetId = (v: unknown): v is string => typeof v === "string" && s4IdSchema.safeParse(v).success;
 
@@ -150,7 +151,15 @@ export function sanitizePresetSnapshot(value: unknown): PresetSnapshot | undefin
     addedChars: d.addedChars,
     addedBytes: d.addedBytes,
   });
-  return Object.freeze({ plugin: value.plugin as PresetSnapshot["plugin"], enabled: value.enabled, lastDecision });
+  const unknownDisabled = Array.isArray(value.unknownDisabled)
+    ? value.unknownDisabled.filter(presetId).slice(0, PRESET_UNKNOWN_DISABLED_MAX)
+    : [];
+  return Object.freeze({
+    plugin: value.plugin as PresetSnapshot["plugin"],
+    enabled: value.enabled,
+    ...(unknownDisabled.length === 0 ? {} : { unknownDisabled: Object.freeze(unknownDisabled) }),
+    lastDecision,
+  });
 }
 
 export type ManagerProjection =

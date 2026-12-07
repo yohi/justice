@@ -424,6 +424,10 @@ function presetLines(presets: ReadData["presets"]): readonly string[] {
   const { plugin, lastDecision: d } = presets.snapshot;
   if (plugin !== "ENABLED") return [`Model Preset: ${plugin}`];
   const lines = ["Model Preset: ENABLED (last observed decision; not the current execution, S4 recommendation, or native configured model)"];
+  const unknown = presets.snapshot.unknownDisabled;
+  if (unknown !== undefined && unknown.length > 0) {
+    lines.push(`  Warning: Unknown disabled preset IDs (ignored): ${unknown.join(", ")}`, "  Use preset IDs, not model IDs.");
+  }
   const m = d.observedModel;
   if (d.state !== "NOT_OBSERVED" && m !== undefined) {
     lines.push(`  Observed model: ${m.providerID === undefined ? "" : `${m.providerID}/`}${m.id}${m.variant === undefined ? "" : ` variant=${m.variant}`}`);

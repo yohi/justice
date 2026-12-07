@@ -662,6 +662,20 @@ describe("Model Preset visibility (MP-05)", () => {
     expect(data.format).toBeDefined();
   });
 
+  it("forwards valid unknownDisabled ids, drops invalid ones, caps at 64 and accepts snapshots without the field", async () => {
+    const many = Array.from({ length: 70 }, (_, i) => `id-${i}`);
+    const data = await readOk(withPresets(() => snap({ unknownDisabled: ["gpt-6-luna", "bad id!", 3, ...many] })));
+    const view = data.presets as { snapshot: { unknownDisabled?: string[] } };
+    expect(view.snapshot.unknownDisabled).toHaveLength(64);
+    expect(view.snapshot.unknownDisabled?.[0]).toBe("gpt-6-luna");
+    expect(view.snapshot.unknownDisabled).not.toContain("bad id!");
+    const none = await readOk(withPresets(() => snap({ unknownDisabled: "nope" })));
+    expect(none.presets).toMatchObject({ status: "AVAILABLE" });
+    expect("unknownDisabled" in (none.presets as { snapshot: object }).snapshot).toBe(false);
+    const old = await readOk(withPresets(() => snap()));
+    expect("unknownDisabled" in (old.presets as { snapshot: object }).snapshot).toBe(false);
+  });
+
   it("omits identifiers outside the vocabulary", async () => {
     const data = await readOk(withPresets(() => snap({}, { observedModel: { providerID: "p", id: "x".repeat(300) }, presetId: "bad id!" })));
     expect(data.presets?.status).toBe("AVAILABLE");
