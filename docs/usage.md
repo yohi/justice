@@ -32,7 +32,8 @@ GAP-05 is an observation of the reviewer's report, not a Justice judgement. Know
 - The reviewer itself can be wrong; Justice does not verify the report content.
 - The association between a report and a Task is DECLARED by the review request, not observed.
 - Extraction depends on the Superpowers review template format.
-- A reviewer started as background work is a limitation of what can be observed.
+- When a reviewer leaves background work, the interim delivery (wrapper `state="running"`) closes the child binding. The later final report is treated as late/duplicate and is not adopted; this misses a report rather than adopting a wrong one.
+- If a childID correlation conflict occurs (the Host contract says it should not), reviews already adopted are not withdrawn, and the Report marks the result incomplete as `correlation conflict`.
 - If the event stream ends, observation stops and the Report marks it incomplete.
 - It has not been verified in real operation.
 

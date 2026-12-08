@@ -35,7 +35,8 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 - Reviewer自身が誤る可能性があり、Justiceは報告内容を検証しません。
 - 報告とTaskの対応は、観測ではなくレビュー依頼によるDECLAREDです。
 - 抽出はSuperpowersのレビューテンプレート形式に依存します。
-- Background Workとして起動されたReviewerは、観測できる範囲に限界があります。
+- Reviewerがbackground作業を残すと、途中経過の配送（wrapper `state="running"`）で子の結合が閉じられます。後から届く最終報告はlate/duplicateとして扱われ採用されません。誤採用ではなく取りこぼしです。
+- Host契約上起きないはずのchildID相関競合が起きても、採用済みのReviewは取り消されず、Reportは`correlation conflict`として不完全と表示します。
 - Event Streamが終了すると観測は止まり、Reportは不完全と表示します。
 - 実運用での検証は行っていません。
 
