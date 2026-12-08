@@ -49,6 +49,16 @@ describe("daily-advisory review parsing", () => {
   it("extractSpecVerdict treats one line with both marks as AMBIGUOUS whichever comes first (design 6.5)", () => {
     expect(extractSpecVerdict("### Spec Compliance\n- ❌ Issues found: x ✅ Spec compliant").verdict).toBe("AMBIGUOUS");
   });
+  it("extractSpecVerdict treats both verdict marks on a warning line as AMBIGUOUS", () => {
+    expect(extractSpecVerdict(
+      "### Spec Compliance\n- ⚠️ Cannot verify from diff: ✅ Spec compliant, ❌ Issues found",
+    ).verdict).toBe("AMBIGUOUS");
+  });
+  it("extractSpecVerdict keeps separate issue and warning lines adoptable", () => {
+    expect(extractSpecVerdict(
+      "### Spec Compliance\n- ❌ Issues found: missing x\n- ⚠️ Cannot verify from diff: y",
+    )).toEqual({ verdict: "ISSUES_REPORTED", cannotVerify: true });
+  });
   it("extractSpecVerdict accepts * bullets and the short lone warning mark", () => {
     expect(extractSpecVerdict("### Spec Compliance\n* ✅ Spec compliant").verdict).toBe("COMPLIANT_REPORTED");
     expect(extractSpecVerdict("### Spec Compliance\n* ❌ Issues found: z").verdict).toBe("ISSUES_REPORTED");
