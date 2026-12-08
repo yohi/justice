@@ -113,7 +113,7 @@ export function extractSpecVerdict(body: string): Readonly<{
     const content = stripped.slice(2).trim();
     const isCompliant = content.startsWith(COMPLIANT_MARK);
     const isIssues = content.startsWith(ISSUES_MARK);
-    if (isCompliant && content.includes(ISSUES_MARK)) {
+    if ((isCompliant || isIssues) && content.includes(COMPLIANT_MARK) && content.includes(ISSUES_MARK)) {
       return { verdict: "AMBIGUOUS", cannotVerify: false };
     }
     if (isCompliant) compliant = true;

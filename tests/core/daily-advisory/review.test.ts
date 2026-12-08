@@ -46,6 +46,26 @@ describe("daily-advisory review parsing", () => {
     expect(extractSpecVerdict("### Spec Compliance\n- ✅ Spec compliant\n### Spec Compliance\n- ✅ Spec compliant").verdict).toBe("AMBIGUOUS");
     expect(extractSpecVerdict("- ❌ Issues found: z").verdict).toBe("NO_SECTION");
   });
+  it("extractSpecVerdict treats one line with both marks as AMBIGUOUS whichever comes first (design 6.5)", () => {
+    expect(extractSpecVerdict("### Spec Compliance\n- ❌ Issues found: x ✅ Spec compliant").verdict).toBe("AMBIGUOUS");
+  });
+  it("extractSpecVerdict accepts * bullets and the short lone warning mark", () => {
+    expect(extractSpecVerdict("### Spec Compliance\n* ✅ Spec compliant").verdict).toBe("COMPLIANT_REPORTED");
+    expect(extractSpecVerdict("### Spec Compliance\n* ❌ Issues found: z").verdict).toBe("ISSUES_REPORTED");
+    expect(extractSpecVerdict("### Spec Compliance\n- ⚠ Cannot verify from diff: y"))
+      .toEqual({ verdict: "CANNOT_VERIFY_REPORTED", cannotVerify: true });
+  });
+  it("parseSubagentDelivery is UNPARSEABLE without a closing wrapper line or with a one-line wrapper", () => {
+    const open = '<subagent sessionID="ses_c" state="completed" description="Review Task 3 (spec + quality)">';
+    expect(kind(item(`${open}\n### Spec Compliance\n- ✅ Spec compliant`))).toBe("UNPARSEABLE");
+    expect(kind(item(`${open}</subagent>`))).toBe("UNPARSEABLE");
+  });
+  it("classifySubagentCall does not capture a declared plan name longer than 128 chars", () => {
+    const longPrompt = PART1.replace("my-plan", "p".repeat(129));
+    expect(classifySubagentCall(call("Review Task 3 (spec + quality)", longPrompt)).declaredPlan).toBeNull();
+    const okPrompt = PART1.replace("my-plan", "p".repeat(128));
+    expect(classifySubagentCall(call("Review Task 3 (spec + quality)", okPrompt)).declaredPlan).toBe("p".repeat(128));
+  });
   it("extractSpecVerdict ignores template quotes inside fences (R42)", () => {
     const body = "```markdown\n### Spec Compliance\n- ❌ Issues found: [what]\n```\n### Spec Compliance\n- ✅ Spec compliant";
     expect(extractSpecVerdict(body).verdict).toBe("COMPLIANT_REPORTED");
