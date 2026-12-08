@@ -10,6 +10,9 @@ import type { PresetDefinition, PresetRegistry } from "./types";
  * is the mitigation. Provider-specific ids (for example `claude-agent/sonnet`) whose generation
  * is unknown are intentionally not registered.
  *
+ * Use `match.family` entries. An `exact` entry without `variant` matches only a request with no
+ * variant, but Host 2.3.2 always reports `variant: "default"`, so such an entry never matches there.
+ *
  * Model ids were confirmed from the Host 2.3.2 catalog on 2026-12-08. The text is Justice-authored
  * general guidance and is a `hypothesis`, not model-specific evidence. Entries are family entries
  * (any variant) because Host 2.3.2 always reports `variant: "default"`.

@@ -139,7 +139,7 @@ export function resolvePreset(ref: unknown, registry: PresetRegistry, config: Re
   - `exact entry without variant does not match a variant request` → `{p,m1}` → NO_MATCH; `{p,m2,"x"}` → CANDIDATE A, FAMILY (B's no-variant exact does not match variant `x`).
   - `exact beats family across presets` → `{p,m2}` → CANDIDATE B, EXACT.
   - `case-sensitive, no normalization` → `{p,"M1","high"}`, `{p," m1","high"}` → NO_MATCH / IDENTITY_UNAVAILABLE respectively.
-  - `provider mismatch never matches` → `{q,m1,high}` → NO_MATCH.
+  - `provider is not a selection criterion` → `{q,m1,high}` (only `providerID` differs) → the same CANDIDATE A, EXACT (Owner decision, 2026-12-08).
   - `treats empty variant as unavailable identity` → `{p,m1,""}` → IDENTITY_UNAVAILABLE.
   - `missing or malformed ref` → `undefined`, `{}`, `{providerID:"p"}`, `{id:1}` → IDENTITY_UNAVAILABLE; a missing or different `providerID` with a valid `id` still resolves (provider is not a selection criterion, Owner decision 2026-12-08).
   - `disabled winner does not fall back` → disabled `{"B"}`, `{p,m2}` → PRESET_DISABLED B EXACT (not A FAMILY).

@@ -191,7 +191,7 @@ Enable them with the `presets` option of the Justice plugin entry:
 - The option is read once at plugin registration. Restart the Host to apply a change.
 - Matching uses the model id only (case-sensitive, exact). The Host provider id is never a selection criterion. An exact id and variant entry beats a family entry (id, any variant). Conflicting entries of the same tier are rejected.
 - A disabled preset never falls back to another preset.
-- `disabled` takes preset ids (for example `gpt-6`), not model ids (`gpt-6-luna`). An id that matches no built-in preset is ignored, the feature stays ON, and the Model Manager status shows `Warning: Unknown disabled preset IDs (ignored): ...`.
+- `disabled` takes preset ids (for example `gpt-6`), not model ids (`gpt-6-luna`). Each entry must be a well-formed id: 1 to 256 characters, starting with a letter or digit, followed by letters, digits, `.`, `_`, `:`, `/` or `-`. A well-formed id that matches no built-in preset is ignored, the feature stays ON, and the Model Manager status shows `Warning: Unknown disabled preset IDs (ignored): ...`. A malformed id makes the whole option invalid (`CONFIG_INVALID`), and Model Presets stay OFF.
 - A provider may serve a different model under an identical id. A matching id does not authenticate the model or its provider. Use `disabled` to opt out.
 - Each preset is one marker line plus a body, capped at 1,500 characters. This cap is separate from the 8,192 S4 guidance characters.
 - Failures are fail-open: an invalid option, a failed match or a hook error adds no preset and does not affect the session.

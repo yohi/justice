@@ -7,6 +7,7 @@
 - Observation date: 2026-12-08
 - Approval: the Human Owner explicitly approved Phase 0 against an isolated Host and Mock Provider.
 - Result: **`phase1Permission: HOLD`**, **`holdReason: NOT_PROVEN`** (see "Derived Phase 1 permission").
+  This was the initial determination. The final determination is `LIMITED_NO_WORKSPACE`, set by Owner ruling R-002 (see "Owner rulings R-001 / R-002").
 
 ## Environment
 
