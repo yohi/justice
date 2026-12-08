@@ -228,6 +228,9 @@ Variant semantics:
 
 - Exact entry with `variant`: matches only a request with that exact variant.
 - Exact entry without `variant`: matches only a request with no variant.
+  Host 2.3.2 always reports `variant: "default"`, so such an entry never matches a real request. Built-in
+  presets therefore do not use it (they use Family entries). The resolver and `validateRegistry` still accept
+  it as a defined, deliberately inert form; it is never treated as "any variant".
 - Family entry: matches the listed `id` with any variant or none. Different providers that offer the same
   `id` receive the same preset. Ids that differ per provider are enumerated explicitly.
 - Constraint: a provider can serve a different model under an identical `id`. A matching `id` does not
