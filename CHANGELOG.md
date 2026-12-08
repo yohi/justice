@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## [6.6.0](https://github.com/yohi/justice/compare/v6.5.0...v6.6.0) (2026-12-08)
+
+
+### Features
+
+* add model-aware prompt presets for OpenCode V2 ([d666b4c](https://github.com/yohi/justice/commit/d666b4c91ad78143b1c97926d31afa4e6469dfb8))
+* Host 確認済み Identity の Model Preset を登録し、model replacement の観測を記録 ([9b707e1](https://github.com/yohi/justice/commit/9b707e122ef8e650b51e2d6134976fa19439a8b4))
+* Model Manager に Model Preset の read-only 表示を追加 ([c6e90c3](https://github.com/yohi/justice/commit/c6e90c3ff537f485f6730e7509b2a7bb3dd863c7))
+* Model Preset の Marker 判定と追加量計測を追加 ([f7dc5cf](https://github.com/yohi/justice/commit/f7dc5cfd9e4b80d241f6313332724fc3d8adc502))
+* Model Preset の plugin option 解析を追加 ([a01d997](https://github.com/yohi/justice/commit/a01d997f9a5430ffba6b0cd504c08e4f4e526aac))
+* Model Preset の一致条件から Provider ID を除外し Registry を 5 件に更新 ([e6ba277](https://github.com/yohi/justice/commit/e6ba277601387e175e2a4972c33afc2be202e736))
+* Model Preset の型と Registry 検証を追加 ([f6ce3f4](https://github.com/yohi/justice/commit/f6ce3f4f81676888a0a6d7cc36d19db51e733aea))
+* Model Preset の決定論的 Resolver を追加 ([fda665e](https://github.com/yohi/justice/commit/fda665e73deaae5ed00d4fce763a9024e4967ba3))
+* V2 plugin に Model Preset を配線 ([1bcbb5d](https://github.com/yohi/justice/commit/1bcbb5d832a57d009c342b6b0eb3b2854f8af6c6))
+* モデル別の Preset 本文を作成し、Phase 1 Permission を LIMITED_NO_WORKSPACE に更新 ([8ee15e4](https://github.com/yohi/justice/commit/8ee15e488d61a64d0734e0defd3e90a3b0f37f8d))
+* 独立 context hook による Model Preset 適用を追加 ([186fb81](https://github.com/yohi/justice/commit/186fb815109212bf391363f816000127885c5500))
+* 組み込み Model Preset Registry を追加 ([7d6fd6a](https://github.com/yohi/justice/commit/7d6fd6a01acfc52c0c3cc8df7bb208af1d7eec9a))
+
+
+### Bug Fixes
+
+* expose unknown disabled model preset IDs ([4bd8d7b](https://github.com/yohi/justice/commit/4bd8d7b260c50cb844236054846664f70c0aca41))
+
 ## [6.5.0](https://github.com/yohi/justice/compare/v6.4.1...v6.5.0) (2026-12-06)
 
 
