@@ -24,7 +24,17 @@ Work normally during the epoch. Reports compare Git snapshots, recognize support
 | GAP-02 | Missing observation of declared Create deliverable |
 | GAP-03 | Acceptance criteria evidence and limited declared test links |
 | GAP-04 | Task/step declaration details; task-boundary evaluation remains NOT_EVALUATED |
-| GAP-05 | Semantic requirement/design gap; not evaluated |
+| GAP-05 | Observation of a Superpowers Task Reviewer's reported Spec Compliance non-conformance (`OBSERVED_GAP / REVIEWER_REPORTED_GAP`); a compliant report stays NOT_EVALUATED |
+
+GAP-05 is an observation of the reviewer's report, not a Justice judgement. Known residual risks:
+
+- Another plugin can forge synthetic metadata that looks like a subagent delivery.
+- The reviewer itself can be wrong; Justice does not verify the report content.
+- The association between a report and a Task is DECLARED by the review request, not observed.
+- Extraction depends on the Superpowers review template format.
+- A reviewer started as background work is a limitation of what can be observed.
+- If the event stream ends, observation stops and the Report marks it incomplete.
+- It has not been verified in real operation.
 
 The independent Git worktree comparison describes worktree changes, not agent authorship. UNKNOWN, NOT_EVALUATED and EVIDENCE_MISSING are limitations, not proof of failure; observed consistency does not establish formal PASS. See [technical semantics](../SPEC.md#daily-advisory) and [operations](operations.md).
 

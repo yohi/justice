@@ -53,6 +53,13 @@ type RpcHandler = (input: unknown) => Promise<AdvisoryRpcResponse>;
 
 /** Narrow RPC and observation surface consumed by Daily Advisory. */
 export interface AdvisoryServiceContext {
+  /** Optional read-only event domain; absent or unusable keeps GAP-05 at its fixed NOT_EVALUATED output. */
+  readonly event?: {
+    subscribe(options: {
+      readonly types: readonly ["session.inbox.enqueued"];
+      readonly signal: AbortSignal;
+    }): unknown;
+  };
   readonly rpc: {
     register(
       definition: typeof ADVISORY_RPC_DEFINITION,
@@ -419,11 +426,61 @@ export async function registerAdvisoryService(
     }
   }
 
+  const reviewAbort = new AbortController();
+  let reviewSubscribed = false;
+  const stopReviewObservation = (): void => {
+    if (!reviewSubscribed) return;
+    reviewSubscribed = false;
+    try {
+      sessions.setReviewObservation("STOPPED");
+    } catch {
+      /* fail-open */
+    }
+  };
+  if (typeof context.event?.subscribe === "function") {
+    try {
+      const stream: unknown = context.event.subscribe({
+        types: ["session.inbox.enqueued"],
+        signal: reviewAbort.signal,
+      });
+      const iterate =
+        typeof stream === "object" && stream !== null
+          ? (stream as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator]
+          : undefined;
+      if (typeof iterate === "function") {
+        const iterable = stream as AsyncIterable<unknown>;
+        sessions.setReviewObservation("ACTIVE");
+        reviewSubscribed = true;
+        void (async (): Promise<void> => {
+          try {
+            for await (const ev of iterable) {
+              if (isRecord(ev) && ev["type"] === "session.inbox.enqueued") {
+                sessions.observeInbox(ev["data"]);
+              }
+            }
+          } catch {
+            /* iteration failure is treated as stream end */
+          } finally {
+            stopReviewObservation();
+          }
+        })();
+      }
+    } catch {
+      log("warn", "[Justice] Daily Advisory inbox subscription failed.");
+    }
+  }
+
   let disposed = false;
   return {
     dispose: async (): Promise<void> => {
       if (disposed) return;
       disposed = true;
+      try {
+        reviewAbort.abort();
+      } catch {
+        /* fail-open */
+      }
+      stopReviewObservation();
       for (const registration of registrations.reverse()) {
         try {
           await registration.dispose();
