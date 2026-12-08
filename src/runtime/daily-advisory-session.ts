@@ -13,6 +13,18 @@ import {
   type TestOutcome,
   type TestRunner,
 } from "../core/daily-advisory/classify";
+import {
+  EMPTY_REVIEW_EVIDENCE,
+  type ReviewEvidence,
+  type ReviewIncompleteCause,
+  type ReviewObservation,
+} from "../core/daily-advisory/gap";
+import {
+  classifySubagentCall,
+  parseSubagentDelivery,
+  type DeclaredTask,
+  type DeliveryOutcome,
+} from "../core/daily-advisory/review";
 import { isGitUnavailableReason, type GitUnavailableReason } from "./daily-advisory-report";
 
 export const ADVISORY_BUFFER_CAP = 512;
@@ -23,6 +35,15 @@ const PLAN_READ_PATH_MAX = 512;
 const PLAN_READ_RAW_MAX = 65_536;
 /** Output beyond this is not scanned for a result line (completeness cannot be shown). */
 const OUTPUT_SCAN_MAX_CHARS = 1_048_576;
+
+/** GAP-05 per-epoch bounds (design §7). */
+export const REVIEW_CALL_CAP = 64;
+export const REVIEW_ADOPTED_CAP = 32;
+export const REVIEW_PENDING_CAP = 8;
+export const REVIEW_INBOX_SEEN_CAP = 256;
+
+/** Plugin-instance observation lifecycle (design §8.1): DISABLED -> ACTIVE -> STOPPED, one way. */
+export type ReviewObservationMode = "DISABLED" | "ACTIVE" | "STOPPED";
 
 export type AdvisoryEvent = Readonly<{
   callId: string;
@@ -45,6 +66,8 @@ export type EpochSnapshot = Readonly<{
   /** A plan read may be missing from `planReads`; "exactly one candidate" can no longer be asserted. */
   planObservationIncomplete: boolean;
   baseline: unknown;
+  /** GAP-05 reviewer reports observed in this epoch; always EMPTY_REVIEW_EVIDENCE while DISABLED. */
+  reviews: ReviewEvidence;
 }>;
 
 export interface AdvisorySessions {
@@ -55,6 +78,231 @@ export interface AdvisorySessions {
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
+  /** Lifecycle transition; only DISABLED->ACTIVE and ACTIVE->STOPPED apply (others ignored). Never throws. */
+  setReviewObservation(mode: "ACTIVE" | "STOPPED"): void;
+  /** `session.inbox.enqueued` event data. Never throws. */
+  observeInbox(data: unknown): void;
+}
+
+/** Subagent call (design §7). Only extracted fields; never prompt / description text. */
+type ReviewCall = {
+  done: boolean;
+  readonly followUpChildId: string | null;
+  readonly specReview: boolean;
+  readonly declaredTask: DeclaredTask;
+  readonly declaredPlan: string | null;
+};
+
+type ChildBinding = {
+  readonly ownerCallId: string;
+  state: "AWAITING" | "ADOPTED" | "CLOSED" | "AMBIGUOUS";
+};
+
+/** A delivery that arrived before its call's AFTER: Pure outcome only, never the body. */
+type PendingDelivery = { readonly outcome: DeliveryOutcome; conflict: boolean };
+
+type ReviewCounters = {
+  failedOrIncomplete: number;
+  noVerdict: number;
+  ambiguous: number;
+  unattributed: number;
+  lateOrDuplicate: number;
+  limit: number;
+};
+
+type ReviewState = {
+  readonly calls: Map<string, ReviewCall>;
+  readonly children: Map<string, ChildBinding>;
+  readonly adopted: ReviewObservation[];
+  readonly pending: Map<string, PendingDelivery>;
+  readonly seenInbox: Set<string>;
+  readonly counters: ReviewCounters;
+  readonly incomplete: Set<ReviewIncompleteCause>;
+};
+
+const INCOMPLETE_ORDER: readonly ReviewIncompleteCause[] = ["LIMIT", "STREAM_ENDED", "CORRELATION_CONFLICT"];
+
+function emptyReviewState(): ReviewState {
+  return {
+    calls: new Map(),
+    children: new Map(),
+    adopted: [],
+    pending: new Map(),
+    seenInbox: new Set(),
+    counters: {
+      failedOrIncomplete: 0,
+      noVerdict: 0,
+      ambiguous: 0,
+      unattributed: 0,
+      lateOrDuplicate: 0,
+      limit: 0,
+    },
+    incomplete: new Set(),
+  };
+}
+
+function isReviewOwner(review: ReviewState, binding: ChildBinding): boolean {
+  return review.calls.get(binding.ownerCallId)?.specReview === true;
+}
+
+/** Design §6.3.1 "判定の適用" for an AWAITING binding owned by a Review call. */
+function applyOutcome(
+  review: ReviewState,
+  binding: ChildBinding,
+  call: ReviewCall,
+  outcome: DeliveryOutcome,
+): void {
+  binding.state = "CLOSED";
+  const c = review.counters;
+  switch (outcome.kind) {
+    case "FAILED_OR_INCOMPLETE":
+      c.failedOrIncomplete += 1;
+      return;
+    case "UNPARSEABLE":
+      c.ambiguous += 1;
+      return;
+    case "OBSERVATION_LIMIT":
+      c.limit += 1;
+      return;
+    case "NO_TEXT":
+      c.noVerdict += 1;
+      return;
+    case "VERDICT":
+      break;
+  }
+  const reported =
+    outcome.verdict === "ISSUES_REPORTED"
+      ? "ISSUES"
+      : outcome.verdict === "COMPLIANT_REPORTED"
+        ? "COMPLIANT"
+        : outcome.verdict === "CANNOT_VERIFY_REPORTED"
+          ? "CANNOT_VERIFY"
+          : null;
+  if (reported === null) {
+    if (outcome.verdict === "AMBIGUOUS") c.ambiguous += 1;
+    else c.noVerdict += 1;
+    return;
+  }
+  if (review.adopted.length >= REVIEW_ADOPTED_CAP) {
+    review.incomplete.add("LIMIT");
+    return;
+  }
+  binding.state = "ADOPTED";
+  review.adopted.push({
+    declaredTask: call.declaredTask,
+    declaredPlan: call.declaredPlan,
+    reported,
+    cannotVerify: outcome.cannotVerify,
+  });
+}
+
+/** Design §6.3.1 correlation of a delivery with its (possibly missing) child binding. */
+function correlateDelivery(review: ReviewState, childId: string, outcome: DeliveryOutcome): void {
+  const binding = review.children.get(childId);
+  if (binding === undefined) {
+    const existing = review.pending.get(childId);
+    if (existing !== undefined) {
+      existing.conflict = true;
+      return;
+    }
+    if (review.pending.size >= REVIEW_PENDING_CAP) {
+      review.counters.unattributed += 1;
+      review.incomplete.add("LIMIT");
+      return;
+    }
+    review.pending.set(childId, { outcome, conflict: false });
+    return;
+  }
+  if (binding.state === "AMBIGUOUS") return;
+  const call = review.calls.get(binding.ownerCallId);
+  if (call === undefined || !call.specReview) {
+    binding.state = "CLOSED";
+    return;
+  }
+  if (binding.state === "AWAITING") {
+    applyOutcome(review, binding, call, outcome);
+    return;
+  }
+  review.counters.lateOrDuplicate += 1;
+}
+
+/** Design §6.1: subagent `execute.before`. */
+function observeSubagentBefore(review: ReviewState, callId: string, rawInput: unknown): void {
+  if (review.calls.has(callId)) return;
+  const classified = classifySubagentCall(rawInput);
+  const followUp = classified.followUpChildId;
+  if (followUp !== null) {
+    const binding = review.children.get(followUp);
+    if (binding?.state === "AWAITING") {
+      binding.state = "AMBIGUOUS";
+      if (isReviewOwner(review, binding)) review.counters.ambiguous += 1;
+    }
+  }
+  if (review.calls.size >= REVIEW_CALL_CAP) {
+    review.incomplete.add("LIMIT");
+    return;
+  }
+  review.calls.set(callId, {
+    done: false,
+    followUpChildId: followUp,
+    specReview: classified.specReview,
+    declaredTask: classified.declaredTask,
+    declaredPlan: classified.declaredPlan,
+  });
+}
+
+/** Design §6.2 / §6.4: first subagent `execute.after` binds the returned child. */
+function observeSubagentAfter(review: ReviewState, callId: string, payload: Record<string, unknown>): void {
+  const call = review.calls.get(callId);
+  if (call === undefined || call.done) return;
+  call.done = true;
+  const result = payload["result"];
+  const output = isRecord(result) ? result["output"] : undefined;
+  const childId = ownString(output, "sessionID");
+  if (
+    payload["status"] !== "completed" ||
+    childId === undefined ||
+    childId.length === 0 ||
+    !isRecord(output) ||
+    output["status"] !== "running"
+  )
+    return;
+  if (call.followUpChildId !== null) return; // follow-up: binding changes only at BEFORE (§6.1)
+
+  const existing = review.children.get(childId);
+  if (existing !== undefined) {
+    // Host contract: a call without sessionID always creates a new child.
+    if (existing.state === "ADOPTED") {
+      review.incomplete.add("CORRELATION_CONFLICT");
+    } else if ((existing.state === "AWAITING" && isReviewOwner(review, existing)) || call.specReview) {
+      // Count at most once per collision, only when a Review call is lost.
+      review.counters.ambiguous += 1;
+    }
+    existing.state = "AMBIGUOUS";
+    return;
+  }
+  const binding: ChildBinding = { ownerCallId: callId, state: "AWAITING" };
+  review.children.set(childId, binding);
+  const pending = review.pending.get(childId);
+  if (pending === undefined) return;
+  review.pending.delete(childId);
+  if (!call.specReview) {
+    binding.state = "CLOSED";
+  } else if (pending.conflict) {
+    binding.state = "AMBIGUOUS";
+    review.counters.ambiguous += 1;
+  } else {
+    applyOutcome(review, binding, call, pending.outcome);
+  }
+}
+
+function reviewSnapshot(review: ReviewState): ReviewEvidence {
+  const c = review.counters;
+  return Object.freeze({
+    adopted: Object.freeze(review.adopted.map((r) => Object.freeze({ ...r }))),
+    notAdopted: Object.freeze({ ...c, unattributed: c.unattributed + review.pending.size }),
+    incomplete: Object.freeze(INCOMPLETE_ORDER.filter((cause) => review.incomplete.has(cause))),
+  });
 }
 
 type SessionState = {
@@ -70,6 +318,8 @@ type SessionState = {
   readonly planReads: string[];
   /** True once a plan read may have gone unrecorded (cap or full event buffer): uniqueness is unprovable. */
   planObservationIncomplete: boolean;
+  /** GAP-05 correlation state; touched only while the lifecycle is ACTIVE (or settled on STOPPED). */
+  readonly review: ReviewState;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -262,6 +512,7 @@ export function createAdvisorySessions(
   const directory = options.directory;
   const states = new Map<string, SessionState>();
   const epochCounters = new Map<string, number>();
+  let reviewMode: ReviewObservationMode = "DISABLED";
 
   /**
    * BEFORE creates an event (a duplicate BEFORE is ignored). AFTER finalizes it exactly once:
@@ -307,6 +558,8 @@ export function createAdvisorySessions(
           if (id !== sessionId) state.otherOnSessions = true;
         }
       }
+      const review = emptyReviewState();
+      if (reviewMode === "STOPPED") review.incomplete.add("STREAM_ENDED");
       states.set(sessionId, {
         epoch,
         baseline: cloneFrozen(safeBaseline),
@@ -318,6 +571,7 @@ export function createAdvisorySessions(
         otherOnSessions: overlapsAnotherSession,
         planReads: [],
         planObservationIncomplete: false,
+        review,
       });
     },
 
@@ -368,6 +622,10 @@ export function createAdvisorySessions(
         } else {
           record(state, { callId, tool, kind, outcome: "UNKNOWN" }, phase);
         }
+        if (tool === "subagent" && reviewMode === "ACTIVE") {
+          if (phase === "BEFORE") observeSubagentBefore(state.review, callId, rawInput);
+          else observeSubagentAfter(state.review, callId, input);
+        }
       } catch {
         // fail-open: malformed input is ignored
       }
@@ -386,7 +644,56 @@ export function createAdvisorySessions(
         planReads: Object.freeze([...state.planReads]),
         planObservationIncomplete: state.planObservationIncomplete,
         baseline: state.baseline,
+        reviews: reviewMode === "DISABLED" ? EMPTY_REVIEW_EVIDENCE : reviewSnapshot(state.review),
       });
+    },
+
+    setReviewObservation(mode: "ACTIVE" | "STOPPED"): void {
+      try {
+        if (mode === "ACTIVE") {
+          if (reviewMode === "DISABLED") reviewMode = "ACTIVE";
+          return;
+        }
+        // Only ACTIVE -> STOPPED: a never-subscribed (DISABLED) instance must stay EMPTY (design §8.1, R26/R35).
+        if (mode !== "STOPPED" || reviewMode !== "ACTIVE") return;
+        reviewMode = "STOPPED";
+        for (const state of states.values()) {
+          const review = state.review;
+          review.counters.unattributed += review.pending.size;
+          review.pending.clear();
+          review.incomplete.add("STREAM_ENDED");
+        }
+      } catch {
+        // fail-open
+      }
+    },
+
+    observeInbox(data: unknown): void {
+      try {
+        // §6.3 step 1-2: shape, lifecycle and an ON epoch for the parent session.
+        if (!isRecord(data) || !isRecord(data["item"])) return;
+        const sessionId = data["sessionID"];
+        const inboxId = data["inboxID"];
+        if (typeof sessionId !== "string" || typeof inboxId !== "string") return;
+        if (reviewMode !== "ACTIVE") return;
+        const state = states.get(sessionId);
+        if (state === undefined) return;
+        // step 3: only subagent synthetic deliveries.
+        const delivery = parseSubagentDelivery(data["item"]);
+        if (delivery === null) return;
+        // step 4: replay guard (bounded).
+        const review = state.review;
+        if (review.seenInbox.has(inboxId)) return;
+        if (review.seenInbox.size >= REVIEW_INBOX_SEEN_CAP) {
+          review.incomplete.add("LIMIT");
+          return;
+        }
+        review.seenInbox.add(inboxId);
+        // step 5
+        correlateDelivery(review, delivery.childId, delivery.outcome);
+      } catch {
+        // fail-open: malformed delivery is ignored
+      }
     },
   };
 }

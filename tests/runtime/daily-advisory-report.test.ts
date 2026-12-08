@@ -1,5 +1,6 @@
 import { extractPlanStructure } from "../../src/core/daily-advisory/classify";
 import { extractPlanTasks } from "../../src/core/daily-advisory/plan-tasks";
+import { EMPTY_REVIEW_EVIDENCE } from "../../src/core/daily-advisory/gap";
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -65,6 +66,7 @@ function snap(over: Partial<EpochSnapshot> & { baseline?: unknown } = {}): Epoch
     planReads: [],
     planObservationIncomplete: false,
     baseline: git("h1", {}),
+    reviews: EMPTY_REVIEW_EVIDENCE,
     ...over,
   };
 }
@@ -1741,5 +1743,26 @@ describe("advisory report GAP-04 task details", () => {
     expect(r.trustLevel).toBe("OBSERVED");
     expect(r.gap.length).toBe(5);
     expect(r.schemaVersion).toBe("justice-daily-advisory-report-v3");
+  });
+});
+
+describe("advisory report GAP-05 reviews wiring", () => {
+  it("passes epoch reviews to GAP-05", () => {
+    const reviews = {
+      ...EMPTY_REVIEW_EVIDENCE,
+      adopted: [{ declaredTask: 1, declaredPlan: "p", reported: "ISSUES" as const, cannotVerify: false }],
+    };
+    const r = buildAdvisoryReport(snap({ reviews }), git("h1", {}), null);
+    expect(r.gap[4]?.classification).toBe("OBSERVED_GAP");
+    expect(r.gap[4]?.reasonCode).toBe("REVIEWER_REPORTED_GAP");
+    const text = formatAdvisoryReport(r);
+    expect(text).toContain("[GAP-05] OBSERVED_GAP");
+    expect(text).toContain("detail: review 1:");
+    expect(r.formalVerdict).toBe("UNKNOWN");
+  });
+  it("report is unchanged with empty reviews", () => {
+    const r = buildAdvisoryReport(snap(), git("h1", {}), null);
+    expect(r.gap[4]?.classification).toBe("NOT_EVALUATED");
+    expect(formatAdvisoryReport(r)).toContain("[GAP-05] NOT_EVALUATED");
   });
 });

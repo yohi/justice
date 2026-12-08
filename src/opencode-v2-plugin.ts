@@ -51,7 +51,9 @@ import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
  * `execute.before/after` observers in its own fail-open step. Skipped when the context lacks
  * `rpc.register`/`session.get`/`tool.hook`. The slash commands and their Toast/Dialog display belong to the
  * TUI plugin (`@yohi/justice/tui`); this entry never writes results into the session (no prompt, no
- * synthetic message), and there is no fallback when the TUI plugin is absent.
+ * synthetic message), and there is no fallback when the TUI plugin is absent. When `event.subscribe` is
+ * available, `session.inbox.enqueued` is read (read-only) to observe Superpowers Reviewer reports for GAP-05;
+ * when the subscription is unavailable, GAP-05 stays as before.
  *
  * S4 (advisory model guidance, opt-in per session): served over its own Native RPC
  * (`justice-s4-advisory`) when `rpc.register` exists; the Server registers no S4 slash commands and

@@ -6,7 +6,10 @@ import {
   GAP_DETAIL_LINE_MAX,
   GAP_PATH_LIMIT,
   GAP_TASK_LIMIT,
+  EMPTY_REVIEW_EVIDENCE,
   type GapInput,
+  type ReviewEvidence,
+  type ReviewObservation,
 } from "../../../src/core/daily-advisory/gap";
 import { extractPlanTasks } from "../../../src/core/daily-advisory/plan-tasks";
 
@@ -344,5 +347,68 @@ describe("GAP-03 AC declarations", () => {
     expect(g.details?.[1]).toContain("ambiguous=DUPLICATE_ID");
     expect(g.details?.[8]).toBe("(+3 more ACs)");
     expect((g.details ?? []).every((l) => l.length <= GAP_DETAIL_LINE_MAX)).toBe(true);
+  });
+});
+
+describe("GAP-05 reviewer report observation", () => {
+  const none = EMPTY_REVIEW_EVIDENCE.notAdopted;
+  const obs = (
+    reported: ReviewObservation["reported"],
+    over: Partial<ReviewObservation> = {},
+  ): ReviewObservation => ({ declaredTask: 3, declaredPlan: "my-plan", reported, cannotVerify: false, ...over });
+  const ev = (over: Partial<ReviewEvidence> = {}): ReviewEvidence => ({ ...EMPTY_REVIEW_EVIDENCE, ...over });
+  const g5 = (reviews: ReviewEvidence | null, over: Partial<GapInput> = {}): ReturnType<typeof buildGapAnalysis>[number] =>
+    buildGapAnalysis(input({ reviews, ...over })).find((e) => e.id === "GAP-05")!;
+  const SINGLE = { planStatus: "SINGLE", planPath: "docs/superpowers/plans/my-plan.md" } as const;
+
+  it("GAP-05 without review evidence is unchanged", () => {
+    const baseline = buildGapAnalysis(input()).find((e) => e.id === "GAP-05");
+    expect(g5(null)).toEqual(baseline);
+    expect(g5(EMPTY_REVIEW_EVIDENCE)).toEqual(baseline);
+    expect(baseline).toMatchObject({ classification: "NOT_EVALUATED", evidenceStatus: "NOT_AVAILABLE",
+      reasonCode: "DETERMINISTIC_EVIDENCE_INSUFFICIENT", observed: "Not evaluated" });
+    expect(baseline?.details).toBeUndefined();
+  });
+  it("GAP-05 reports an observed reviewer gap, never a Justice judgement (R01, R27)", () => {
+    const e = g5(ev({ adopted: [obs("ISSUES"), obs("COMPLIANT")] }), SINGLE);
+    expect(e).toMatchObject({ classification: "OBSERVED_GAP", evidenceStatus: "OBSERVED", reasonCode: "REVIEWER_REPORTED_GAP",
+      observed: "A Superpowers reviewer reported spec-compliance issues (1 of 2 adopted reviews)" });
+    expect(e.advisory).toBe("Reviewer reports are observed, not judged by Justice; the reviewer is an LLM and may be wrong; a later fix may already resolve a reported issue. Check the reviewer's findings in the session.");
+    expect(e.details).toEqual([
+      "review 1: task=3 (declared), plan=MATCHES_CANDIDATE (declared), reported=ISSUES",
+      "review 2: task=3 (declared), plan=MATCHES_CANDIDATE (declared), reported=COMPLIANT",
+    ]);
+  });
+  it("GAP-05 keeps compliant-only reports NOT_EVALUATED (R02, R03)", () => {
+    // No SINGLE candidate plan here, so plan comparison is UNKNOWN.
+    const e = g5(ev({ adopted: [obs("COMPLIANT", { cannotVerify: true }), obs("CANNOT_VERIFY", { declaredTask: null, declaredPlan: null })] }), { planStatus: "NONE" });
+    expect(e).toMatchObject({ classification: "NOT_EVALUATED", evidenceStatus: "INSUFFICIENT", reasonCode: "REVIEWER_REPORTED_NO_GAP",
+      observed: "No reviewer-reported spec-compliance issue observed (2 adopted reviews)" });
+    expect(e.advisory.endsWith(" A compliant report is not a pass or a conformance guarantee.")).toBe(true);
+    expect(e.details).toEqual([
+      "review 1: task=3 (declared), plan=UNKNOWN (declared), reported=COMPLIANT, cannotVerify",
+      "review 2: task=UNKNOWN (declared), plan=UNKNOWN (declared), reported=CANNOT_VERIFY",
+    ]);
+  });
+  it("GAP-05 with only unusable results is REVIEW_RESULT_UNAVAILABLE (R04)", () => {
+    const e = g5(ev({ notAdopted: { ...none, ambiguous: 1, unattributed: 2 } }));
+    expect(e).toMatchObject({ classification: "NOT_EVALUATED", evidenceStatus: "INSUFFICIENT", reasonCode: "REVIEW_RESULT_UNAVAILABLE", observed: "Not evaluated" });
+    expect(e.details).toEqual(["not adopted: failed/incomplete=0, no verdict=0, ambiguous=1, unattributed=2, late/duplicate=0, limit=0"]);
+  });
+  it("GAP-05 keeps incompleteness even with zero counts and names each cause", () => {
+    expect(g5(ev({ incomplete: ["STREAM_ENDED"] }))).toMatchObject({ reasonCode: "REVIEW_RESULT_UNAVAILABLE",
+      details: ["review observation incomplete (event stream ended)"] });
+    expect(g5(ev({ incomplete: ["LIMIT", "STREAM_ENDED", "CORRELATION_CONFLICT"] })).details)
+      .toEqual(["review observation incomplete (limit reached; event stream ended; correlation conflict)"]);
+  });
+  it("GAP-05 details never exceed 11 lines (AC-G5-07)", () => {
+    const adopted = Array.from({ length: 10 }, () => obs("ISSUES", { declaredPlan: "other" }));
+    const e = g5(ev({ adopted, notAdopted: { ...none, limit: 1 }, incomplete: ["LIMIT"] }), SINGLE);
+    expect(e.details?.length).toBe(11);
+    expect(e.details?.[0]).toContain("plan=DIFFERS (declared)");
+    expect(e.details?.[8]).toBe("2 more reviews omitted");
+    expect(e.details?.[9]).toMatch(/^not adopted: /);
+    expect(e.details?.[10]).toBe("review observation incomplete (limit reached)");
+    expect(e.details?.every((line) => line.length <= GAP_DETAIL_LINE_MAX)).toBe(true);
   });
 });

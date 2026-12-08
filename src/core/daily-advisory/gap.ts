@@ -5,6 +5,7 @@
 // violation; "observed consistent" is an observed match, never a pass; missing evidence is not a
 // defect. Only fixed vocabulary and plan-declared safe relative paths (bounded) are emitted.
 import type { PlanStructure } from "./classify";
+import type { DeclaredTask } from "./review";
 import type { PlanAc, PlanTask, PlanTasks } from "./plan-tasks";
 
 export type GapClassification =
@@ -32,6 +33,43 @@ export type GapEntry = Readonly<{
   details?: readonly string[];
 }>;
 
+export type ReviewObservation = Readonly<{
+  declaredTask: DeclaredTask;
+  declaredPlan: string | null;
+  reported: "ISSUES" | "COMPLIANT" | "CANNOT_VERIFY";
+  cannotVerify: boolean;
+}>;
+
+export type ReviewNotAdopted = Readonly<{
+  failedOrIncomplete: number;
+  noVerdict: number;
+  ambiguous: number;
+  unattributed: number;
+  lateOrDuplicate: number;
+  limit: number;
+}>;
+
+export type ReviewIncompleteCause = "LIMIT" | "STREAM_ENDED" | "CORRELATION_CONFLICT";
+
+export type ReviewEvidence = Readonly<{
+  adopted: readonly ReviewObservation[];
+  notAdopted: ReviewNotAdopted;
+  incomplete: readonly ReviewIncompleteCause[];
+}>;
+
+export const EMPTY_REVIEW_EVIDENCE: ReviewEvidence = Object.freeze({
+  adopted: Object.freeze([]) as readonly ReviewObservation[],
+  notAdopted: Object.freeze({
+    failedOrIncomplete: 0,
+    noVerdict: 0,
+    ambiguous: 0,
+    unattributed: 0,
+    lateOrDuplicate: 0,
+    limit: 0,
+  }),
+  incomplete: Object.freeze([]) as readonly ReviewIncompleteCause[],
+});
+
 export type GapInput = Readonly<{
   /** Candidate plan state; only SINGLE allows plan-relative diagnostics. */
   planStatus: "SINGLE" | "NONE" | "AMBIGUOUS" | "INCOMPLETE";
@@ -44,6 +82,8 @@ export type GapInput = Readonly<{
   testObservation: "NOT_OBSERVED" | "OBSERVED";
   /** Per-task plan declarations; only used when planStatus is SINGLE. Omitted is the same as null. */
   tasks?: PlanTasks | null;
+  /** Observed Superpowers reviewer reports; omitted/null/empty keeps the fixed GAP-05 output. */
+  reviews?: ReviewEvidence | null;
 }>;
 
 export const GAP_PATH_LIMIT = 5;
@@ -280,6 +320,117 @@ function acEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEn
   return { ...base, ...(reasonCode !== undefined ? { reasonCode } : {}), details };
 }
 
+const REVIEW_ADVISORY_BASE =
+  "Reviewer reports are observed, not judged by Justice; the reviewer is an LLM and may be wrong; a later fix may already resolve a reported issue.";
+
+const INCOMPLETE_LABEL: Readonly<Record<ReviewIncompleteCause, string>> = {
+  LIMIT: "limit reached",
+  STREAM_ENDED: "event stream ended",
+  CORRELATION_CONFLICT: "correlation conflict",
+};
+const INCOMPLETE_ORDER: readonly ReviewIncompleteCause[] = ["LIMIT", "STREAM_ENDED", "CORRELATION_CONFLICT"];
+
+function planName(planPath: string): string {
+  const base = planPath.slice(planPath.lastIndexOf("/") + 1);
+  return base.endsWith(".md") ? base.slice(0, -3) : base;
+}
+
+function reviewEntry(input: GapInput): GapEntry {
+  const base = {
+    id: "GAP-05",
+    category: "Semantic requirement / design deviation",
+    expected: "Behaviour conforms to requirements and design",
+  } as const;
+  const reviews = input.reviews;
+  const n = reviews?.notAdopted;
+  const notAdoptedTotal =
+    n === undefined
+      ? 0
+      : n.failedOrIncomplete + n.noVerdict + n.ambiguous + n.unattributed + n.lateOrDuplicate + n.limit;
+  if (
+    reviews === undefined ||
+    reviews === null ||
+    n === undefined ||
+    (reviews.adopted.length === 0 && notAdoptedTotal === 0 && reviews.incomplete.length === 0)
+  ) {
+    return {
+      ...base,
+      classification: "NOT_EVALUATED",
+      observed: "Not evaluated",
+      evidenceStatus: "NOT_AVAILABLE",
+      reasonCode: "DETERMINISTIC_EVIDENCE_INSUFFICIENT",
+      advisory: "Semantic conformance cannot be judged from deterministic evidence; use human review.",
+    };
+  }
+  const candidate =
+    input.planStatus === "SINGLE" && input.planPath !== undefined ? planName(input.planPath) : null;
+  const lines: string[] = [];
+  reviews.adopted.slice(0, GAP_TASK_LIMIT).forEach((r, i) => {
+    const task = typeof r.declaredTask === "number" ? String(r.declaredTask) : "UNKNOWN";
+    let plan: string;
+    if (candidate === null || r.declaredPlan === null) plan = "UNKNOWN";
+    else if (r.declaredPlan === candidate) plan = "MATCHES_CANDIDATE";
+    else plan = "DIFFERS";
+    lines.push(
+      clip(
+        `review ${i + 1}: task=${task} (declared), plan=${plan} (declared), reported=${r.reported}` +
+          (r.cannotVerify ? ", cannotVerify" : ""),
+      ),
+    );
+  });
+  if (reviews.adopted.length > GAP_TASK_LIMIT) {
+    lines.push(clip(`${reviews.adopted.length - GAP_TASK_LIMIT} more reviews omitted`));
+  }
+  if (notAdoptedTotal > 0) {
+    lines.push(
+      clip(
+        `not adopted: failed/incomplete=${n.failedOrIncomplete}, no verdict=${n.noVerdict}, ` +
+          `ambiguous=${n.ambiguous}, unattributed=${n.unattributed}, ` +
+          `late/duplicate=${n.lateOrDuplicate}, limit=${n.limit}`,
+      ),
+    );
+  }
+  if (reviews.incomplete.length > 0) {
+    const causes = INCOMPLETE_ORDER.filter((c) => reviews.incomplete.includes(c))
+      .map((c) => INCOMPLETE_LABEL[c])
+      .join("; ");
+    lines.push(clip(`review observation incomplete (${causes})`));
+  }
+  const details = Object.freeze(lines);
+  const issues = reviews.adopted.filter((r) => r.reported === "ISSUES").length;
+  if (issues > 0) {
+    return {
+      ...base,
+      classification: "OBSERVED_GAP",
+      observed: `A Superpowers reviewer reported spec-compliance issues (${issues} of ${reviews.adopted.length} adopted reviews)`,
+      evidenceStatus: "OBSERVED",
+      reasonCode: "REVIEWER_REPORTED_GAP",
+      advisory: `${REVIEW_ADVISORY_BASE} Check the reviewer's findings in the session.`,
+      details,
+    };
+  }
+  if (reviews.adopted.length > 0) {
+    return {
+      ...base,
+      classification: "NOT_EVALUATED",
+      observed: `No reviewer-reported spec-compliance issue observed (${reviews.adopted.length} adopted reviews)`,
+      evidenceStatus: "INSUFFICIENT",
+      reasonCode: "REVIEWER_REPORTED_NO_GAP",
+      advisory: `${REVIEW_ADVISORY_BASE} A compliant report is not a pass or a conformance guarantee.`,
+      details,
+    };
+  }
+  return {
+    ...base,
+    classification: "NOT_EVALUATED",
+    observed: "Not evaluated",
+    evidenceStatus: "INSUFFICIENT",
+    reasonCode: "REVIEW_RESULT_UNAVAILABLE",
+    advisory: REVIEW_ADVISORY_BASE,
+    details,
+  };
+}
+
 /** Builds the fixed five-entry GAP analysis. Never throws; total over its input. */
 export function buildGapAnalysis(input: GapInput): ReadonlyArray<GapEntry> {
   const reference: Pick<GapEntry, "reference"> =
@@ -314,15 +465,6 @@ export function buildGapAnalysis(input: GapInput): ReadonlyArray<GapEntry> {
           : ""),
       ...(gap04Details.length > 0 ? { details: gap04Details } : {}),
     }),
-    Object.freeze<GapEntry>({
-      id: "GAP-05",
-      category: "Semantic requirement / design deviation",
-      classification: "NOT_EVALUATED",
-      expected: "Behaviour conforms to requirements and design",
-      observed: "Not evaluated",
-      evidenceStatus: "NOT_AVAILABLE",
-      reasonCode: "DETERMINISTIC_EVIDENCE_INSUFFICIENT",
-      advisory: "Semantic conformance cannot be judged from deterministic evidence; use human review.",
-    }),
+    Object.freeze<GapEntry>(reviewEntry(input)),
   ]);
 }

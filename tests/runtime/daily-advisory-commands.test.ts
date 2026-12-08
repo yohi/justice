@@ -29,6 +29,8 @@ type Harness = {
     turnOn: ReturnType<typeof vi.spyOn>;
     turnOff: ReturnType<typeof vi.spyOn>;
     observe: ReturnType<typeof vi.spyOn>;
+    observeInbox: ReturnType<typeof vi.spyOn>;
+    setReviewObservation: ReturnType<typeof vi.spyOn>;
   };
   gitSnapshot: ReturnType<typeof vi.fn<AdvisoryGitPort["snapshot"]>>;
   readPlan: ReturnType<typeof vi.fn<(p: string, s: AbortSignal) => Promise<string | null>>>;
@@ -49,6 +51,7 @@ function setup(
     directory?: string;
     /** Git worktree root reported by the git port; `null` = unavailable. Defaults to `DIR`. */
     root?: string | null;
+    event?: AdvisoryServiceContext["event"];
   } = {},
 ): Harness {
   const rpc: { execute?: RpcExecute } = {};
@@ -61,6 +64,8 @@ function setup(
     turnOn: vi.spyOn(sessions, "turnOn"),
     turnOff: vi.spyOn(sessions, "turnOff"),
     observe: vi.spyOn(sessions, "observe"),
+    observeInbox: vi.spyOn(sessions, "observeInbox"),
+    setReviewObservation: vi.spyOn(sessions, "setReviewObservation"),
   };
   const gitSnapshot = vi.fn<AdvisoryGitPort["snapshot"]>(
     opts.git ?? (async (): Promise<GitSnapshot> => okGit()),
@@ -76,6 +81,7 @@ function setup(
     worktreeRoot: async (): Promise<string | null> => root,
   };
   const context: AdvisoryServiceContext = {
+    ...(opts.event === undefined ? {} : { event: opts.event }),
     rpc: {
       register: async (_definition, handlers) => {
         if (opts.registerThrows) throw new Error("register failed");
@@ -1047,5 +1053,209 @@ describe("registerAdvisoryService", () => {
     await expect(registration.dispose()).resolves.toBeUndefined();
 
     expect(t.disposals).toEqual(["execute.after", "execute.before", "rpc"]);
+  });
+});
+
+describe("GAP-05 inbox subscription lifecycle", () => {
+  const ISSUES = "### Spec Compliance\n- ❌ Issues found: z";
+  const SUB_INPUT = {
+    agent: "general",
+    description: "Review Task 1 (spec + quality)",
+    prompt: "## Part 1: Spec Compliance\nRead the task brief: .superpowers/sdd/p/task-1-brief.md",
+  };
+
+  type Queue = {
+    event: NonNullable<AdvisoryServiceContext["event"]>;
+    push: (ev: unknown) => void;
+    end: () => void;
+    fail: (err: Error) => void;
+    calls: Array<{ types: readonly string[]; signal: AbortSignal }>;
+  };
+
+  function queue(): Queue {
+    const items: unknown[] = [];
+    let waiter: ((r: IteratorResult<unknown>) => void) | undefined;
+    let rejecter: ((e: Error) => void) | undefined;
+    let closed = false;
+    const calls: Queue["calls"] = [];
+    const wake = (): void => {
+      if (waiter === undefined) return;
+      if (items.length > 0) {
+        const w = waiter;
+        waiter = undefined;
+        rejecter = undefined;
+        w({ value: items.shift(), done: false });
+      } else if (closed) {
+        const w = waiter;
+        waiter = undefined;
+        rejecter = undefined;
+        w({ value: undefined, done: true });
+      }
+    };
+    const event: Queue["event"] = {
+      subscribe: (options) => {
+        calls.push({ types: options.types, signal: options.signal });
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: (): Promise<IteratorResult<unknown>> =>
+              new Promise((resolve, reject) => {
+                waiter = resolve;
+                rejecter = reject;
+                wake();
+              }),
+          }),
+        };
+      },
+    };
+    return {
+      event,
+      calls,
+      push: (ev) => {
+        items.push(ev);
+        wake();
+      },
+      end: () => {
+        closed = true;
+        wake();
+      },
+      fail: (err) => {
+        const r = rejecter;
+        waiter = undefined;
+        rejecter = undefined;
+        r?.(err);
+      },
+    };
+  }
+
+  const tick = async (): Promise<void> => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  const subCall = async (t: Harness, sid: string, id: string, child: string): Promise<void> => {
+    const base = { tool: "subagent", sessionID: sid, messageID: "m1", id, input: SUB_INPUT };
+    await t.hooks.get("execute.before")?.(base);
+    await t.hooks.get("execute.after")?.({
+      ...base,
+      status: "completed",
+      result: { output: { sessionID: child, status: "running", output: "bg" } },
+    });
+  };
+
+  const delivery = (sid: string, inboxID: string, child: string): unknown => ({
+    type: "session.inbox.enqueued",
+    data: {
+      sessionID: sid,
+      inboxID,
+      item: {
+        type: "synthetic",
+        payload: {
+          text: `<subagent sessionID="${child}" state="completed" description="d">\n${ISSUES}\n</subagent>`,
+          metadata: { source: "subagent", childID: child, agent: "General", state: "completed" },
+        },
+      },
+    },
+  });
+
+  const reportText = async (t: Harness, sid: string): Promise<string> => {
+    await t.run("justice-report", sid);
+    return t.last();
+  };
+
+  it("subscribes to inbox events and forwards their data", async () => {
+    const q = queue();
+    const t = setup({ event: q.event });
+    await registerAdvisoryService(t.context, t.deps);
+    expect(q.calls).toHaveLength(1);
+    expect(q.calls[0]?.types).toEqual(["session.inbox.enqueued"]);
+    expect(t.spies.setReviewObservation).toHaveBeenCalledWith("ACTIVE");
+    const ev = delivery("A", "i1", "ses_1") as { data: unknown };
+    q.push(ev);
+    q.push({ type: "session.tool.success", data: { x: 1 } });
+    await tick();
+    expect(t.spies.observeInbox).toHaveBeenCalledTimes(1);
+    expect(t.spies.observeInbox).toHaveBeenCalledWith(ev.data);
+  });
+
+  it("keeps GAP-05 unchanged without an event domain", async () => {
+    const t = setup();
+    await registerAdvisoryService(t.context, t.deps);
+    await t.run("justice-on", "A");
+    for (let i = 0; i < 65; i += 1) await subCall(t, "A", `c${i}`, `ses_${i}`);
+    const text = await reportText(t, "A");
+    expect(text).toContain("[GAP-05] NOT_EVALUATED");
+    expect(text).not.toContain("review observation incomplete");
+    expect(t.spies.setReviewObservation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["subscribe throws", { subscribe: (): unknown => { throw new Error("nope"); } }],
+    ["non-iterable result", { subscribe: (): unknown => ({}) }],
+  ])("keeps GAP-05 unchanged when %s", async (_name, event) => {
+    const t = setup({ event: event as AdvisoryServiceContext["event"] });
+    const reg = await registerAdvisoryService(t.context, t.deps);
+    await t.run("justice-on", "A");
+    for (let i = 0; i < 65; i += 1) await subCall(t, "A", `c${i}`, `ses_${i}`);
+    const text = await reportText(t, "A");
+    expect(text).toContain("[GAP-05] NOT_EVALUATED");
+    expect(text).not.toContain("review observation incomplete");
+    expect(t.spies.setReviewObservation).not.toHaveBeenCalled();
+    await reg.dispose();
+    expect(t.spies.setReviewObservation).not.toHaveBeenCalled();
+  });
+
+  it("marks stream end without dropping adopted reviews", async () => {
+    const q = queue();
+    const t = setup({ event: q.event });
+    await registerAdvisoryService(t.context, t.deps);
+    await t.run("justice-on", "A");
+    await t.run("justice-on", "B");
+    await subCall(t, "A", "c1", "ses_1");
+    q.push(delivery("A", "i1", "ses_1"));
+    await tick();
+    await subCall(t, "B", "c2", "ses_2");
+    q.end();
+    await tick();
+    const a = await reportText(t, "A");
+    expect(a).toContain("[GAP-05] OBSERVED_GAP");
+    expect(a).toContain("review observation incomplete (event stream ended)");
+    expect(a).not.toContain("limit reached");
+    const b = await reportText(t, "B");
+    expect(b).toContain("REVIEW_RESULT_UNAVAILABLE");
+    expect(b).toContain("review observation incomplete (event stream ended)");
+    expect(b).not.toContain("limit reached");
+  });
+
+  it("treats iteration failure as stream end", async () => {
+    const q = queue();
+    const t = setup({ event: q.event });
+    await registerAdvisoryService(t.context, t.deps);
+    await t.run("justice-on", "A");
+    await subCall(t, "A", "c1", "ses_1");
+    q.push(delivery("A", "i1", "ses_1"));
+    await tick();
+    q.fail(new Error("x"));
+    await tick();
+    const text = await reportText(t, "A");
+    expect(text).toContain("[GAP-05] OBSERVED_GAP");
+    expect(text).toContain("review observation incomplete (event stream ended)");
+    expect(t.outcomes[t.outcomes.length - 1]).toBe("OK");
+    await t.run("justice-status", "A");
+    expect(t.outcomes[t.outcomes.length - 1]).toBe("OK");
+    expect(t.last()).not.toBe("");
+  });
+
+  it("stops observation on dispose", async () => {
+    const q = queue();
+    const t = setup({ event: q.event });
+    const reg = await registerAdvisoryService(t.context, t.deps);
+    await t.run("justice-on", "A");
+    await subCall(t, "A", "c1", "ses_1");
+    await reg.dispose();
+    expect(q.calls[0]?.signal.aborted).toBe(true);
+    expect(t.spies.setReviewObservation).toHaveBeenCalledWith("STOPPED");
+    q.push(delivery("A", "i1", "ses_1"));
+    await tick();
+    expect(t.sessions.snapshot("A")?.reviews.adopted).toEqual([]);
+    await expect(reg.dispose()).resolves.toBeUndefined();
   });
 });

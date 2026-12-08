@@ -454,6 +454,7 @@ export function buildAdvisoryReport(
     attribution: attributable ? "ATTRIBUTED" : "UNKNOWN",
     touched,
     testObservation: tests.length === 0 ? "NOT_OBSERVED" : "OBSERVED",
+    reviews: snapshot.reviews,
   });
 
   return Object.freeze({
