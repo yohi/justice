@@ -1261,6 +1261,47 @@ describe("GAP-05 reviewer delivery observation", () => {
     expect(R(s).notAdopted.lateOrDuplicate).toBe(0);
   });
 
+  it("counts a Review call that collides with a non-Review owner", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1", subInput("Implement"));
+    sub(s, "a", "c2", "ses_1");
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+  });
+
+  it("does not double count a collision on a CLOSED Review child by a non-Review call", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1", "no verdict here");
+    expect(R(s).adopted).toEqual([]);
+    const before1 = R(s).notAdopted.ambiguous;
+    sub(s, "a", "c2", "ses_1", subInput("Implement"));
+    expect(R(s).notAdopted.ambiguous).toBe(before1);
+    expect(R(s).adopted).toEqual([]);
+  });
+
+  it("counts a Review call that collides with a CLOSED Review child exactly once", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1", "no verdict here");
+    const before1 = R(s).notAdopted.ambiguous;
+    sub(s, "a", "c2", "ses_1");
+    expect(R(s).notAdopted.ambiguous).toBe(before1 + 1);
+  });
+
+  it("applies follow-up invalidation even when the call table is full", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    for (let i = 0; i < REVIEW_CALL_CAP - 1; i += 1) sub(s, "a", `x${i}`, `ses_x${i}`, subInput("Implement"));
+    before(s, "a", "f1", subInput(PROMPT, { sessionID: "ses_1" }));
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+    expect(R(s).incomplete).toContain("LIMIT");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+  });
+
   it("stops adoption and settles pending on STOPPED", () => {
     const s = active();
     before(s, "a", "c1");

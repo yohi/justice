@@ -274,7 +274,8 @@ function observeSubagentAfter(review: ReviewState, callId: string, payload: Reco
     // Host contract: a call without sessionID always creates a new child.
     if (existing.state === "ADOPTED") {
       review.incomplete.add("CORRELATION_CONFLICT");
-    } else if (existing.state !== "AMBIGUOUS" && isReviewOwner(review, existing)) {
+    } else if ((existing.state === "AWAITING" && isReviewOwner(review, existing)) || call.specReview) {
+      // Count at most once per collision, only when a Review call is lost.
       review.counters.ambiguous += 1;
     }
     existing.state = "AMBIGUOUS";

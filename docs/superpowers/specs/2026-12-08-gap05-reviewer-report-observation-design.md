@@ -101,7 +101,7 @@ AFTER で、payload 最上位の `status === "completed"`（2026-12-08 実機確
 | 呼出し | 子結合の現状 | 結果 |
 |---|---|---|
 | 初回（`followUp` 偽） | 未結合 | 子結合を作成し `AWAITING`、所有呼出し = この呼出し。pending に同じ子 ID があれば §6.4 で解消。 |
-| 初回 | 既に別呼出しが所有（状態問わず） | Host 契約上は起きない（`sessionID` なしの `subagent` は必ず新しい子を作る）。子結合を `AMBIGUOUS` にし、以後その子の配送を採用しない。子結合が `ADOPTED` 以外で所有呼出しが Review なら `ambiguous` +1（不完全原因は記録しない）。子結合が `ADOPTED` の場合に限り、**採用済み Review は取り消さず保持し**、不完全原因 `CORRELATION_CONFLICT` を記録する（`ambiguous` は増やさない）。 |
+| 初回 | 既に別呼出しが所有（状態問わず） | Host 契約上は起きない（`sessionID` なしの `subagent` は必ず新しい子を作る）。子結合を `AMBIGUOUS` にし、以後その子の配送を採用しない。子結合が `ADOPTED` 以外の場合、`ambiguous` はこの衝突につき最大 1 回だけ、衝突で Review 呼出しが失われるときに限り +1 する（既存結合が `AWAITING` で所有呼出しが Review、または今回の呼出しが Review のとき。計上済みの `CLOSED` / `AMBIGUOUS` の Review 子は再計上しない。不完全原因は記録しない）。子結合が `ADOPTED` の場合に限り、**採用済み Review は取り消さず保持し**、不完全原因 `CORRELATION_CONFLICT` を記録する（`ambiguous` は増やさない）。 |
 | follow-up | 子 ID が `input.sessionID` と一致 | 子結合は BEFORE 時の規則（§6.1）以外で変更しない。 |
 | follow-up | 子 ID が `input.sessionID` と不一致 | 異常として呼出しを `CLOSED`。子結合は変更しない。 |
 
@@ -135,7 +135,7 @@ Runtime（`observeInbox`）は次の順で処理する。前段で除外され�
 | 所有呼出しが Review でない | 子結合を `CLOSED`（以後の配送も黙って破棄） | なし |
 | `AWAITING`（Review） | 判定を適用し、子結合を `ADOPTED` または `CLOSED` にする（下表） | 下表 |
 | `ADOPTED` / `CLOSED`（Review） | 採用しない（follow-up ラウンドの配送もここに来る） | `lateOrDuplicate` +1 |
-| `AMBIGUOUS` | 採用しない | なし（`AMBIGUOUS` 化の時点で 1 回だけ計上済み） |
+| `AMBIGUOUS` | 採用しない | なし（`AMBIGUOUS` 化の時点、すなわち §6.1 / §6.2 の衝突イベントで最大 1 回だけ計上済み） |
 
 判定の適用:
 
@@ -221,7 +221,7 @@ Epoch 状態に追加するもの（すべてメモリ内、OFF/再 ON で破棄
 | 不採用カウンタ | 6 種の整数 | — |
 | 不完全原因 | `LIMIT` / `STREAM_ENDED` / `CORRELATION_CONFLICT` の集合 | 3 |
 
-呼出し表が上限に達した後の新規呼出しは登録せず `LIMIT` を記録する（その子の配送は pending → `unattributed`）。Reviewer 本文、prompt、description の全文、子 Session の内容は保持・永続化・ログ出力しない。
+呼出し表が上限に達した後の新規呼出しは登録せず `LIMIT` を記録する（その子の配送は pending → `unattributed`）。§6.1 の follow-up 無効化（既存の子結合の `AWAITING` → `AMBIGUOUS`）は呼出し表が満杯でも適用され、新規呼出しの登録省略と `LIMIT` 記録より前に行われる。Reviewer 本文、prompt、description の全文、子 Session の内容は保持・永続化・ログ出力しない。
 
 ## 8. Lifecycle と境界
 

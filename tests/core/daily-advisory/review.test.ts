@@ -81,7 +81,7 @@ describe("daily-advisory review parsing", () => {
   it("parseSubagentDelivery returns the verdict of a completed delivery", () => {
     expect(parseSubagentDelivery(item(wrap("ses_c", "### Spec Compliance\n- ❌ Issues found: z"))))
       .toEqual({ childId: "ses_c", outcome: { kind: "VERDICT", verdict: "ISSUES_REPORTED", cannotVerify: false } });
-    expect(kind(item(wrap("ses_c", "### Spec Compliance\r\n- ✅ Spec compliant").replace(/\n/g, "\r\n")))).toBe("VERDICT");
+    expect(kind(item(wrap("ses_c", "### Spec Compliance\n- ✅ Spec compliant").replace(/\n/g, "\r\n")))).toBe("VERDICT");
   });
   it("parseSubagentDelivery applies the documented precedence (R09-R11, R21, R22)", () => {
     expect(kind(item("x".repeat(REVIEW_TEXT_MAX + 1), { state: "error" }))).toBe("FAILED_OR_INCOMPLETE");
