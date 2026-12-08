@@ -104,6 +104,18 @@ Each ON rereads layers. [Loader](src/runtime/s4-model-config/loader.ts) rejects 
 
 ON fixes immutable snapshot/profile/revision; edits do not update it. Failed ON leaves OFF, not old snapshot. OFF stops future injection; prior history remains. Context injection checks current session identity/generation and supplies bounded guidance to parent agent. No dispatch, native model overwrite, automatic retry, quota enforcement or native application. The [authority boundary](src/runtime/s4-authority-boundary.ts) is unwired; no agent-resistant human authority is established.
 
+## Model Preset
+
+Model Presets are opt-in (`options.presets`, default OFF, read once at registration) and independent of S4, Daily and Strict Assurance. [Core](src/core/model-preset/), [runtime](src/runtime/model-preset-plugin.ts). Details: [configuration](docs/configuration.md#model-preset-configuration), [model selection](docs/model-selection.md#model-presets), [Phase 0 spike](docs/spikes/2026-12-model-preset-context-hook.md).
+
+- Eligibility: matching uses the model id only (case-sensitive, exact); the Host providerID is never a selection criterion. Exact (id and variant) beats Family (id, any variant); same-tier conflicts are rejected; a disabled preset never falls back. A matching id does not authenticate the model or provider. Workspace-scoped locations are excluded (Phase 1 permission `LIMITED_NO_WORKSPACE`).
+- Marker: the first line is `[justice-model-preset id=<id> rev=<revision>]`. Changing a preset text requires a revision bump.
+- Cap: marker line, newline and body total at most 1,500 characters, separate from the 8,192 S4 guidance characters.
+- No authority effect: guidance only; no change to authority, permission, model or effort.
+- Fail-open: configuration, matching or hook errors add no preset and never fail the session.
+- Visibility: Model Manager shows preset state read-only; the observed model is labeled as last observed; the snapshot carries no preset text.
+- Evidence: all built-in presets are `hypothesis`; quality and token effect is `NOT_MEASURED`.
+
 ## Model Manager
 
 /justice-model requires a selected session; no home session creation or arbitrary path. Server validates identity and reads fixed files. Opening does not activate S4. Draft is transient, bounded and scoped to one layer. Structured JSONC range edits preserve unrelated bytes/comments; preview checks revision, parser, schema and resolver, and compiles only if native facts available. COMPILED and SKIPPED are distinct.

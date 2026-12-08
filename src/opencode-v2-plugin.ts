@@ -19,6 +19,7 @@ import {
 } from "./runtime/daily-advisory-commands";
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
+import { registerModelPresetPlugin, type ModelPresetPlugin } from "./runtime/model-preset-plugin";
 import { registerS4Plugin } from "./runtime/s4-plugin";
 import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
 
@@ -343,9 +344,17 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         } catch {
           // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
         }
+        // Model Preset is an independent context hook (default OFF, fail-open); registered before S4.
+        let preset: ModelPresetPlugin | undefined;
+        try {
+          preset = await registerModelPresetPlugin(context as unknown as Parameters<typeof registerModelPresetPlugin>[0]);
+        } catch {
+          // fail-open: presets stay unavailable; S4/Daily/review are unaffected.
+        }
         let s4: { dispose(): Promise<void> } | undefined;
         try {
           s4 = await registerS4Plugin(context, {
+            ...(preset === undefined ? {} : { presetSnapshot: preset.snapshotOf }),
             version: JUSTICE_PLUGIN_VERSION,
             isSessionNotFound: isSessionNotFoundError,
             ...(deps.s4ConfigReadPort === undefined ? {} : { configReadPort: deps.s4ConfigReadPort }),
@@ -354,6 +363,11 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           // S4 is independent and fail-open.
         }
         return async (): Promise<void> => {
+          try {
+            await preset?.dispose();
+          } catch {
+            /* fail-open */
+          }
           try {
             await s4?.dispose();
           } catch {

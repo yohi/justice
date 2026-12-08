@@ -9,6 +9,7 @@ import {
   createModelConfigManager,
   parseManagerRequest,
   parseManagerResponse,
+  sanitizePresetSnapshot,
   type ManagerDeps,
   type ManagerResponse,
 } from "../../src/runtime/s4-model-config/manager-rpc";
@@ -610,6 +611,151 @@ describe("save", () => {
       h.dispose();
       expect(await h.handle({ ...REQ, op: "save", token })).toEqual({ outcome: "UNAVAILABLE", reason: "DISPOSED" });
       expect(save).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("Model Preset visibility (MP-05)", () => {
+  const snap = (over: Record<string, unknown> = {}, decision: Record<string, unknown> = {}): unknown => ({
+    plugin: "ENABLED",
+    enabled: true,
+    lastDecision: {
+      state: "APPLIED",
+      observedModel: { providerID: "openai", id: "gpt-6.2-sol", variant: "high" },
+      presetId: "gpt-6.2-sol",
+      presetRevision: "1",
+      matchBasis: "EXACT",
+      addedChars: 120,
+      addedBytes: 130,
+      ...decision,
+    },
+    ...over,
+  });
+  const withPresets = (value: () => unknown) => setup(undefined, { presetSnapshot: vi.fn(value) });
+
+  it("omits presets without a presetSnapshot dep", async () => {
+    const data = await readOk(setup());
+    expect("presets" in data).toBe(false);
+  });
+
+  it("includes an AVAILABLE snapshot", async () => {
+    const data = await readOk(withPresets(() => snap()));
+    expect(data.presets).toEqual({ status: "AVAILABLE", snapshot: snap() });
+    expect(JSON.stringify(data.presets)).not.toContain("Justice");
+  });
+
+  it("tolerates a missing providerID", async () => {
+    const data = await readOk(withPresets(() => snap({}, { observedModel: { id: "gpt-6.2-sol" } })));
+    expect(data.presets).toMatchObject({ status: "AVAILABLE", snapshot: { lastDecision: { observedModel: { id: "gpt-6.2-sol" } } } });
+  });
+
+  it.each([
+    ["throwing provider", () => { throw new Error("boom"); }],
+    ["non-object", () => "nope"],
+    ["invalid plugin enum", () => snap({ plugin: "WEIRD" })],
+    ["invalid decision enum", () => snap({}, { state: "WEIRD" })],
+    ["negative count", () => snap({}, { addedChars: -1 })],
+    ["fractional count", () => snap({}, { addedBytes: 1.5 })],
+  ])("%s yields UNAVAILABLE and the read stays OK", async (_name, value) => {
+    const data = await readOk(withPresets(value));
+    expect(data.presets).toEqual({ status: "UNAVAILABLE" });
+    expect(data.format).toBeDefined();
+  });
+
+  it("forwards valid unknownDisabled ids, drops invalid ones, caps at 64 and accepts snapshots without the field", async () => {
+    const many = Array.from({ length: 70 }, (_, i) => `id-${i}`);
+    const data = await readOk(withPresets(() => snap({ unknownDisabled: ["gpt-6-luna", "bad id!", 3, ...many] })));
+    const view = data.presets as { snapshot: { unknownDisabled?: string[] } };
+    expect(view.snapshot.unknownDisabled).toHaveLength(64);
+    expect(view.snapshot.unknownDisabled?.[0]).toBe("gpt-6-luna");
+    expect(view.snapshot.unknownDisabled).not.toContain("bad id!");
+    const none = await readOk(withPresets(() => snap({ unknownDisabled: "nope" })));
+    expect(none.presets).toMatchObject({ status: "AVAILABLE" });
+    expect("unknownDisabled" in (none.presets as { snapshot: object }).snapshot).toBe(false);
+    const old = await readOk(withPresets(() => snap()));
+    expect("unknownDisabled" in (old.presets as { snapshot: object }).snapshot).toBe(false);
+  });
+
+  it("omits identifiers outside the vocabulary", async () => {
+    const data = await readOk(withPresets(() => snap({}, { observedModel: { providerID: "p", id: "x".repeat(300) }, presetId: "bad id!" })));
+    expect(data.presets?.status).toBe("AVAILABLE");
+    const decision = (data.presets as { snapshot: { lastDecision: Record<string, unknown> } }).snapshot.lastDecision;
+    expect(decision.observedModel).toBeUndefined();
+    expect(decision.presetId).toBeUndefined();
+    expect(decision.state).toBe("APPLIED");
+  });
+
+  it("keeps residualMarker only when true", () => {
+    expect(sanitizePresetSnapshot(snap({}, { residualMarker: true }))?.lastDecision.residualMarker).toBe(true);
+    expect(sanitizePresetSnapshot(snap({}, { residualMarker: "yes" }))?.lastDecision.residualMarker).toBeUndefined();
+    expect(sanitizePresetSnapshot(snap({}, { residualMarker: false }))?.lastDecision.residualMarker).toBeUndefined();
+  });
+
+  it("does not call presetSnapshot when session validation fails", async () => {
+    const presetSnapshot = vi.fn(() => snap());
+    const h = setup(undefined, { presetSnapshot, getSession: async () => ({ id: "other", projectID: "project", location: { directory: DIR } }) });
+    expect(await h.handle({ ...REQ, op: "read" })).toMatchObject({ outcome: "REJECTED", reason: "SESSION_MISMATCH" });
+    expect(presetSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("parseManagerResponse accepts read with and without presets", () => {
+    const base = { outcome: "OK", data: { kind: "read" } };
+    expect(parseManagerResponse(base)).not.toBeNull();
+    expect(parseManagerResponse({ ...base, data: { kind: "read", presets: { status: "UNAVAILABLE" } } })).not.toBeNull();
+  });
+
+  describe("size degradation", () => {
+    const sized = (gap: number, value: () => unknown) => {
+      // Alias id sizes are tuned so the base read lands `gap` bytes under the limit.
+      const mk = (n: number): Observation => ({
+        format: "NONE",
+        files: { global: "PRESENT", project: "ABSENT" },
+        layers: { global: { modelAliases: { ["a".repeat(n)]: { model: "p/small" } } } as unknown as RawLayer },
+      } as Observation);
+      return { mk, run: async (n: number) => {
+        const h = setup(undefined, { presetSnapshot: vi.fn(value) }, (base) => ({ ...base, observe: async () => mk(n) }));
+        return h.handle({ ...REQ, op: "read" });
+      }, gap };
+    };
+    const baseBytes = async (n: number): Promise<number> => {
+      const h = setup(undefined, {}, (base) => ({ ...base, observe: async () => sized(0, () => 0).mk(n) }));
+      const r = await h.handle({ ...REQ, op: "read" });
+      return r.outcome === "OK" ? Buffer.byteLength(JSON.stringify(r), "utf8") : Number.POSITIVE_INFINITY;
+    };
+    const find = async (headroom: number): Promise<number> => {
+      // alias ids are bounded elsewhere; use a linear estimate then adjust.
+      let n = 1000;
+      for (let i = 0; i < 40; i++) {
+        const b = await baseBytes(n);
+        const delta = MODEL_CONFIG_MAX_RESPONSE_BYTES - headroom - b;
+        if (Math.abs(delta) <= 2 && Number.isFinite(b)) return n;
+        n = Math.max(1, n + Math.trunc(delta / 3));
+      }
+      throw new Error("fixture search failed");
+    };
+    const availableBytes = Buffer.byteLength(JSON.stringify({ status: "AVAILABLE", snapshot: sanitizePresetSnapshot(snap()) }), "utf8") + ',"presets":'.length;
+    const unavailableBytes = Buffer.byteLength(JSON.stringify({ status: "UNAVAILABLE" }), "utf8") + ',"presets":'.length;
+
+    it("keeps AVAILABLE when it fits", async () => {
+      const r = await sized(0, () => snap()).run(await find(availableBytes + 200));
+      expect(r.data?.kind === "read" && r.data.presets?.status).toBe("AVAILABLE");
+    });
+    it("falls back to UNAVAILABLE when only that fits", async () => {
+      const r = await sized(0, () => snap()).run(await find(Math.floor((availableBytes + unavailableBytes) / 2)));
+      expect(r.outcome).toBe("OK");
+      expect(r.data?.kind === "read" && r.data.presets).toEqual({ status: "UNAVAILABLE" });
+    });
+    it("omits the field when neither fits, keeping outcome OK", async () => {
+      const r = await sized(0, () => snap()).run(await find(5));
+      expect(r.outcome).toBe("OK");
+      expect(r.data?.kind === "read" && "presets" in r.data).toBe(false);
+    });
+    it("leaves an oversized base read unchanged", async () => {
+      const h = setup(undefined, { presetSnapshot: vi.fn(() => snap()) }, (base) => ({
+        ...base,
+        observe: async () => sized(0, () => 0).mk(90_000 * 3),
+      }));
+      expect(await h.handle({ ...REQ, op: "read" })).toEqual({ outcome: "UNAVAILABLE", reason: "RESPONSE_TOO_LARGE" });
     });
   });
 });

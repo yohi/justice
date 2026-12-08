@@ -136,6 +136,55 @@ Group models that consume the same subscription allowance under the same descrip
 
 S4 is advisory and session-scoped. It does not change the parent model, dispatch agents, overwrite native worker models, automatically handle provider errors, measure live quota, enforce spending or install model-specific prompts. Model Manager cannot directly save production configuration. Daily Advisory and Strict Assurance have separate contracts. See [SPEC](../SPEC.md#s4-model-configuration-and-guidance) for the normative boundaries.
 
+## Model Presets
+
+Model Presets are opt-in, Justice-authored guidance that is added to the request context for a recognized model. Configure them with [`options.presets`](configuration.md#model-preset-configuration). They do not select, change or switch models, effort or variants, and they grant no authority or permission.
+
+### Supported presets
+
+Matching uses the model id only (case-sensitive, exact). All built-in entries are family entries (any variant) because Host 2.3.2 reports `variant: "default"`. Model ids were confirmed from the Host 2.3.2 catalog on 2026-12-08. Every preset is at revision 2 with evidence `hypothesis`: the text is general guidance, not model-specific proof. The source URLs come from the research recorded in Issue #451 (2026-12-07). They were not re-fetched or re-verified when the texts were written (2026-12-08); the `referencedAt` value `2026-12-08` is the date the registry cited them, not a date they were inspected.
+
+| Preset id | Matched model id | Sources (listed in Issue #451; not re-fetched during implementation) |
+| --- | --- | --- |
+| `gpt-6` | `gpt-6-luna` | <https://developers.openai.com/api/docs/guides/latest-model>, <https://developers.openai.com/api/docs/guides/reasoning-best-practices>, <https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra> |
+| `gpt-6.2-sol` | `gpt-6.2-sol` | same three OpenAI sources |
+| `kimi-k2.7-code` | `kimi-k2.7-code` | <https://huggingface.co/moonshotai/Kimi-K2.7-Code>, <https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/guides/interaction.md> |
+| `glm-5.3-flash` | `glm-5.3-flash` | <https://docs.z.ai/devpack/resources/best-practice>, <https://huggingface.co/zai-org/GLM-5.3-Flash> |
+| `deepseek-v4.1-flash` | `deepseek-v4.1-flash` | <https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash>, <https://api-docs.deepseek.com/guides/thinking_mode/> |
+
+Claude models whose generation cannot be identified from the id (for example provider-specific `sonnet` or `opus` ids) are intentionally not registered.
+
+Constraint: the same model id can be offered by several providers, and a provider may serve a different model under an identical id. A matching id does not authenticate the model or provider. Use `disabled` to opt out of a preset.
+
+### Behavior and boundaries
+
+- Each preset is a marker line `[justice-model-preset id=<id> rev=<revision>]`, a newline and the body, capped at 1,500 characters in total. The cap is separate from the 8,192 characters of S4 guidance.
+- The text is advisory. User, project and Host instructions win. It changes no authority, permission, model or effort.
+- Failures are fail-open and add no preset.
+- Model Manager shows the preset state read-only. The observed model is labeled as the last observed decision, not the current execution, an S4 recommendation or the native configured model. The snapshot does not contain preset text.
+
+### Revision process
+
+Changing the text of a preset requires bumping its `revision`. The marker carries the revision, so stale and current markers can be told apart. Update the sources and the reference date when the rationale is reassessed.
+
+### Phase 0 permission and excluded paths
+
+The Phase 0 spike on an isolated Host 2.3.2 and a mock provider is recorded in the [spike document](spikes/2026-12-model-preset-context-hook.md). The resulting Phase 1 permission is `LIMITED_NO_WORKSPACE` (Owner rulings R-001 and R-002):
+
+- Model Presets are never registered in a Workspace-scoped location. Workspace is excluded and unsupported.
+- The native fallback is `NOT_APPLICABLE` on Host 2.3.2. This is neither `PROVEN_SAFE` nor generalized to other Host versions or third-party fallbacks.
+- Model replacement is `PROVEN_SAFE`: the preset follows the model of each request.
+
+### Evaluation
+
+The quality and token effect of Model Presets is `NOT_MEASURED`. No claim of improvement is made. To measure it, run a fixed set of representative tasks with the same repository baseline, tools and acceptance conditions, once with presets disabled and once enabled for the same model. Record the accepted result rate, test evidence, rework, wall time and token use (the added preset text is at most 1,500 characters per request). Compare per accepted result, repeat enough runs to see variance, and leave unobservable values unknown.
+
+### Limits
+
+- Claude models are unsupported (not registered).
+- Workspace-scoped locations are unsupported.
+- Matching is by model id only and does not verify provider identity.
+
 ## Evaluating a model in practice
 
 When a choice is uncertain, compare a small set of representative tasks with the same repository baseline, objective, tools and acceptance conditions. Record actual model/variant and billing route where observable, completed deliverable, test evidence, wall time, token use when available, quota change when observable, and rework. Missing measurements remain unknown. Prefer cost or quota per accepted result over raw output-token price or benchmark rank alone.

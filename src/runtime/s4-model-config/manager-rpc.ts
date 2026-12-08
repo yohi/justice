@@ -18,6 +18,7 @@ import type { ConcreteModel, EffectiveConfig } from "../../core/s4-model-config/
 import { CONFIG_LIMITS, type AgentDef, type AliasDef, type CategoryDef, type ConfigReason, type ModelRef, type ModelSpec, type RawLayer, type RequestDef } from "../../core/s4-model-config/schema";
 import { s4IdSchema } from "../../core/s4-registry";
 import type { S4StatusSnapshot } from "../s4-advisory";
+import type { PresetSnapshot } from "../model-preset-plugin";
 import {
   parseDraft,
   type ConfigScope,
@@ -113,6 +114,54 @@ export type CapabilityView = Readonly<{
   globalPolicyEdit: "CONFIRMATION_REQUIRED";
 }>;
 
+/** Read-only Model Preset visibility (MP-05); never carries preset text. */
+export type PresetsView =
+  | Readonly<{ status: "AVAILABLE"; snapshot: PresetSnapshot }>
+  | Readonly<{ status: "UNAVAILABLE" }>;
+
+const PRESET_PLUGIN_STATES = new Set<unknown>(["ENABLED", "DISABLED", "CONFIG_INVALID", "UNSUPPORTED_PATH", "ERROR"]);
+const PRESET_DECISION_STATES = new Set<unknown>([
+  "NOT_OBSERVED", "APPLIED", "DUPLICATE_SKIPPED", "STALE_PRESET_DETECTED", "NO_MATCH", "AMBIGUOUS",
+  "PRESET_DISABLED", "IDENTITY_UNAVAILABLE", "ERROR",
+]);
+const PRESET_UNKNOWN_DISABLED_MAX = 64;
+const nonNegativeInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const presetId = (v: unknown): v is string => typeof v === "string" && s4IdSchema.safeParse(v).success;
+
+/** Validates an untrusted snapshot into a fresh frozen copy; undefined when a required field is invalid. */
+export function sanitizePresetSnapshot(value: unknown): PresetSnapshot | undefined {
+  if (!isRecord(value) || !PRESET_PLUGIN_STATES.has(value.plugin) || typeof value.enabled !== "boolean") return undefined;
+  const d = value.lastDecision;
+  if (!isRecord(d) || !PRESET_DECISION_STATES.has(d.state) || !nonNegativeInt(d.addedChars) || !nonNegativeInt(d.addedBytes)) return undefined;
+  const m = d.observedModel;
+  const observedModel = isRecord(m) && presetId(m.id)
+    ? Object.freeze({
+        ...(presetId(m.providerID) ? { providerID: m.providerID } : {}),
+        id: m.id,
+        ...(presetId(m.variant) ? { variant: m.variant } : {}),
+      })
+    : undefined;
+  const lastDecision = Object.freeze({
+    state: d.state as PresetSnapshot["lastDecision"]["state"],
+    ...(observedModel === undefined ? {} : { observedModel }),
+    ...(presetId(d.presetId) ? { presetId: d.presetId } : {}),
+    ...(presetId(d.presetRevision) ? { presetRevision: d.presetRevision } : {}),
+    ...(d.matchBasis === "EXACT" || d.matchBasis === "FAMILY" ? { matchBasis: d.matchBasis } : {}),
+    ...(d.residualMarker === true ? { residualMarker: true as const } : {}),
+    addedChars: d.addedChars,
+    addedBytes: d.addedBytes,
+  });
+  const unknownDisabled = Array.isArray(value.unknownDisabled)
+    ? value.unknownDisabled.filter(presetId).slice(0, PRESET_UNKNOWN_DISABLED_MAX)
+    : [];
+  return Object.freeze({
+    plugin: value.plugin as PresetSnapshot["plugin"],
+    enabled: value.enabled,
+    ...(unknownDisabled.length === 0 ? {} : { unknownDisabled: Object.freeze(unknownDisabled) }),
+    lastDecision,
+  });
+}
+
 export type ManagerProjection =
   | Readonly<{
       kind: "read";
@@ -132,6 +181,8 @@ export type ManagerProjection =
       /** Always NOT_VERIFIED: configuration never proves what a Native execution used. */
       observedExecutionModel: "NOT_VERIFIED";
       nativeApplication: "NOT_ENABLED";
+      /** Present only when a Model Preset snapshot provider is wired. */
+      presets?: PresetsView;
     }>
   | Readonly<{
       kind: "preview";
@@ -245,6 +296,8 @@ export type ManagerDeps = Readonly<{
   isSessionNotFound?: (error: unknown) => boolean;
   /** Read-only view of the S4 Session snapshot; never activates anything. */
   snapshotOf(sessionID: string): S4StatusSnapshot;
+  /** Optional read-only Model Preset snapshot provider (untrusted output; sanitized). */
+  presetSnapshot?: (sessionID: string) => unknown;
   now?: () => number;
   newToken?: () => string;
   tokenTtlMs?: number;
@@ -512,7 +565,7 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       ...(observed.layers?.global === undefined ? {} : { global: layerView(observed.layers.global) }),
       ...(observed.layers?.project === undefined ? {} : { project: layerView(observed.layers.project) }),
     });
-    return bounded(reply("OK", undefined, Object.freeze({
+    const data = {
       kind: "read" as const,
       capability: capability(),
       format: observed.format,
@@ -528,7 +581,25 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       snapshot: snapshotView(snapshot, observed.revision?.combined),
       observedExecutionModel: "NOT_VERIFIED" as const,
       nativeApplication: "NOT_ENABLED" as const,
-    })));
+    };
+    const base = bounded(reply("OK", undefined, Object.freeze(data)));
+    if (base.outcome !== "OK" || deps.presetSnapshot === undefined) return base;
+    // Degradation order: AVAILABLE -> UNAVAILABLE -> field omitted; presets never turn a fitting read into a failure.
+    let sanitized: PresetSnapshot | undefined;
+    try {
+      sanitized = sanitizePresetSnapshot(deps.presetSnapshot(request.sessionID));
+    } catch {
+      sanitized = undefined;
+    }
+    const candidates: PresetsView[] = [
+      ...(sanitized === undefined ? [] : [Object.freeze({ status: "AVAILABLE" as const, snapshot: sanitized })]),
+      Object.freeze({ status: "UNAVAILABLE" as const }),
+    ];
+    for (const presets of candidates) {
+      const response = bounded(reply("OK", undefined, Object.freeze({ ...data, presets })));
+      if (response.outcome === "OK") return response;
+    }
+    return base;
   }
 
   async function preview(request: Extract<ManagerRequest, { op: "preview" }>, order: number): Promise<ManagerResponse> {
