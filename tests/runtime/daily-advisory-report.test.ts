@@ -1,5 +1,6 @@
 import { extractPlanStructure } from "../../src/core/daily-advisory/classify";
 import { extractPlanTasks } from "../../src/core/daily-advisory/plan-tasks";
+import { EMPTY_REVIEW_EVIDENCE } from "../../src/core/daily-advisory/gap";
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -65,6 +66,7 @@ function snap(over: Partial<EpochSnapshot> & { baseline?: unknown } = {}): Epoch
     planReads: [],
     planObservationIncomplete: false,
     baseline: git("h1", {}),
+    reviews: EMPTY_REVIEW_EVIDENCE,
     ...over,
   };
 }

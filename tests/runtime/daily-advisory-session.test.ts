@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { EMPTY_REVIEW_EVIDENCE, type ReviewEvidence } from "../../src/core/daily-advisory/gap";
 import {
   ADVISORY_BUFFER_CAP,
+  REVIEW_ADOPTED_CAP,
+  REVIEW_CALL_CAP,
+  REVIEW_INBOX_SEEN_CAP,
+  REVIEW_PENDING_CAP,
   createAdvisorySessions,
+  type AdvisorySessions,
 } from "../../src/runtime/daily-advisory-session";
 
 function hook(
@@ -921,5 +927,412 @@ describe("absolute plan read paths are normalized like relative ones", () => {
     read(s, "r1", "/repo/docs/superpowers/specs/../plans/plan.md");
     read(s, "r2", "/repo/docs/superpowers/plans/../specs/design.md");
     expect(s.snapshot("a")?.planReads).toEqual(["/repo/docs/superpowers/plans/plan.md"]);
+  });
+});
+
+describe("GAP-05 reviewer delivery observation", () => {
+  const PROMPT = "## Part 1: Spec Compliance\nRead the task brief: .superpowers/sdd/p/task-1-brief.md";
+  const ISSUES = "### Spec Compliance\n- ❌ Issues found: z";
+  const COMPLIANT = "### Spec Compliance\n- ✅ Spec compliant";
+  const subInput = (prompt = PROMPT, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    agent: "general",
+    description: "Review Task 1 (spec + quality)",
+    prompt,
+    ...extra,
+  });
+  const before = (s: AdvisorySessions, sid: string, id: string, input = subInput()): void => {
+    s.observe(hook(sid, id, { tool: "subagent", input }), "BEFORE");
+  };
+  const after = (
+    s: AdvisorySessions,
+    sid: string,
+    id: string,
+    child: string,
+    input = subInput(),
+  ): void => {
+    s.observe(
+      hook(sid, id, {
+        tool: "subagent",
+        input,
+        status: "completed",
+        result: { output: { sessionID: child, status: "running", output: "bg" } },
+      }),
+      "AFTER",
+    );
+  };
+  const sub = (s: AdvisorySessions, sid: string, id: string, child: string, input = subInput()): void => {
+    before(s, sid, id, input);
+    after(s, sid, id, child, input);
+  };
+  const deliver = (
+    s: AdvisorySessions,
+    sid: string,
+    inboxID: string,
+    child: string,
+    body = ISSUES,
+    state = "completed",
+  ): void => {
+    s.observeInbox({
+      sessionID: sid,
+      inboxID,
+      item: {
+        type: "synthetic",
+        payload: {
+          text: `<subagent sessionID="${child}" state="${state}" description="d">\n${body}\n</subagent>`,
+          metadata: {
+            source: "subagent",
+            childID: child,
+            agent: "General",
+            state: state === "running" ? "completed" : state,
+          },
+        },
+      },
+    });
+  };
+  const active = (): AdvisorySessions => {
+    const s = createAdvisorySessions();
+    s.setReviewObservation("ACTIVE");
+    s.turnOn("a", null);
+    return s;
+  };
+  const R = (s: AdvisorySessions, sid = "a"): ReviewEvidence => {
+    const snap = s.snapshot(sid);
+    if (snap === null) throw new Error(`no snapshot for ${sid}`);
+    return snap.reviews;
+  };
+  const ISSUES_ADOPTED = { declaredTask: 1, declaredPlan: "p", reported: "ISSUES", cannotVerify: false };
+  const adoptOne = (): AdvisorySessions => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    return s;
+  };
+
+  it("DISABLED keeps reviews empty even past the call cap", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", null);
+    for (let i = 0; i < REVIEW_CALL_CAP + 1; i += 1) {
+      sub(s, "a", `c${i}`, `ses_${i}`);
+      deliver(s, "a", `i${i}`, `ses_${i}`);
+    }
+    deliver(s, "a", "orphan", "ses_orphan");
+    expect(R(s)).toEqual(EMPTY_REVIEW_EVIDENCE);
+    // subagent calls are still recorded as ordinary events
+    expect(s.snapshot("a")?.events.length).toBe(REVIEW_CALL_CAP + 1);
+  });
+
+  it("adopts a correlated reviewer verdict", () => {
+    const s = adoptOne();
+    expect(R(s).adopted).toEqual([ISSUES_ADOPTED]);
+    expect(R(s).notAdopted).toEqual(EMPTY_REVIEW_EVIDENCE.notAdopted);
+    expect(R(s).incomplete).toEqual([]);
+    expect(s.snapshot("a")?.events.map((e) => [e.tool, e.kind, e.outcome])).toEqual([
+      ["subagent", "OTHER", "UNKNOWN"],
+    ]);
+  });
+
+  it("maps compliant and cannot-verify reports", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1", COMPLIANT);
+    sub(s, "a", "c2", "ses_2");
+    deliver(s, "a", "i2", "ses_2", "### Spec Compliance\n- ⚠️ Cannot verify from diff: x");
+    expect(R(s).adopted.map((r) => [r.reported, r.cannotVerify])).toEqual([
+      ["COMPLIANT", false],
+      ["CANNOT_VERIFY", true],
+    ]);
+  });
+
+  it("silently drops deliveries of non-review subagents", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1", subInput("Implement Task 1"));
+    deliver(s, "a", "i1", "ses_1");
+    deliver(s, "a", "i2", "ses_1");
+    expect(R(s)).toEqual(EMPTY_REVIEW_EVIDENCE);
+  });
+
+  it("counts failures and missing verdicts", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1", "boom", "error");
+    expect(R(s).notAdopted.failedOrIncomplete).toBe(1);
+    sub(s, "a", "c2", "ses_2");
+    deliver(s, "a", "i2", "ses_2", "Subagent completed without a text response.");
+    expect(R(s).notAdopted.noVerdict).toBe(1);
+    sub(s, "a", "c3", "ses_3");
+    deliver(s, "a", "i3", "ses_3", "x\n\nBackground work still running:\n- shell (s): ls", "running");
+    expect(R(s).notAdopted.failedOrIncomplete).toBe(2);
+    deliver(s, "a", "i4", "ses_3");
+    expect(R(s).notAdopted.lateOrDuplicate).toBe(1);
+    expect(R(s).adopted).toEqual([]);
+  });
+
+  it("counts ambiguous, no-section and observation-limit outcomes", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1", `${ISSUES}\n- ✅ Spec compliant`);
+    sub(s, "a", "c2", "ses_2");
+    deliver(s, "a", "i2", "ses_2", "no section ❌ Issues found");
+    sub(s, "a", "c3", "ses_3");
+    deliver(s, "a", "i3", "ses_3", "x".repeat(70_000));
+    expect(R(s).notAdopted).toEqual({ ...EMPTY_REVIEW_EVIDENCE.notAdopted, ambiguous: 1, noVerdict: 1, limit: 1 });
+    expect(R(s).adopted).toEqual([]);
+  });
+
+  it("ignores inbox replays without counting", () => {
+    const s = adoptOne();
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted.length).toBe(1);
+    expect(R(s).notAdopted.lateOrDuplicate).toBe(0);
+  });
+
+  it("counts later deliveries to closed review children", () => {
+    const s = adoptOne();
+    deliver(s, "a", "i2", "ses_1");
+    expect(R(s).adopted.length).toBe(1);
+    expect(R(s).notAdopted.lateOrDuplicate).toBe(1);
+  });
+
+  it("never adopts across epochs", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    s.turnOff("a");
+    s.turnOn("a", null);
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).notAdopted.unattributed).toBe(1);
+  });
+
+  it("resolves a delivery that arrives before the call result", () => {
+    const s = active();
+    before(s, "a", "c1");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).notAdopted.unattributed).toBe(1);
+    after(s, "a", "c1", "ses_1");
+    expect(R(s).adopted.length).toBe(1);
+    expect(R(s).notAdopted.unattributed).toBe(0);
+  });
+
+  it("silently drops a pending delivery bound to a non-review call", () => {
+    const s = active();
+    before(s, "a", "c1", subInput("Implement Task 1"));
+    deliver(s, "a", "i1", "ses_1");
+    after(s, "a", "c1", "ses_1", subInput("Implement Task 1"));
+    expect(R(s)).toEqual(EMPTY_REVIEW_EVIDENCE);
+  });
+
+  it("marks a child returned by two initial calls ambiguous", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    sub(s, "a", "c2", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+  });
+
+  it("ignores other sessions", () => {
+    const s = active();
+    s.turnOn("b", null);
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "b", "i1", "ses_1");
+    deliver(s, "z", "i2", "ses_1");
+    expect(R(s, "a")).toEqual(EMPTY_REVIEW_EVIDENCE);
+    expect(R(s, "b").notAdopted.unattributed).toBe(1);
+    expect(s.snapshot("z")).toBeNull();
+  });
+
+  it("enforces review caps", () => {
+    const s = active();
+    for (let i = 0; i < REVIEW_PENDING_CAP + 1; i += 1) deliver(s, "a", `i${i}`, `ses_${i}`);
+    expect(R(s).incomplete).toContain("LIMIT");
+    expect(R(s).notAdopted.unattributed).toBe(REVIEW_PENDING_CAP + 1);
+
+    const t = active();
+    sub(t, "a", "impl", "ses_impl", subInput("Implement Task 1"));
+    for (let i = 0; i < REVIEW_INBOX_SEEN_CAP; i += 1) deliver(t, "a", `i${i}`, "ses_impl");
+    expect(R(t).incomplete).toEqual([]);
+    sub(t, "a", "c1", "ses_1");
+    deliver(t, "a", "fresh", "ses_1");
+    expect(R(t).adopted).toEqual([]);
+    expect(R(t).incomplete).toContain("LIMIT");
+  });
+
+  it("stops registering calls past the call cap", () => {
+    const s = active();
+    for (let i = 0; i < REVIEW_CALL_CAP; i += 1) sub(s, "a", `x${i}`, `ses_x${i}`, subInput("Implement"));
+    expect(R(s).incomplete).toEqual([]);
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).incomplete).toEqual(["LIMIT"]);
+    expect(R(s).notAdopted.unattributed).toBe(1);
+  });
+
+  it("stops adopting past the adopted cap", () => {
+    const s = active();
+    for (let i = 0; i < REVIEW_ADOPTED_CAP + 1; i += 1) {
+      sub(s, "a", `c${i}`, `ses_${i}`);
+      deliver(s, "a", `i${i}`, `ses_${i}`);
+    }
+    expect(R(s).adopted.length).toBe(REVIEW_ADOPTED_CAP);
+    expect(R(s).incomplete).toEqual(["LIMIT"]);
+    deliver(s, "a", "late", `ses_${REVIEW_ADOPTED_CAP}`);
+    expect(R(s).notAdopted.lateOrDuplicate).toBe(1);
+  });
+
+  it("keeps the first classification on duplicate BEFORE", () => {
+    const s = active();
+    before(s, "a", "c1");
+    before(s, "a", "c1", subInput("Implement Task 1"));
+    after(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted.length).toBe(1);
+  });
+
+  it("keeps the first binding on duplicate AFTER", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    after(s, "a", "c1", "ses_2");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted.length).toBe(1);
+    deliver(s, "a", "i2", "ses_2");
+    expect(R(s).notAdopted.unattributed).toBe(1);
+  });
+
+  it("ignores an AFTER without BEFORE and a result without a running child", () => {
+    const s = active();
+    after(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).notAdopted.unattributed).toBe(1);
+    before(s, "a", "c2");
+    s.observe(
+      hook("a", "c2", { tool: "subagent", input: subInput(), status: "error", result: { output: { sessionID: "ses_2", status: "running" } } }),
+      "AFTER",
+    );
+    after(s, "a", "c2", "ses_2");
+    deliver(s, "a", "i2", "ses_2");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).notAdopted.unattributed).toBe(2);
+  });
+
+  it("refuses conflicting deliveries before AFTER", () => {
+    const s = active();
+    before(s, "a", "c1");
+    deliver(s, "a", "i1", "ses_1");
+    deliver(s, "a", "i2", "ses_1", COMPLIANT);
+    after(s, "a", "c1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+    expect(R(s).notAdopted.unattributed).toBe(0);
+  });
+
+  it("keeps an adopted verdict after a follow-up", () => {
+    const s = adoptOne();
+    sub(s, "a", "c2", "ses_1", subInput(PROMPT, { sessionID: "ses_1" }));
+    deliver(s, "a", "i2", "ses_1", COMPLIANT);
+    expect(R(s).adopted).toEqual([ISSUES_ADOPTED]);
+    expect(R(s).notAdopted.lateOrDuplicate).toBe(1);
+  });
+
+  it("refuses a delivery whose round is ambiguous", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    before(s, "a", "c2", subInput(PROMPT, { sessionID: "ses_1" }));
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+  });
+
+  it("retains adopted evidence on an impossible child conflict", () => {
+    const s = adoptOne();
+    sub(s, "a", "c2", "ses_1");
+    expect(R(s).adopted.length).toBe(1);
+    expect(R(s).incomplete).toContain("CORRELATION_CONFLICT");
+    expect(R(s).notAdopted.ambiguous).toBe(0);
+  });
+
+  it("does not count deliveries to ambiguous children", () => {
+    const s = active();
+    sub(s, "a", "c1", "ses_1");
+    sub(s, "a", "c2", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    deliver(s, "a", "i2", "ses_1");
+    expect(R(s).notAdopted.ambiguous).toBe(1);
+    expect(R(s).notAdopted.lateOrDuplicate).toBe(0);
+  });
+
+  it("stops adoption and settles pending on STOPPED", () => {
+    const s = active();
+    before(s, "a", "c1");
+    deliver(s, "a", "i1", "ses_1");
+    s.setReviewObservation("STOPPED");
+    after(s, "a", "c1", "ses_1");
+    expect(R(s).notAdopted.unattributed).toBe(1);
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).incomplete).toContain("STREAM_ENDED");
+    s.turnOn("n", null);
+    expect(R(s, "n").incomplete).toEqual(["STREAM_ENDED"]);
+  });
+
+  it("keeps adopted reviews after STOPPED", () => {
+    const s = adoptOne();
+    s.setReviewObservation("STOPPED");
+    sub(s, "a", "c2", "ses_2");
+    deliver(s, "a", "i2", "ses_2");
+    expect(R(s).adopted).toEqual([ISSUES_ADOPTED]);
+    expect(R(s).notAdopted).toEqual(EMPTY_REVIEW_EVIDENCE.notAdopted);
+    expect(R(s).incomplete).toEqual(["STREAM_ENDED"]);
+  });
+
+  it("ignores invalid lifecycle transitions", () => {
+    const s = createAdvisorySessions();
+    s.setReviewObservation("STOPPED");
+    s.setReviewObservation("ACTIVE");
+    s.turnOn("a", null);
+    sub(s, "a", "c1", "ses_1");
+    deliver(s, "a", "i1", "ses_1");
+    expect(R(s).adopted).toEqual([]);
+    expect(R(s).incomplete).toEqual(["STREAM_ENDED"]);
+    expect(() => s.setReviewObservation("BOGUS" as never)).not.toThrow();
+  });
+
+  it("orders incomplete causes deterministically", () => {
+    const s = adoptOne();
+    sub(s, "a", "c2", "ses_1");
+    for (let i = 0; i < REVIEW_PENDING_CAP + 1; i += 1) deliver(s, "a", `p${i}`, `ses_p${i}`);
+    s.setReviewObservation("STOPPED");
+    expect(R(s).incomplete).toEqual(["LIMIT", "STREAM_ENDED", "CORRELATION_CONFLICT"]);
+  });
+
+  it("observeInbox ignores malformed payloads without throwing", () => {
+    const s = active();
+    expect(() => {
+      s.observeInbox(null);
+      s.observeInbox({ sessionID: "a" });
+      s.observeInbox({ sessionID: "a", inboxID: 1, item: {} });
+      s.observeInbox({
+        sessionID: "a",
+        inboxID: "i1",
+        item: { type: "synthetic", payload: { text: "x", metadata: [] } },
+      });
+    }).not.toThrow();
+    expect(R(s)).toEqual(EMPTY_REVIEW_EVIDENCE);
+  });
+
+  it("returns a frozen review snapshot", () => {
+    const s = adoptOne();
+    const reviews = R(s);
+    expect(Object.isFrozen(reviews)).toBe(true);
+    expect(Object.isFrozen(reviews.adopted)).toBe(true);
+    expect(Object.isFrozen(reviews.adopted[0])).toBe(true);
+    expect(Object.isFrozen(reviews.notAdopted)).toBe(true);
+    expect(Object.isFrozen(reviews.incomplete)).toBe(true);
+  });
+
+  it("snapshot holds no reviewer text", () => {
+    const s = adoptOne();
+    const json = JSON.stringify(s.snapshot("a"));
+    expect(json).not.toContain("Issues found");
+    expect(json).not.toContain("Part 1");
   });
 });
