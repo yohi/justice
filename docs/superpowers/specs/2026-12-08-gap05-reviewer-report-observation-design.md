@@ -3,6 +3,7 @@
 状態: **D-G5-01–08 採択済み。設計完了。実装は未承認。**
 基準: Justice `v6.6.0` / `6950b75c226373eeaab7410a5decc7eeb2585449`、固定 OpenCode 2.3.2 / Superpowers 7.0.2
 関連: Issue #413、Daily Advisory report v3、GAP-03/04 設計、Daily Worktree Scope Observation 設計
+改訂: 2026-12-08 限定是正 F-001〜F-004（相関状態遷移、購読 Lifecycle、判定優先順位・details 上限・fence 境界、fixture 互換）。D-G5-01〜08 は不変。
 
 ## 1. 目的
 
@@ -63,114 +64,187 @@ Justice 自身は意味的適合性を判定・証明しない。表示するの
 
 | 層 | ファイル | 追加 |
 |---|---|---|
-| Pure Core | `src/core/daily-advisory/review.ts`（新規） | prompt 分類、synthetic 本文の Spec Compliance 判定抽出。I/O なし、`@opencode-ai/*` import なし。 |
-| Pure Core | `src/core/daily-advisory/gap.ts` | `GapInput.reviews?` を受け、GAP-05 エントリを生成。 |
-| Runtime | `src/runtime/daily-advisory-session.ts` | Epoch 状態に subagent 呼出し表・Review 観測・重複防止集合を追加。`observeInbox(event)` を追加。`EpochSnapshot.reviews` を追加。 |
-| Runtime | `src/runtime/daily-advisory-commands.ts` | `AdvisoryServiceContext.event?` を任意で受け、`session.inbox.enqueued` を購読して `sessions.observeInbox` に渡す。dispose で `AbortController.abort()`。 |
-| Runtime | `src/runtime/daily-advisory-report.ts` | `snapshot.reviews` を `buildGapAnalysis` に渡す。 |
-| Entry | `src/opencode-v2-plugin.ts` | `advisoryContextOf` が `event.subscribe` を持つ場合に限り渡す（無ければ従来どおり GAP-05 は常に NOT_EVALUATED）。 |
+| Pure Core | `src/core/daily-advisory/review.ts`（新規） | prompt 分類、synthetic 配送の判定（§6.3 の優先順位）、Spec Compliance 判定抽出。I/O なし、`@opencode-ai/*` / `@opencode/*` import なし。fence 判定は既存 `advancePlanFence`（`src/core/daily-advisory/classify.ts`）を再利用する。 |
+| Pure Core | `src/core/daily-advisory/gap.ts` | `ReviewEvidence` 型と空値 `EMPTY_REVIEW_EVIDENCE`、`GapInput.reviews?` を受けて GAP-05 エントリを生成。 |
+| Runtime | `src/runtime/daily-advisory-session.ts` | 観測 Lifecycle（§8.1）、Epoch 状態に subagent 呼出し表・子結合表・pending・採用 Review・既読 inboxID・カウンタを追加。`observeInbox(data)` と `setReviewObservation(mode)` を追加。`EpochSnapshot.reviews`（必須）を追加。 |
+| Runtime | `src/runtime/daily-advisory-commands.ts` | `AdvisoryServiceContext.event?` を任意で受け、購読開始の成否で Lifecycle を遷移させ、`session.inbox.enqueued` の `data` を `sessions.observeInbox` に渡す。dispose で `AbortController.abort()`。 |
+| Runtime | `src/runtime/daily-advisory-report.ts` | LIMITED 経路で `snapshot.reviews` を `buildGapAnalysis` に渡す。 |
+| Entry | `src/opencode-v2-plugin.ts` | **説明コメントのみ**。`advisoryContextOf` は既に context 全体を `AdvisoryServiceContext` として渡しているため、`event.subscribe` の有無は commands 側で判定する。context adapter は新設しない。 |
 
 RPC、TUI、dialog pager は変更しない（GAP の描画は既存の汎用 `details` 行描画を使う）。
 
 ## 6. 判定規則
 
-### 6.1 Reviewer 呼出しの分類（`execute.before`、親 Session）
+以下の規則は観測 Lifecycle が `ACTIVE` のときだけ適用する（§8.1）。`DISABLED` では呼出し表・カウンタを一切更新しない。
 
-親 Session が Daily ON で、`tool === "subagent"` の `execute.before` を受けたとき、**すべての** subagent 呼出しを呼出し表に `PENDING_AFTER` として登録し、`input` から次だけを抽出して保持する。prompt・description の全文は保持しない。Review 以外の呼出しも登録するのは、実装者などの配送を「帰属不明」と誤計上せず黙って破棄するためである。
+### 6.1 subagent 呼出しの分類（`execute.before`、親 Session）
 
-- `specReview`: prompt に、トリム後に正確に `## Part 1: Spec Compliance` と一致する行が 1 行以上ある。これが偽なら Review 呼出しとして扱わない（実装者報告、re-review、その他の subagent は対象外）。
+親 Session が Daily ON で、`tool === "subagent"` の `execute.before` を受けたとき、その呼出し `id` を呼出し表に `PENDING_AFTER` として登録し、`input` から次だけを抽出して保持する。prompt・description の全文は保持しない。Review 以外の呼出しも登録するのは、実装者などの配送を「帰属不明」と誤計上せず黙って破棄するためである。
+
+- `followUp`: `input.sessionID` が非空文字列。follow-up は Review 判定の採用対象にしない（`specReview = false`）。
+- `specReview`: `followUp` が偽で、prompt に、トリム後に正確に `## Part 1: Spec Compliance` と一致する行が 1 行以上ある。偽なら Review 呼出しとして扱わない（実装者報告、re-review、その他の subagent は対象外）。
 - `declaredTask`: description がトリム後に `^Review Task (\d{1,4}) \(spec \+ quality\)$` に一致すればその番号。
 - `declaredPlan`: prompt 内の最初の `\.superpowers/sdd/([A-Za-z0-9._-]{1,128})/task-(\d{1,4})-brief\.md` の plan 名とタスク番号。
 - description のタスク番号と brief パスのタスク番号が両方あり不一致なら `declaredTask = UNKNOWN`（曖昧）。
-- `input.sessionID`（follow-up）が非空文字列の場合は Review 呼出しとして扱わない（新規子への dispatch のみ対象。follow-up のラウンド相関は対象外）。
 - prompt が文字列でない、または 262,144 文字を超える場合は `specReview = false`。
+- **重複 BEFORE**: 同じ Epoch で既に登録済みの `id` への BEFORE は無視し、確定済み情報を上書きしない。
+- **follow-up BEFORE の影響**: `followUp` の BEFORE で、`input.sessionID` の子結合が `AWAITING`（初回配送が未採用）なら、配送ラウンドを一意に特定できないためその子結合を `AMBIGUOUS` にする（Review 呼出しなら `ambiguous` +1）。子結合が `ADOPTED` / `CLOSED` なら変更しない（採用済み Review は取り消さない）。未結合なら何もしない。
 
 ### 6.2 呼出しと子 Session の結合（`execute.after`、親 Session）
 
-同じ Epoch に BEFORE を記録した呼出し `id` の AFTER で、payload 最上位の `status === "completed"`（2026-12-08 実機確認）かつ `result.output.sessionID`（文字列）と `result.output.status === "running"` がそろった場合だけ、`id → childID` を `AWAITING` として確定する。
+`PENDING_AFTER` の呼出しに対する **最初の** AFTER だけを処理する。AFTER が BEFORE なし、または既に処理済みの呼出しに来た場合は無視する（重複 AFTER は確定済み情報を上書きしない）。
 
-- 同じ childID が既に別の呼出しに結合されている場合、両方を `AMBIGUOUS` にし、以後その childID の配送は採用しない。
-- AFTER が欠けた呼出しは結合されない（配送が来ても UNATTRIBUTED）。
+AFTER で、payload 最上位の `status === "completed"`（2026-12-08 実機確認）かつ `result.output.sessionID`（文字列）と `result.output.status === "running"` がそろった場合だけ子 ID を得る。そろわなければ呼出しを `CLOSED` にする（結合なし）。
 
-### 6.3 配送の採用（`session.inbox.enqueued`）
+子 ID を得た後の扱い:
 
-次をすべて満たす場合だけ、配送を対応する呼出しの Review 観測として採用する。1 つでも欠ければ採用せず、該当カウンタだけを増やす。
+| 呼出し | 子結合の現状 | 結果 |
+|---|---|---|
+| 初回（`followUp` 偽） | 未結合 | 子結合を作成し `AWAITING`、所有呼出し = この呼出し。pending に同じ子 ID があれば §6.4 で解消。 |
+| 初回 | 既に別呼出しが所有（状態問わず） | Host 契約上は起きない（`sessionID` なしの `subagent` は必ず新しい子を作る）。子結合を `AMBIGUOUS` にし、以後その子の配送を採用しない。子結合が `ADOPTED` 以外で所有呼出しが Review なら `ambiguous` +1（不完全原因は記録しない）。子結合が `ADOPTED` の場合に限り、**採用済み Review は取り消さず保持し**、不完全原因 `CORRELATION_CONFLICT` を記録する（`ambiguous` は増やさない）。 |
+| follow-up | 子 ID が `input.sessionID` と一致 | 子結合は BEFORE 時の規則（§6.1）以外で変更しない。 |
+| follow-up | 子 ID が `input.sessionID` と不一致 | 異常として呼出しを `CLOSED`。子結合は変更しない。 |
 
-1. `data.sessionID` が Daily ON の Session で、現在の Epoch 状態が存在する。
-2. `data.inboxID` が文字列で、この Epoch でまだ見ていない（重複・再送防止）。
-3. `item.type === "synthetic"`、`payload.metadata.source === "subagent"`、`payload.metadata.childID` が文字列。
-4. その childID が現在の Epoch で `AWAITING` の呼出しに結合されている。結合先が `specReview = false` の呼出しなら、その呼出しを `CLOSED` にして配送を黙って破棄する（カウントしない）。未結合なら pending へ（§6.4）。
-5. `payload.metadata.state === "completed"`。`error` / `cancelled` / その他は `FAILED_OR_INCOMPLETE` として呼出しを `CLOSED` にする。
-6. `payload.text` が 1 行目 `<subagent sessionID="<childID>" state="completed" description="…">` と最終行 `</subagent>` を持ち、1 行目の sessionID が metadata.childID と一致する。不一致・形式外は `UNPARSEABLE`。
-7. body に `\n\nBackground work still running:\n` を含まない（含めば `FAILED_OR_INCOMPLETE`）。body が `Subagent completed without a text response.` なら `NO_VERDICT`。
-8. `payload.text` が 65,536 文字以下。超過は `OBSERVATION_LIMIT`（判定しない）。
+### 6.3 配送の処理（`session.inbox.enqueued`）
 
-採用した呼出しは `CLOSED` にし、同じ childID への後続配送は `LATE_OR_DUPLICATE` として採用しない（1 呼出し = 最大 1 判定）。
+Runtime（`observeInbox`）は次の順で処理する。前段で除外された配送は後段に進まない。
 
-### 6.4 順序不明への縮退
+1. `data` が object、`data.sessionID` と `data.inboxID` が文字列、`data.item` が object。満たさなければ黙って無視。
+2. Lifecycle が `ACTIVE`、かつ `data.sessionID` が Daily ON で現在の Epoch 状態がある。満たさなければ黙って無視。
+3. `parseSubagentDelivery(data.item)`（Pure、下記）が `null`（subagent synthetic ではない）なら黙って無視。
+4. `data.inboxID` が既読なら黙って無視（再送の二重採用防止、カウントしない）。既読集合が上限に達していれば、不完全原因 `LIMIT` を記録して無視。それ以外は既読に追加。
+5. 子 ID で子結合を引き、§6.3.1 の相関処理へ。
 
-配送が AFTER より先に届く可能性は実機で観測されていないが排除されていない。未結合の childID を持つ配送は、§6.3 の 5〜8 を適用して得た判定だけ（本文は保持しない）を pending に置き、同じ Epoch の後続 AFTER がその childID を結合したときに採用する（結合先が Review でなければ黙って破棄）。pending は Epoch 終了（OFF/再 ON）で破棄し、Report 時点で残っていれば `UNATTRIBUTED` と数える。
+`parseSubagentDelivery`（Pure）の優先順位:
+
+1. 構造: `item.type === "synthetic"`、`item.payload` が object、`payload.metadata` が配列でない object、`metadata.source === "subagent"`、`metadata.childID` が非空文字列。満たさなければ `null`。
+2. `metadata.state !== "completed"`（`error` / `cancelled` / その他）→ `FAILED_OR_INCOMPLETE`。
+3. `payload.text` が文字列でない → `UNPARSEABLE`。65,536 文字超 → `OBSERVATION_LIMIT`。
+4. wrapper: `\r\n` を `\n` とみなして行分割し、1 行目が `^<subagent sessionID="([^"]*)" state="([^"]*)" description=".*">$`、最終行が `</subagent>`。満たさなければ `UNPARSEABLE`。
+5. wrapper の sessionID が `metadata.childID` と不一致 → `UNPARSEABLE`。
+6. wrapper の state が `running` → `FAILED_OR_INCOMPLETE`（既知の background work 形式。`metadata.state` は `completed` のまま届く）。`completed` 以外のその他 → `UNPARSEABLE`。
+7. body に `\n\nBackground work still running:\n` を含む → `FAILED_OR_INCOMPLETE`（防御的判定）。
+8. body が `Subagent completed without a text response.` → `NO_TEXT`。
+9. `extractSpecVerdict(body)`（§6.5）→ `VERDICT`。
+
+#### 6.3.1 相関処理
+
+| 子結合 | 処理 | カウンタ |
+|---|---|---|
+| なし | pending へ（§6.4） | — |
+| 所有呼出しが Review でない | 子結合を `CLOSED`（以後の配送も黙って破棄） | なし |
+| `AWAITING`（Review） | 判定を適用し、子結合を `ADOPTED` または `CLOSED` にする（下表） | 下表 |
+| `ADOPTED` / `CLOSED`（Review） | 採用しない（follow-up ラウンドの配送もここに来る） | `lateOrDuplicate` +1 |
+| `AMBIGUOUS` | 採用しない | なし（`AMBIGUOUS` 化の時点で 1 回だけ計上済み） |
+
+判定の適用:
+
+| 判定 | 子結合 | カウンタ |
+|---|---|---|
+| `VERDICT` で `ISSUES_REPORTED` / `COMPLIANT_REPORTED` / `CANNOT_VERIFY_REPORTED` | `ADOPTED`（採用 Review に追加。採用上限到達時は `CLOSED` と不完全原因 `LIMIT`） | — |
+| `VERDICT` で `AMBIGUOUS` | `CLOSED` | `ambiguous` +1 |
+| `VERDICT` で `NO_SECTION` / `NO_VERDICT`、または `NO_TEXT` | `CLOSED` | `noVerdict` +1 |
+| `FAILED_OR_INCOMPLETE` | `CLOSED` | `failedOrIncomplete` +1 |
+| `UNPARSEABLE` | `CLOSED` | `ambiguous` +1 |
+| `OBSERVATION_LIMIT` | `CLOSED` | `limit` +1 |
+
+1 つの初回 Review 呼出しにつき採用は最大 1 判定。
+
+### 6.4 pending（配送が AFTER より先に届いた場合）
+
+配送が AFTER より先に届く可能性は実機で観測されていないが排除されていない。
+
+- 未結合の子 ID への配送は、Pure 判定結果だけ（本文は保持しない）を子 ID をキーに pending へ置く。
+- 同じ子 ID の pending が既にある場合（異なる inboxID の配送）は **上書きしない**。その pending を `conflict` とし、どちらも採用しない。
+- pending が上限に達している場合は保持せず、`unattributed` +1、不完全原因 `LIMIT`。
+- 後続 AFTER がその子 ID を結合したら pending から削除し、所有呼出しが Review でなければ黙って破棄、`conflict` なら子結合を `AMBIGUOUS` にして `ambiguous` +1、それ以外は §6.3.1 の `AWAITING` として判定を適用する。
+- Snapshot 時に残っている pending は件数を `unattributed` に加算して見せる（状態は変えない）。
+- Lifecycle が `STOPPED` になった時点で残っている pending は解消不能として件数を `unattributed` に確定加算し、削除する。
+- OFF / 再 ON で Epoch 状態ごと破棄する。
 
 ### 6.5 Spec Compliance 判定の抽出（Pure）
 
-単純な絵文字検索は使わない。次の構造規則だけで判定する。
+単純な絵文字検索は使わない。既存テンプレートを対象とした限定的な構造解析であり、汎用 Markdown 解釈は行わない。新規 Markdown Parser・外部依存は導入しない。
 
-1. body を行に分割し、トリム後に正確に `### Spec Compliance` と一致する行を探す。0 行 → `NO_SECTION`、2 行以上 → `AMBIGUOUS`。
-2. 節は次の `## ` または `### ` で始まる行の直前まで。
-3. 節内の `- ` または `* ` で始まる行（箇条）のうち、マーカー直後のトリム済み文字列が次で始まるものを判定行とする。
+1. body を行に分割する（`\r\n` は `\n` とみなす）。既存 `advancePlanFence` で fence 状態を追跡し、fence 行と fence 内の行は以下のすべての判定から除外する（テンプレートの引用を判定として採用しない）。
+2. 除外後の行のうち、トリム後に正確に `### Spec Compliance` と一致する行を探す。0 行 → `NO_SECTION`、2 行以上 → `AMBIGUOUS`。
+3. 節は次の `## ` または `### ` で始まる行（fence 外）の直前まで。
+4. 節内で、先頭空白を除いて `- ` または `* ` で始まる行（箇条）のうち、マーカー直後のトリム済み文字列が次で **始まる** ものを判定行とする。引用（`>` 始まり）や装飾付き（`**✅ …**` 等）はテンプレート外として判定行にしない。
    - `✅ Spec compliant` → COMPLIANT
    - `❌ Issues found` → ISSUES
    - `⚠️ Cannot verify from diff`（`⚠` 単独形も許容）→ CANNOT_VERIFY
-4. 1 つの判定行に `✅ Spec compliant` と `❌ Issues found` の両方を含む（未記入テンプレートの写し）→ その行は無効、結果は `AMBIGUOUS`。
-5. 集約: ISSUES と COMPLIANT が両方 → `AMBIGUOUS`。ISSUES のみ（CANNOT_VERIFY 併記可）→ `ISSUES_REPORTED`。COMPLIANT のみ（CANNOT_VERIFY 併記可）→ `COMPLIANT_REPORTED`。CANNOT_VERIFY のみ → `CANNOT_VERIFY_REPORTED`。判定行なし → `NO_VERDICT`。
+5. 1 つの判定行に `✅ Spec compliant` と `❌ Issues found` の両方を含む（未記入テンプレートの写し）→ 結果は `AMBIGUOUS`。
+6. 集約: ISSUES と COMPLIANT が両方 → `AMBIGUOUS`。ISSUES のみ（CANNOT_VERIFY 併記可）→ `ISSUES_REPORTED`。COMPLIANT のみ（CANNOT_VERIFY 併記可）→ `COMPLIANT_REPORTED`。CANNOT_VERIFY のみ → `CANNOT_VERIFY_REPORTED`。判定行なし → `NO_VERDICT`。
 
 ### 6.6 GAP-05 エントリ
 
-`GapInput.reviews` が無い、または採用判定 0 件かつ不採用カウンタも 0 の場合は現行と同一出力（`NOT_EVALUATED / DETERMINISTIC_EVIDENCE_INSUFFICIENT / NOT_AVAILABLE`）とする。
+`ReviewEvidence = {adopted, notAdopted, incomplete}`。`incomplete` は不完全原因の集合（`LIMIT` / `STREAM_ENDED` / `CORRELATION_CONFLICT`、固定順で保持）。
+
+`GapInput.reviews` が無い、または「採用 0 件・不採用カウンタ全 0・`incomplete` 空」の場合は現行と同一出力（`NOT_EVALUATED / DETERMINISTIC_EVIDENCE_INSUFFICIENT / NOT_AVAILABLE`、`observed: Not evaluated`、現行 advisory、details なし）とする。Lifecycle `DISABLED` の Session は常にこの状態になる。
 
 | 条件 | classification | evidenceStatus | reasonCode |
 |---|---|---|---|
-| `ISSUES_REPORTED` が 1 件以上 | `OBSERVED_GAP` | `OBSERVED` | `REVIEWER_REPORTED_GAP` |
-| 上記なし、COMPLIANT / CANNOT_VERIFY が 1 件以上 | `NOT_EVALUATED` | `INSUFFICIENT` | `REVIEWER_REPORTED_NO_GAP` |
-| 上記なし、不採用・失敗・未完了・曖昧・帰属不明のみ | `NOT_EVALUATED` | `INSUFFICIENT` | `REVIEW_RESULT_UNAVAILABLE` |
+| `ISSUES` の採用が 1 件以上 | `OBSERVED_GAP` | `OBSERVED` | `REVIEWER_REPORTED_GAP` |
+| 上記なし、`COMPLIANT` / `CANNOT_VERIFY` の採用が 1 件以上 | `NOT_EVALUATED` | `INSUFFICIENT` | `REVIEWER_REPORTED_NO_GAP` |
+| 上記なし（不採用カウンタまたは `incomplete` のみ） | `NOT_EVALUATED` | `INSUFFICIENT` | `REVIEW_RESULT_UNAVAILABLE` |
 
 固定文言:
 
 - `expected`: `Behaviour conforms to requirements and design`（現行維持）
 - `observed`（OBSERVED_GAP）: `A Superpowers reviewer reported spec-compliance issues (N of M adopted reviews)`
-- `observed`（その他）: `No reviewer-reported spec-compliance issue observed (M adopted reviews)` / `Not evaluated`
-- `advisory`（全ケース共通の前置き）: `Reviewer reports are observed, not judged by Justice; the reviewer is an LLM and may be wrong; a later fix may already resolve a reported issue.` に、OBSERVED_GAP では ` Check the reviewer's findings in the session.`、REVIEWER_REPORTED_NO_GAP では ` A compliant report is not a pass or a conformance guarantee.` を続ける。
+- `observed`（REVIEWER_REPORTED_NO_GAP）: `No reviewer-reported spec-compliance issue observed (M adopted reviews)`
+- `observed`（REVIEW_RESULT_UNAVAILABLE）: `Not evaluated`
+- `advisory`（3 ケース共通の前置き）: `Reviewer reports are observed, not judged by Justice; the reviewer is an LLM and may be wrong; a later fix may already resolve a reported issue.` に、OBSERVED_GAP では ` Check the reviewer's findings in the session.`、REVIEWER_REPORTED_NO_GAP では ` A compliant report is not a pass or a conformance guarantee.` を続ける。
 
-`details`（固定語彙のみ、最大 `GAP_TASK_LIMIT`=8 行 + 超過件数行、各行 `GAP_DETAIL_LINE_MAX` 以内）:
+`details`（固定語彙のみ、各行 `GAP_DETAIL_LINE_MAX` 以内、合計最大 11 行）:
 
-- 採用順の Review 1 件ごとに `review <k>: task=<n|UNKNOWN> (declared), plan=<MATCHES_CANDIDATE|DIFFERS|UNKNOWN> (declared), reported=<ISSUES|COMPLIANT|CANNOT_VERIFY>[, cannotVerify]`。`plan` は declaredPlan の名前と SINGLE 候補 Plan のファイル名（拡張子 `.md` を除く）の一致のみを示し、名前そのものは出さない。
-- 最後に 1 行 `not adopted: failed/incomplete=<a>, no verdict=<b>, ambiguous=<c>, unattributed=<d>, late/duplicate=<e>, limit=<f>`（すべて 0 なら省略）。
-- 観測上限に達した場合 `review observation incomplete (limit reached)`。
+1. Review 行（最大 `GAP_TASK_LIMIT` = 8 行）: 採用順に `review <k>: task=<n|UNKNOWN> (declared), plan=<MATCHES_CANDIDATE|DIFFERS|UNKNOWN> (declared), reported=<ISSUES|COMPLIANT|CANNOT_VERIFY>[, cannotVerify]`。`declaredTask` が `null` / `UNKNOWN` は `task=UNKNOWN`。`plan` は declaredPlan と SINGLE 候補 Plan のファイル名（`.md` を除く）の一致のみを示し、名前そのものは出さない。
+2. 超過件数行（最大 1 行）: `<n> more reviews omitted`。
+3. 不採用集計行（最大 1 行、全 0 なら省略）: `not adopted: failed/incomplete=<a>, no verdict=<b>, ambiguous=<c>, unattributed=<d>, late/duplicate=<e>, limit=<f>`。
+4. 観測不完全行（最大 1 行、`incomplete` 空なら省略）: `review observation incomplete (<causes>)`。`<causes>` は `limit reached` / `event stream ended` / `correlation conflict` を固定順に `; ` で連結する。購読終了を `limit reached` と表示しない。
+
+採用件数・不採用件数がともに 0 でも、`incomplete` があれば 4 の行を出し `REVIEW_RESULT_UNAVAILABLE` とする（観測不完全性を失わない）。
 
 同じ declared Task で後から COMPLIANT が採用されても、先の ISSUES は消さない（OBSERVED_GAP は「この Epoch で不適合報告が観測された」ことを示す）。代わりに details の採用順で後続報告を見せ、advisory で現在も未解決とは断定しない。
 
 ## 7. 保持・上限・データ最小化
 
-Epoch 状態に追加するもの（すべてメモリ内、OFF/再 ON で破棄）:
+Epoch 状態に追加するもの（すべてメモリ内、OFF/再 ON で破棄）。Lifecycle `DISABLED` では何も追加・更新しない。
 
 | 項目 | 内容 | 上限 |
 |---|---|---|
-| subagent 呼出し表 | `callId`、`childId`、状態（`PENDING_AFTER`/`AWAITING`/`CLOSED`/`AMBIGUOUS`）、`specReview`、`declaredTask`、`declaredPlan`（≤128 文字の英数記号名） | 64 |
-| 採用 Review | 呼出し順号、`declaredTask`、`declaredPlan`、判定 enum、`cannotVerify` | 32 |
-| pending 判定 | childId、判定 enum | 8 |
+| subagent 呼出し表 | `callId` → 状態（`PENDING_AFTER` / `DONE`）、`followUp`、`specReview`、`declaredTask`、`declaredPlan`（≤128 文字の英数記号名） | 64 |
+| 子結合表 | `childId` → 所有 `callId`、状態（`AWAITING` / `ADOPTED` / `CLOSED` / `AMBIGUOUS`） | 64（呼出し表と同数以下） |
+| 採用 Review | 採用順、`declaredTask`、`declaredPlan`、`reported`、`cannotVerify` | 32 |
+| pending | `childId` → Pure 判定結果、`conflict` | 8 |
 | 既読 inboxID | 文字列集合 | 256 |
 | 不採用カウンタ | 6 種の整数 | — |
+| 不完全原因 | `LIMIT` / `STREAM_ENDED` / `CORRELATION_CONFLICT` の集合 | 3 |
 
-上限超過時は新規分を保持せず `reviewObservationIncomplete = true`。既読 inboxID 集合の上限超過時は以後の配送をすべて不採用にする（重複判定ができないため）。Reviewer 本文、prompt、description の全文、子 Session の内容は保持・永続化・ログ出力しない。
+呼出し表が上限に達した後の新規呼出しは登録せず `LIMIT` を記録する（その子の配送は pending → `unattributed`）。Reviewer 本文、prompt、description の全文、子 Session の内容は保持・永続化・ログ出力しない。
 
 ## 8. Lifecycle と境界
 
-- 購読は `registerAdvisoryService` で 1 回だけ開始し、`types: ["session.inbox.enqueued"]` と `signal` を指定する。購読の失敗・例外・終了は fail-open（GAP-05 は NOT_EVALUATED のまま、他機能は無影響）。再購読はしない。
+### 8.1 観測 Lifecycle（plugin インスタンス単位）
+
+| 状態 | 入る条件 | 振る舞い |
+|---|---|---|
+| `DISABLED`（初期） | `context.event` が無い、`subscribe` が関数でない、`subscribe()` が同期的に throw、戻り値が `Symbol.asyncIterator` を持たない（= 購読開始不能） | 相関・カウンタ・上限判定を一切行わない。`snapshot.reviews` は常に `EMPTY_REVIEW_EVIDENCE`。subagent 呼出しが 64 件を超えても GAP-05 は現行と完全一致。 |
+| `ACTIVE` | `subscribe()` が async iterable を返した直後（最初の反復前） | §6 の規則を適用する。 |
+| `STOPPED`（終端） | 反復の正常終了、反復中の reject / 例外、dispose（`abort()`） | 新規の呼出し登録・結合・配送採用を停止する。それまでに採用した Review とカウンタは保持する。残った pending は `unattributed` に確定加算して削除する。既存の全 Epoch 状態に不完全原因 `STREAM_ENDED` を記録する。`STOPPED` 後に開始した Epoch も `incomplete = [STREAM_ENDED]` とする。 |
+
+- 遷移は `DISABLED → ACTIVE → STOPPED` の一方向だけ。`STOPPED` から戻らない。自動再購読はしない。
+- 反復の最初の `next()` が reject した場合も「途中終了」（`STOPPED`）として扱う。開始不能（`DISABLED`）は §8.1 表の同期的条件に限る。
+- dispose 後は遅延配送を含め新規観測を採用しない。dispose 後に snapshot が取られることは想定しないが、取られても `STOPPED` の規則に従う。
+- GAP-05 の観測停止は GAP-05 だけに影響する。既存 Daily Advisory の fail-open（RPC、tool hook、RED/GREEN、ChangeSet、Scope、`gitWorktreeScope`、GAP-01〜04）とは独立で、それらの動作を変更しない。
+
+### 8.2 境界
+
 - Daily OFF の Session、Epoch 状態のない Session への配送は即座に破棄する（カウントもしない）。
-- Epoch 境界: 呼出し表と pending は Epoch 状態に属するため、OFF/再 ON で前 Epoch の呼出しに対する後着配送は結合できず採用されない。
-- Session 境界: `data.sessionID` と呼出し表の所有 Session が一致する場合だけ採用する。他 Session の子 ID は結合されない。
+- Epoch 境界: 呼出し表・子結合表・pending は Epoch 状態に属する。OFF/再 ON 後、前 Epoch の呼出しに対する配送は新 Epoch の呼出しに結合できず、pending → `unattributed` になり採用されない。
+- Session 境界: `data.sessionID` の Epoch 状態の子結合だけを参照する。他 Session の子 ID は結合されない。
 - Location 境界: 既存 Daily Advisory と同じく、plugin インスタンスの Location で ON にした Session だけが対象。inbox イベントに Location は無いが、Session ID と親自身の呼出し結合で境界を担保する。
-- `observeInbox` は例外を投げない。
+- `observeInbox` と `setReviewObservation` は例外を投げない。
 
 ## 9. 残存リスク（Report・文書に明記）
 
@@ -178,6 +252,9 @@ Epoch 状態に追加するもの（すべてメモリ内、OFF/再 ON で破棄
 - **Reviewer の誤り**: Reviewer は LLM。ISSUES は欠陥の証明ではなく、COMPLIANT は適合の証明ではない。
 - **宣言の誤り**: Task・Plan の関連付けは controller LLM が書いた description と prompt に依存する（DECLARED）。
 - **書式依存**: Superpowers の reviewer テンプレート書式が変わると NO_SECTION / NO_VERDICT に縮退する（誤った GAP にはならない）。
+- **background work を残した Reviewer**: 子が background 作業を残すと、途中経過の配送（wrapper `state="running"`）の後に最終配送が届く（ソースのみ確認）。本設計は途中経過で子結合を `CLOSED` にするため、後の最終報告は `late/duplicate` となり採用されない（安全側の取りこぼし。誤採用ではない）。
+- **相関競合時の保持**: Host 契約上起きない childID 競合が起きた場合でも、採用済み Review は取り消さず `correlation conflict` として不完全表示する。
+- **購読途中終了**: 終了後の Reviewer 報告は観測されない。`event stream ended` として表示する。
 - **実運用未検証**: 実 LLM の SDD 実行と Native TUI での受入は未実施。
 
 ## 10. ケース表
@@ -193,33 +270,50 @@ Epoch 状態に追加するもの（すべてメモリ内、OFF/再 ON で破棄
 | R07 | `### Spec Compliance` が 2 回 | AMBIGUOUS |
 | R08 | ❌ が Code Quality 節（Issues）にだけある | NO_VERDICT（Code Quality を読まない） |
 | R09 | `metadata.state="error"` / `"cancelled"` | FAILED_OR_INCOMPLETE |
-| R10 | text state=running + Background work still running | FAILED_OR_INCOMPLETE |
-| R11 | body が NO_TEXT 定型文 | NO_VERDICT |
+| R10 | `metadata.state="completed"`、正しい childID の wrapper が `state="running"` + Background work still running | FAILED_OR_INCOMPLETE |
+| R11 | body が NO_TEXT 定型文 | NO_TEXT（`noVerdict` に計上） |
 | R12 | 実装者 subagent（prompt に Part 1 行なし）の配送 | Review 対象外、カウントしない |
 | R13 | shell 出力に偽の `<subagent>` 文字列 | 観測されない（tool 結果は inbox を通らない） |
 | R14 | `metadata.source` 欠落の synthetic / Report 時点で未結合の childID | source 欠落は無視（カウントしない）、未結合は UNATTRIBUTED |
-| R15 | 同一 inboxID の再送 | 1 回だけ採用 |
-| R16 | 同一 childID への 2 回目の配送 | LATE_OR_DUPLICATE |
-| R17 | OFF 後・再 ON 後に前 Epoch の子から配送 | 採用されない |
+| R15 | 同一 inboxID の再送 | 1 回だけ採用、カウントしない |
+| R16 | `ADOPTED` / `CLOSED` の Review 子への 2 回目の配送 | `late/duplicate` +1、採用しない |
+| R17 | OFF 後・再 ON 後に前 Epoch の子から配送 | 採用されない（`unattributed`） |
 | R18 | 配送が AFTER より先 | pending → AFTER 結合後に採用 |
-| R19 | 2 つの呼出しが同一 childID を返す | 両方 AMBIGUOUS、採用しない |
+| R19 | 2 つの初回呼出しが同一 childID を返す（採用前） | 子結合 AMBIGUOUS、`ambiguous` +1、採用しない |
 | R20 | 他 Session（ON/OFF とも）の配送 | 採用されない（ON の他 Session では自分の呼出しに結合できず UNATTRIBUTED、OFF では破棄） |
-| R21 | text 1 行目の sessionID と metadata.childID 不一致 | UNPARSEABLE（not adopted の `ambiguous` に計上） |
-| R22 | text 65,537 文字 | OBSERVATION_LIMIT |
-| R23 | 上限（呼出し 64 / 採用 32 / pending 8 / 既読 256）超過 | `review observation incomplete`、保持しない |
+| R21 | text 1 行目の sessionID と metadata.childID 不一致 | UNPARSEABLE（`ambiguous` に計上） |
+| R22 | text 65,537 文字 | OBSERVATION_LIMIT（`limit` に計上） |
+| R23 | 上限（呼出し 64 / 採用 32 / pending 8 / 既読 256）超過 | `review observation incomplete (limit reached)`、保持しない |
 | R24 | description と brief のタスク番号不一致 | task=UNKNOWN |
-| R25 | follow-up（input.sessionID 指定）の Review | 対象外 |
-| R26 | `event.subscribe` 無し / 例外 | 従来どおり NOT_EVALUATED / DETERMINISTIC_EVIDENCE_INSUFFICIENT |
+| R25 | follow-up（input.sessionID 指定）の Review prompt | Review 判定の採用対象外 |
+| R26 | `event` 無し / `subscribe` 非関数 / 同期 throw | DISABLED、GAP-05 は現行と完全一致 |
 | R27 | 先に ISSUES、後に同 Task で COMPLIANT | OBSERVED_GAP、details に両方を採用順で表示 |
+| R28 | 同一 callId の重複 BEFORE（2 回目は別 prompt） | 最初の分類を維持 |
+| R29 | 同一 callId の重複 AFTER（2 回目は別 childID） | 最初の結合を維持 |
+| R30 | AFTER 前に同一 childID へ異なる inboxID の配送が 2 件 | pending conflict → AFTER 時に AMBIGUOUS、`ambiguous` +1、採用しない |
+| R31 | ISSUES 採用後に同じ子への follow-up と、その配送 | 採用済み ISSUES は維持、follow-up 配送は `late/duplicate` |
+| R32 | 初回配送前に同じ子への follow-up BEFORE | 子結合 AMBIGUOUS、`ambiguous` +1、以後の配送は採用しない |
+| R33 | ISSUES 採用後、別の初回呼出しが同じ childID を返す | 採用済み ISSUES は維持、`correlation conflict` を不完全表示 |
+| R34 | AMBIGUOUS の子への配送 | 採用しない、カウントしない |
+| R35 | event domain 無し + subagent 呼出し 65 件 | GAP-05 は現行と完全一致（`limit reached` を出さない） |
+| R36 | `subscribe` 同期 throw + subagent 呼出し 65 件 | 同上 |
+| R37 | 採用前に stream 正常終了 | REVIEW_RESULT_UNAVAILABLE、`review observation incomplete (event stream ended)` |
+| R38 | ISSUES 採用後に stream 終了 | OBSERVED_GAP 維持、不完全行 `event stream ended` |
+| R39 | 反復中に reject | R37/R38 と同じ（STOPPED） |
+| R40 | pending 1 件を残して stream 終了 | `unattributed=1`、`event stream ended`、以後その子の AFTER でも採用しない |
+| R41 | dispose 後の遅延配送 | 採用しない |
+| R42 | fence 内に `### Spec Compliance` と `- ❌ Issues found` を引用、fence 外に `### Spec Compliance` + `- ✅ Spec compliant` | COMPLIANT_REPORTED（fence 内を無視） |
+| R43 | 途中経過配送（wrapper running）の後に最終配送 | 途中経過で `failed/incomplete` +1、最終は `late/duplicate`（既知の制約、§9） |
 
 ## 11. 受け入れ条件
 
-- AC-G5-01: R01〜R27 が Unit/Integration テスト（Mock event stream、Mock tool hook）で再現され、期待どおりになる。
-- AC-G5-02: Review 観測が無い場合の Report 全体（text・JSON）が現行と同一。GAP-01〜04 の既存テストが無変更で通る。
+- AC-G5-01: R01〜R43 が Unit/Integration テスト（Mock event stream、Mock tool hook）で再現され、期待どおりになる。
+- AC-G5-02: Review 観測が無い場合（Lifecycle `DISABLED` を含む）の Report 全体（text・JSON）が現行と同一。既存テストの検証内容・期待値・既存機能の挙動は変更しない。ただし `EpochSnapshot.reviews` の必須化に伴う、既存 fixture への空値（`EMPTY_REVIEW_EVIDENCE`）の機械的な補完は許可する。
 - AC-G5-03: 保証境界フィールドと `schemaVersion` が不変。
 - AC-G5-04: 保持データに本文・prompt 全文が含まれないことをテストで確認する（snapshot に文字列 body が無い）。
 - AC-G5-05: SPEC.md、`docs/usage.md`、`docs/usage.ja.md` の GAP-05 記述を更新し、§9 の残存リスクを記載する。
 - AC-G5-06: `bun run test` / `typecheck` / `lint` / `build` を devcontainer で実行し、結果を記録する（既知のローカル typecheck 8 件は master と件数比較）。
+- AC-G5-07: GAP-05 の details が合計 11 行以内、各行 `GAP_DETAIL_LINE_MAX` 以内であることをテストで確認する。
 - 任意（Owner 判断）: 隔離 Host + Mock Provider の Spike 手順（`/tmp/gap05-spike` 相当）を製品 plugin で再実行し、R01/R02/R09 を確認する。
 
 ## 12. 実装境界とチェックポイント
