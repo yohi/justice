@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## [6.7.0](https://github.com/yohi/justice/compare/v6.6.0...v6.7.0) (2026-12-08)
+
+
+### Features
+
+* Daily Advisory の Epoch に Reviewer 配送の相関と観測 Lifecycle を追加 ([5cb9028](https://github.com/yohi/justice/commit/5cb9028b9374dc5231031a40f3e0e76c573505e4))
+* GAP-05 に Reviewer 不適合報告の観測を非対称に反映 ([0913e62](https://github.com/yohi/justice/commit/0913e621b243c78c9e4b652b512ed6d2f66ac83c))
+* GAP-05 に Superpowers Reviewer の Spec Compliance 報告観測を追加 ([ca6be1a](https://github.com/yohi/justice/commit/ca6be1a4342a9498de75756b579249bcafa2a096))
+* inbox 購読 Lifecycle で GAP-05 の Reviewer 報告観測を Report に配線し文書を更新 ([3b0d706](https://github.com/yohi/justice/commit/3b0d7062b7796187442d86c22892beae651d38ce))
+* Superpowers Reviewer 報告の Spec Compliance 判定を抽出する Pure Core を追加 ([34a161a](https://github.com/yohi/justice/commit/34a161a96d0c09939ccf32466dcd7b6687c9bb85))
+
+
+### Bug Fixes
+
+* 判定行に適合と不適合の両マークがある場合は順序を問わず AMBIGUOUS にする ([e0e8d0f](https://github.com/yohi/justice/commit/e0e8d0f718cca2bd63bedd1f4e51623fd7af12aa))
+* 子 ID 衝突時の ambiguous 計上を衝突ごとに最大 1 回へ限定 ([92ec7fb](https://github.com/yohi/justice/commit/92ec7fbf96cbaa02e1cb3cf69ae7630f6a7cb907))
+* 未購読時の STOPPED 遷移を無効化し DISABLED の互換を保証 ([3b97aca](https://github.com/yohi/justice/commit/3b97aca2461ab4f32bdd8ec88961709bb74c5696))
+* 警告行の矛盾した判定を検出 ([08dac45](https://github.com/yohi/justice/commit/08dac4505299bb864069355fc3ed8f4f4c401242))
+
 ## [6.6.0](https://github.com/yohi/justice/compare/v6.5.0...v6.6.0) (2026-12-08)
 
 
