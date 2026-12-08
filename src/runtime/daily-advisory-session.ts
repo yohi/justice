@@ -78,7 +78,7 @@ export interface AdvisorySessions {
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
-  /** Lifecycle transition; only DISABLED->ACTIVE, ACTIVE->STOPPED and DISABLED->STOPPED apply. Never throws. */
+  /** Lifecycle transition; only DISABLED->ACTIVE and ACTIVE->STOPPED apply (others ignored). Never throws. */
   setReviewObservation(mode: "ACTIVE" | "STOPPED"): void;
   /** `session.inbox.enqueued` event data. Never throws. */
   observeInbox(data: unknown): void;
@@ -653,7 +653,8 @@ export function createAdvisorySessions(
           if (reviewMode === "DISABLED") reviewMode = "ACTIVE";
           return;
         }
-        if (mode !== "STOPPED" || reviewMode === "STOPPED") return;
+        // Only ACTIVE -> STOPPED: a never-subscribed (DISABLED) instance must stay EMPTY (design §8.1, R26/R35).
+        if (mode !== "STOPPED" || reviewMode !== "ACTIVE") return;
         reviewMode = "STOPPED";
         for (const state of states.values()) {
           const review = state.review;

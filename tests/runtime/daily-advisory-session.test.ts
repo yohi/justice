@@ -1286,12 +1286,22 @@ describe("GAP-05 reviewer delivery observation", () => {
 
   it("ignores invalid lifecycle transitions", () => {
     const s = createAdvisorySessions();
+    s.turnOn("pre", null);
     s.setReviewObservation("STOPPED");
-    s.setReviewObservation("ACTIVE");
     s.turnOn("a", null);
+    expect(R(s, "pre")).toEqual(EMPTY_REVIEW_EVIDENCE);
+    expect(R(s)).toEqual(EMPTY_REVIEW_EVIDENCE);
+
+    // DISABLED -> STOPPED was a no-op, so ACTIVE -> STOPPED still works afterwards.
+    s.setReviewObservation("ACTIVE");
     sub(s, "a", "c1", "ses_1");
     deliver(s, "a", "i1", "ses_1");
-    expect(R(s).adopted).toEqual([]);
+    expect(R(s).adopted.length).toBe(1);
+    s.setReviewObservation("STOPPED");
+    s.setReviewObservation("ACTIVE");
+    sub(s, "a", "c2", "ses_2");
+    deliver(s, "a", "i2", "ses_2");
+    expect(R(s).adopted.length).toBe(1);
     expect(R(s).incomplete).toEqual(["STREAM_ENDED"]);
     expect(() => s.setReviewObservation("BOGUS" as never)).not.toThrow();
   });
