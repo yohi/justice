@@ -367,12 +367,10 @@ function reviewEntry(input: GapInput): GapEntry {
   const lines: string[] = [];
   reviews.adopted.slice(0, GAP_TASK_LIMIT).forEach((r, i) => {
     const task = typeof r.declaredTask === "number" ? String(r.declaredTask) : "UNKNOWN";
-    const plan =
-      candidate === null || r.declaredPlan === null
-        ? "UNKNOWN"
-        : r.declaredPlan === candidate
-          ? "MATCHES_CANDIDATE"
-          : "DIFFERS";
+    let plan: string;
+    if (candidate === null || r.declaredPlan === null) plan = "UNKNOWN";
+    else if (r.declaredPlan === candidate) plan = "MATCHES_CANDIDATE";
+    else plan = "DIFFERS";
     lines.push(
       clip(
         `review ${i + 1}: task=${task} (declared), plan=${plan} (declared), reported=${r.reported}` +
