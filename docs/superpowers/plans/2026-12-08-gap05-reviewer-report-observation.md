@@ -6,7 +6,7 @@
 
 **Architecture:** Pure Core に配送・prompt の解析（`review.ts`）と GAP-05 生成（`gap.ts`）を置く。Runtime の Epoch 状態（`daily-advisory-session.ts`）に観測 Lifecycle、subagent 呼出し表、子結合表、pending、配送採用ロジックを持たせ、`daily-advisory-commands.ts` が公開 `event.subscribe` の購読成否で Lifecycle を遷移させて配送を渡す。Report は snapshot の `reviews` を `buildGapAnalysis` に渡すだけ。RPC/TUI は無変更。
 
-**Tech Stack:** TypeScript、Vitest、Bun（devcontainer `flamboyant_chaplygin`、`-u root`）
+**Tech Stack:** TypeScript、Vitest、Bun（devcontainer 内で実行）
 
 **Spec:** `docs/superpowers/specs/2026-12-08-gap05-reviewer-report-observation-design.md`（§6 判定規則、§8.1 Lifecycle、§10 ケース表 R01〜R43 が正本）
 
@@ -22,7 +22,7 @@
 - 上限: prompt 262,144 文字、text 65,536 文字、呼出し表 64、子結合表 64、採用 32、pending 8、既読 inboxID 256、declaredPlan 128 文字、GAP-05 details 合計 11 行。
 - 追加 LLM Request、独自 Reviewer、強制 Gate、再実行、自動再購読、Session への書込み（prompt/synthetic）を行わない。
 - すべての hook/購読処理は fail-open（例外を外に出さない）。GAP-05 の観測停止は他機能に影響しない。
-- テスト実行: `docker exec -u root -w /workspaces/justice flamboyant_chaplygin bun run vitest run <path>`。
+- テスト実行（devcontainer 内）: `bun run vitest run <path>`。
 - git 操作は Host 側で、Owner の明示指示がある場合のみ。
 
 ## Review Focus
@@ -120,7 +120,7 @@ it("extractSpecVerdict treats decorated or quoted verdict lines as NO_VERDICT", 
 it("parseSubagentDelivery returns the verdict of a completed delivery", () => {
   expect(parseSubagentDelivery(item(wrap("ses_c", "### Spec Compliance\n- ❌ Issues found: z"))))
     .toEqual({ childId: "ses_c", outcome: { kind: "VERDICT", verdict: "ISSUES_REPORTED", cannotVerify: false } });
-  expect(kind(item(wrap("ses_c", "### Spec Compliance\r\n- ✅ Spec compliant").replace(/\n/g, "\r\n")))).toBe("VERDICT");
+  expect(kind(item(wrap("ses_c", "### Spec Compliance\n- ✅ Spec compliant").replace(/\n/g, "\r\n")))).toBe("VERDICT");
 });
 it("parseSubagentDelivery applies the documented precedence (R09-R11, R21, R22)", () => {
   expect(kind(item("x".repeat(REVIEW_TEXT_MAX + 1), { state: "error" }))).toBe("FAILED_OR_INCOMPLETE");
@@ -144,18 +144,20 @@ it("parseSubagentDelivery ignores non-subagent items", () => {
 
 - [ ] **Step 2: 失敗を確認**
 
-Run: `docker exec -u root -w /workspaces/justice flamboyant_chaplygin bun run vitest run tests/core/daily-advisory/review.test.ts`
+Run（devcontainer 内）: `bun run vitest run tests/core/daily-advisory/review.test.ts`
 Expected: FAIL（`review.ts` が存在しない）
 
 - [ ] **Step 3: `review.ts` を実装**
 
-設計 §6.1（分類）、§6.3 の `parseSubagentDelivery` 優先順位 1〜9、§6.5 を実装する。行分割は `split(/\r?\n/)`。fence は `advancePlanFence` で追跡し、`isFenceLine` が真の行は見出し・判定行の判定から除外する。判定行は先頭空白を除いた行が `- ` / `* ` で始まり、マーカー直後のトリム済み文字列が `✅ Spec compliant` / `❌ Issues found` / `⚠️ Cannot verify from diff` / `⚠ Cannot verify from diff` で始まるもの。wrapper 1 行目は `^<subagent sessionID="([^"]*)" state="([^"]*)" description=".*">$`。
+設計 §6.1（分類）、§6.3 の `parseSubagentDelivery` 優先順位 1〜9、§6.5 を実装する。行分割は `split(/\r?\n/)`。fence は `advancePlanFence` で追跡し、`isFenceLine` が真の行は見出し・判定行の判定から除外する。判定行は先頭空白を除いた行が `- ` / `* ` で始まり、マーカー直後のトリム済み文字列が `✅ Spec compliant` / `❌ Issues found` / `⚠️ Cannot verify from diff` / `⚠ Cannot verify from diff` で始まるもの。判定行に `✅ Spec compliant` と `❌ Issues found` の両マークが含まれる場合（順序を問わず、テンプレートの `|` 区切り形式を含む）は §6.5 手順 5 により `AMBIGUOUS` とする。wrapper 1 行目は `^<subagent sessionID="([^"]*)" state="([^"]*)" description=".*">$`。
 
 - [ ] **Step 4: 成功を確認**
 
 Run: 上と同じ。Expected: PASS
 
 - [ ] **Step 5: Commit**
+
+Host 側で、Owner の明示指示がある場合のみ実行する（Global Constraints 参照）。
 
 ```bash
 git add src/core/daily-advisory/review.ts tests/core/daily-advisory/review.test.ts
@@ -246,7 +248,7 @@ it("GAP-05 details never exceed 11 lines (AC-G5-07)", () => {
 
 - [ ] **Step 2: 失敗を確認**
 
-Run: `docker exec -u root -w /workspaces/justice flamboyant_chaplygin bun run vitest run tests/core/daily-advisory/gap.test.ts`
+Run（devcontainer 内）: `bun run vitest run tests/core/daily-advisory/gap.test.ts`
 Expected: FAIL（新ケースのみ）
 
 - [ ] **Step 3: `reviewEntry(input: GapInput): GapEntry` を `gap.ts` に追加し、GAP-05 の固定オブジェクトを置き換える**
@@ -258,6 +260,8 @@ Expected: FAIL（新ケースのみ）
 Run: 上と同じ。Expected: PASS（既存ケース含む）
 
 - [ ] **Step 5: Commit**
+
+Host 側で、Owner の明示指示がある場合のみ実行する（Global Constraints 参照）。
 
 ```bash
 git add src/core/daily-advisory/gap.ts tests/core/daily-advisory/gap.test.ts
@@ -332,7 +336,7 @@ const R = (s: AdvisorySessions, sid = "a") => s.snapshot(sid)!.reviews;
 
 - [ ] **Step 2: 失敗を確認**
 
-Run: `docker exec -u root -w /workspaces/justice flamboyant_chaplygin bun run vitest run tests/runtime/daily-advisory-session.test.ts tests/runtime/daily-advisory-report.test.ts`
+Run（devcontainer 内）: `bun run vitest run tests/runtime/daily-advisory-session.test.ts tests/runtime/daily-advisory-report.test.ts`
 Expected: session の新ケースが FAIL。report テストは型補完のみで既存ケースが PASS を維持（`EMPTY_REVIEW_EVIDENCE` 未定義なら Task 2 未完了）。
 
 - [ ] **Step 3: 実装**
@@ -344,6 +348,8 @@ Expected: session の新ケースが FAIL。report テストは型補完のみ�
 Run: 上と同じ。Expected: PASS（既存ケース含む）
 
 - [ ] **Step 5: Commit**
+
+Host 側で、Owner の明示指示がある場合のみ実行する（Global Constraints 参照）。
 
 ```bash
 git add src/runtime/daily-advisory-session.ts tests/runtime/daily-advisory-session.test.ts tests/runtime/daily-advisory-report.test.ts
@@ -383,12 +389,12 @@ report テスト:
 
 - [ ] **Step 2: 失敗を確認**
 
-Run: `docker exec -u root -w /workspaces/justice flamboyant_chaplygin bun run vitest run tests/runtime/daily-advisory-commands.test.ts tests/runtime/daily-advisory-report.test.ts`
+Run（devcontainer 内）: `bun run vitest run tests/runtime/daily-advisory-commands.test.ts tests/runtime/daily-advisory-report.test.ts`
 Expected: FAIL（新ケースのみ）
 
 - [ ] **Step 3: 実装**
 
-- commands: hook 登録の後、`typeof context.event?.subscribe === "function"` のときだけ `AbortController` を作り、`subscribe(...)` を try/catch で呼ぶ。同期 throw、または戻り値に関数の `Symbol.asyncIterator` が無ければ何もしない（`DISABLED` のまま）。iterable なら `sessions.setReviewObservation("ACTIVE")` を呼び、fire-and-forget の async 関数で反復する。`isRecord(ev) && ev.type === "session.inbox.enqueued"` のときだけ `sessions.observeInbox(ev.data)`。反復の正常終了・reject は `finally` で `sessions.setReviewObservation("STOPPED")`。dispose では既存 registration 解放の前に `abort()` と `setReviewObservation("STOPPED")`。再購読しない。
+- commands: hook 登録の後、`typeof context.event?.subscribe === "function"` のときだけ `AbortController` を作り、`subscribe(...)` を try/catch で呼ぶ。同期 throw、または戻り値に関数の `Symbol.asyncIterator` が無ければ何もしない（`DISABLED` のまま）。iterable なら `sessions.setReviewObservation("ACTIVE")` を呼び、fire-and-forget の async 関数で反復する。`isRecord(ev) && ev.type === "session.inbox.enqueued"` のときだけ `sessions.observeInbox(ev.data)`。fire-and-forget の反復には no-op の `catch`（fail-open）を置き、iterator の reject が unhandled rejection にならないようにする。反復の正常終了・reject は `finally` で `sessions.setReviewObservation("STOPPED")`。dispose では既存 registration 解放の前に `abort()` と `setReviewObservation("STOPPED")`。再購読しない。
 - report: LIMITED 経路の `buildGapAnalysis` 引数に `reviews: snapshot.reviews` を追加（`snapshot === null` 経路は変更しない）。
 - plugin コメント: Daily Advisory の段落に「`event.subscribe` が利用できる場合、`session.inbox.enqueued` を読み取り専用で購読し GAP-05 の Reviewer 報告観測に使う。購読不能時は GAP-05 を従来どおりとする」を追記。
 - 文書: SPEC.md L87 の GAP-05 を「Superpowers Task Reviewer の Spec Compliance 不適合報告の観測（`OBSERVED_GAP / REVIEWER_REPORTED_GAP`）。適合報告は NOT_EVALUATED のまま。Justice の判定ではない」に更新。`docs/usage.md` → `docs/usage.ja.md` の順で表の行を更新し、表の直後に設計 §9 の残存リスクを箇条書きで追加。
@@ -407,6 +413,8 @@ Run（すべて devcontainer、`-u root`）:
 `npx markdownlint-cli2 SPEC.md docs/usage.md docs/usage.ja.md docs/superpowers/specs/2026-12-08-gap05-reviewer-report-observation-design.md docs/superpowers/plans/2026-12-08-gap05-reviewer-report-observation.md`（未導入なら未実行と記録）
 
 - [ ] **Step 6: Commit**
+
+Host 側で、Owner の明示指示がある場合のみ実行する（Global Constraints 参照）。
 
 ```bash
 git add src/runtime/daily-advisory-commands.ts src/runtime/daily-advisory-report.ts src/opencode-v2-plugin.ts SPEC.md docs/usage.md docs/usage.ja.md tests/runtime/daily-advisory-commands.test.ts tests/runtime/daily-advisory-report.test.ts
