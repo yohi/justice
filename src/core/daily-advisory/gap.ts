@@ -320,7 +320,6 @@ function acEntry(input: GapInput, reference: Pick<GapEntry, "reference">): GapEn
   return { ...base, ...(reasonCode !== undefined ? { reasonCode } : {}), details };
 }
 
-/** Builds the fixed five-entry GAP analysis. Never throws; total over its input. */
 const REVIEW_ADVISORY_BASE =
   "Reviewer reports are observed, not judged by Justice; the reviewer is an LLM and may be wrong; a later fix may already resolve a reported issue.";
 
@@ -434,6 +433,7 @@ function reviewEntry(input: GapInput): GapEntry {
   };
 }
 
+/** Builds the fixed five-entry GAP analysis. Never throws; total over its input. */
 export function buildGapAnalysis(input: GapInput): ReadonlyArray<GapEntry> {
   const reference: Pick<GapEntry, "reference"> =
     input.planStatus === "SINGLE" && input.planPath !== undefined ? { reference: input.planPath } : {};
