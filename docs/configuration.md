@@ -226,8 +226,8 @@ Enable it with the `delegation` option of the Justice plugin entry:
 | `roles` | object, optional | Maps a role to an existing Request ID from `justice.jsonc`. A value is one Request ID or an array of 1 to 4 Request IDs (candidates the parent picks from by task difficulty). |
 
 - Roles are fixed: `explorer`, `implementer`, `task-reviewer`, `final-reviewer`. They follow the Superpowers role names. `task-reviewer` is the shared name for the per-task review; spec compliance review and code quality review keep separate purposes and verdicts, and the Map does not merge them.
-- A role without a `roles` entry maps to the Request ID of the same name. A role with neither a `roles` entry nor a same-name Request is shown as `(no mapping)`. Without a `justice.jsonc`, every role is `(no mapping)`, and the Map only says to choose among registered, subagent-eligible agents shown by the `subagent` tool, within native permissions. A fallback to `general` or `explore` is not guaranteed.
-- Keys are strict. An unknown key, an unknown role, a malformed or non-string Request ID, an empty array or more than 4 candidates makes the option invalid (`CONFIG_INVALID`), and the Map stays OFF. A Request ID that does not exist in `justice.jsonc` is not an option error; the line is shown as `(no mapping)`.
+- A role without a `roles` entry maps to the Request ID of the same name. A role with neither a `roles` entry nor a same-name Request is shown as `(no mapping)`. Without a `justice.jsonc` and without explicit `roles`, every role is `(no mapping)`, and the Map only says to choose among registered, subagent-eligible agents shown by the `subagent` tool, within native permissions. A fallback to `general` or `explore` is not guaranteed.
+- Keys are strict. An unknown key, an unknown role, a malformed or non-string Request ID, an empty array or more than 4 candidates makes the option invalid (`CONFIG_INVALID`), and the Map stays OFF. A `roles` entry that names a Request ID missing from `justice.jsonc` (including when there is no `justice.jsonc`) is not an option error, but the whole Map is not injected. A Request without an agent or category is shown as `(no agent configured)`.
 - `roles` only references IDs. No agent or model is configured twice, and `justice.jsonc` is not changed.
 - The option is read once at plugin registration. Restart the Host to apply a change.
 
@@ -252,6 +252,7 @@ The Map is not injected, and the session is not affected (fail-open), when any o
 - The plugin location is workspace-scoped or lacks a directory or project id (neither the hook nor the skill is registered).
 - The request is not a normal turn of a verified root session: child sessions, compaction, title and generate requests, and unidentified paths are excluded. The session record must exist, match the session id, project id and directory, have no workspace id and no parent.
 - The request's `tools` do not include `subagent` (the host exposes no way to delegate).
+- A `roles` entry names a Request ID that does not exist in `justice.jsonc`, or there is no `justice.jsonc` while `roles` is set.
 - The configuration cannot be read or resolved, `agent.list` fails or reports a different location, or the Map marker is already in that request's system context.
 
 The Map is re-evaluated for every request that meets the conditions; `agent.list` is re-read each time, so a registration change inside a session shows up on the next request.

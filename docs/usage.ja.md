@@ -122,7 +122,7 @@ stop_here: true
 
 Agentへ委譲できるかと、どのモデルでdispatchするかは別の問いです。Mapはモデルを推薦せず、モデルが表示されないことは委譲不能を意味しません。Skillは次の順でモデルを選びます。利用者の明示指示、次に既存のModel/Provider Policyに適合するモデル（例: S4がONのときのS4候補）です。どちらでも決まらない場合、親は推測や `model` の黙っての省略をせず、利用者に確認します。`model` の省略は利用者が許可した場合に限り、その場合の実効モデルは未確認です。
 
-SkillはDelegation Mapが有効なときだけ登録され、MapにはSkillへの案内行だけが含まれます。上記の語彙は、このページとSkillで説明し、Mapには載せません。
+SkillはDelegation Mapが有効なときだけ登録され、MapにはDelegation Guidanceのための Skill への案内行だけが含まれます（Owner優先とモデル選択順序の短いヘッダー文を除く）。上記の語彙は、このページとSkillで説明し、Mapには載せません。
 
 ## Daily Advisory
 

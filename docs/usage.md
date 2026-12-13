@@ -119,7 +119,7 @@ Write one line in your task instruction to state the execution method for the `s
 
 Whether an agent can be delegated to and which model to dispatch with are separate questions. The Map never recommends a model, and "no model shown" does not mean delegation is impossible. The skill picks the model in this order: your explicit instruction, then a model that complies with the existing model/provider policy (for example an S4 candidate when S4 is ON). If neither decides it, the parent asks you instead of guessing or silently omitting `model`. Omitting `model` is acceptable only when you allowed it, and the effective model in that case is not verified.
 
-The skill is registered only when the Delegation Map is enabled, and the Map carries only a pointer line to it. The vocabulary above is explained here and in the skill, not in the Map.
+The skill is registered only when the Delegation Map is enabled, and the Map carries only a skill pointer for delegation guidance (plus short owner-precedence and model-order header text). The vocabulary above is explained here and in the skill, not in the Map.
 
 ## Daily Advisory
 
