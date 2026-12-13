@@ -398,3 +398,40 @@ Mock・単体テストで経路の成立を確認する。実 LLM の自律的�
 - Skill 本文の最終的な文言（本書 §9 の要件を満たす範囲で）。
 - `roles` の長さ上限など、境界値の具体的な数値。
 - `agent.list` を読み直す頻度（§8、実機確認の結果に基づく）。
+
+## 15. 2.5.1 実機確認結果
+
+隔離 Host（OpenCode 2.5.1、Mock Provider、隔離した HOME / XDG、`OPENCODE_DISABLE_PROJECT_CONFIG=1`、`--standalone`）に Probe Plugin を載せて観測した（実施日 2026-12-14）。以下は観測事実のみで、Host のパスや認証情報は含めない。
+
+### 観測した事実
+
+- `context` イベントのフィールド: `sessionID`, `model`, `system`, `messages`, `options`, `agent`, `tools`。
+- Root（agent `build`）の `tools` に `subagent` が含まれる。Child（agent `general`）の `tools` には含まれない。
+- `session.get` の戻り値は Root で `parentID` を持たず、Child で `parentID` を持つ。どちらも `id`, `projectID`, `location.directory` を持つ。
+- Title Request では `title` hook だけが発火し、`context` は発火しない（`context` の回数は Title 以外の Model Request の回数と一致した）。
+- Probe が `session.compact`（`delivery: "queue"`）を呼ぶと `compaction` hook だけが発火し、`context` は発火しない。
+- Probe が `session.generate` を呼ぶと `generate` hook だけが発火し、`context` は発火しない。
+- `compaction` / `generate` のイベントも `agent` と `tools` を持つが、`context` とは別 hook である。
+- `agent.list()` の中央値（20 回）は 0.05 ms で、件数は 2（`build` 以外に定義した `general` を含む）。
+- `skill.transform` で追加した Skill は、Root と Child の Request の system 内 Skill 一覧に現れた。`skill` ツールを `id` で呼ぶと `<skill_content …>` が返った。
+- 固定版 2.5.1 のソース（ファイル・行）は入手できなかった（手元のソースは 2.3.2）。以下の判定はすべて実機観測による。
+
+### 判定
+
+| 経路 | 判定 | 根拠 |
+| --- | --- | --- |
+| Root の通常ターン | PASS | 実機観測。`context` 発火、`parentID` なし、`tools.subagent` あり |
+| Child Session のターン | PASS | 実機観測。`context` は発火するが `parentID` で判定でき、`tools.subagent` もない |
+| Compaction | PASS | 実機観測。`compaction` hook のみ発火し `context` は発火しない |
+| Title | PASS | 実機観測。`title` hook のみ発火し `context` は発火しない |
+| Generate | PASS | 実機観測。`generate` hook のみ発火し `context` は発火しない |
+| Skill 登録（D2） | PASS | 実機観測。一覧への掲載と読み込みを確認 |
+
+### 決定
+
+- 決定 (a): Root 通常ターンの識別は、`context` hook と §8 の Session / Location 検証（Root は `parentID` なし）で行う。追加の識別子は不要。
+- 決定 (b): `agent.list` の中央値が 20 ms 以下のため、注入する Request ごとに再取得する。R-7 は残余リスクとして維持する。
+
+### ゲート
+
+全経路が PASS のため、D1 の Runtime 実装と D2 の Skill 登録は HOLD にしない。ただし、これは 1 つの隔離環境と Mock Provider での観測であり、製品実装後の受入確認は Task 7 で行う。
