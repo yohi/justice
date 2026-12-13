@@ -321,17 +321,54 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
     const registered: string[] = [];
     const advisoryDispose = vi.fn(async (): Promise<void> => undefined);
     const missingSessionID = `ses_${"A".repeat(24)}`;
+    const statusCodeSessionID = `ses_${"B".repeat(24)}`;
+    const httpClientSessionID = `ses_${"C".repeat(24)}`;
+    const httpOtherStatusSessionID = `ses_${"D".repeat(24)}`;
+    const unavailableSessionID = `ses_${"E".repeat(24)}`;
+    const sessionErrors = new Map<string, Error>([
+      [
+        missingSessionID,
+        new Error("session lookup failed", {
+          cause: Object.assign(new Error("session not found"), { name: "Session.NotFoundError" }),
+        }),
+      ],
+      [
+        statusCodeSessionID,
+        Object.assign(new Error("request failed"), {
+          _tag: "StatusCodeError",
+          response: { status: 404 },
+        }),
+      ],
+      [
+        httpClientSessionID,
+        Object.assign(new Error("request failed"), {
+          _tag: "HttpClientError",
+          reason: Object.assign(new Error("request failed"), {
+            _tag: "StatusCodeError",
+            response: { status: 404 },
+          }),
+        }),
+      ],
+      [
+        httpOtherStatusSessionID,
+        Object.assign(new Error("request failed"), {
+          _tag: "HttpClientError",
+          reason: Object.assign(new Error("request failed"), {
+            _tag: "StatusCodeError",
+            response: { status: 500 },
+          }),
+        }),
+      ],
+      [unavailableSessionID, new Error("session service unavailable")],
+    ]);
     let executeAdvisoryRpc: ((input: unknown) => Promise<unknown>) | undefined;
     const full = {
       location: { directory: "/nonexistent/justice-v2-test" },
       tool: { transform: handles.toolTransform, hook: vi.fn(async () => ({ dispose: advisoryDispose })) },
       session: {
         get: vi.fn(async (i: { sessionID: string }) => {
-          if (i.sessionID === missingSessionID) {
-            const notFound = new Error("session not found");
-            notFound.name = "Session.NotFoundError";
-            throw new Error("session lookup failed", { cause: notFound });
-          }
+          const error = sessionErrors.get(i.sessionID);
+          if (error !== undefined) throw error;
           return { id: i.sessionID };
         }),
       },
@@ -348,12 +385,19 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
 
     expect(registered).toEqual(["justice-daily-advisory", "execute"]);
     expect(handles.added.map((t) => t.name)).toEqual(["justice_review"]);
-    const rejected = await executeAdvisoryRpc?.({
-      command: "justice-status",
-      sessionID: missingSessionID,
-      directory: "/nonexistent/justice-v2-test",
-    });
-    expect(rejected).toMatchObject({ outcome: "REJECTED" });
+    const execute = (sessionID: string): Promise<unknown> => {
+      if (executeAdvisoryRpc === undefined) throw new Error("RPC handler was not registered");
+      return executeAdvisoryRpc({
+        command: "justice-status",
+        sessionID,
+        directory: "/nonexistent/justice-v2-test",
+      });
+    };
+    await expect(execute(missingSessionID)).resolves.toMatchObject({ outcome: "REJECTED" });
+    await expect(execute(statusCodeSessionID)).resolves.toMatchObject({ outcome: "REJECTED" });
+    await expect(execute(httpClientSessionID)).resolves.toMatchObject({ outcome: "REJECTED" });
+    await expect(execute(httpOtherStatusSessionID)).resolves.toMatchObject({ outcome: "UNAVAILABLE" });
+    await expect(execute(unavailableSessionID)).resolves.toMatchObject({ outcome: "UNAVAILABLE" });
     expect(typeof cleanup).toBe("function");
     if (typeof cleanup !== "function") throw new Error("setup did not return cleanup");
     await cleanup();
