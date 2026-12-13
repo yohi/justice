@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [6.8.0](https://github.com/yohi/justice/compare/v6.7.2...v6.8.0) (2026-12-13)
+
+
+### Features
+
+* **delegation:** Delegation Map と Delegation Policy Skill を追加 ([#357](https://github.com/yohi/justice/issues/357)) ([46eac7f](https://github.com/yohi/justice/commit/46eac7f86ba7d7e3216dde44f00bf5938f6e15b0))
+* **delegation:** Delegation Policy Skill を同梱し opt-in 時に登録 ([7844444](https://github.com/yohi/justice/commit/78444442269e0f91405ecab22e3c11af080a0074))
+* **delegation:** Root Session に Delegation Map を注入する context hook を追加 ([b2999f6](https://github.com/yohi/justice/commit/b2999f6e4c227c9a7336abc49bf423452acb5623))
+* **delegation:** V2 Server Plugin に Delegation Map を配線 ([11fa0f8](https://github.com/yohi/justice/commit/11fa0f86401f29add7d7335629a6d8e1a6007833))
+* **delegation:** 役割と Native Agent の対応を描画する純粋コアを追加 ([98fc305](https://github.com/yohi/justice/commit/98fc305104579c14d4cfddff26b2a42c7fc98b9b))
+
 ## [6.7.2](https://github.com/yohi/justice/compare/v6.7.1...v6.7.2) (2026-12-13)
 
 
