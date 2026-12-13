@@ -20,6 +20,7 @@ import {
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
 import { registerModelPresetPlugin, type ModelPresetPlugin } from "./runtime/model-preset-plugin";
+import { registerDelegationMapPlugin, type DelegationMapPlugin } from "./runtime/delegation-map-plugin";
 import { registerS4Plugin } from "./runtime/s4-plugin";
 import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
 
@@ -372,9 +373,24 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         } catch {
           // S4 is independent and fail-open.
         }
+        // Delegation Map is an independent context hook (default OFF, fail-open); registered after S4.
+        let delegation: DelegationMapPlugin | undefined;
+        try {
+          delegation = await registerDelegationMapPlugin(
+            context as unknown as Parameters<typeof registerDelegationMapPlugin>[0],
+            deps.s4ConfigReadPort === undefined ? {} : { configReadPort: deps.s4ConfigReadPort },
+          );
+        } catch {
+          // fail-open: the Map stays unavailable; S4/presets/review are unaffected.
+        }
         return async (): Promise<void> => {
           try {
             await preset?.dispose();
+          } catch {
+            /* fail-open */
+          }
+          try {
+            await delegation?.dispose();
           } catch {
             /* fail-open */
           }
