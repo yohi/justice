@@ -207,6 +207,13 @@ function advisoryContextOf(context: Plugin.Context): AdvisoryHostContext | undef
 }
 
 function isSessionNotFoundError(error: unknown): boolean {
+  type SessionLookupError = {
+    readonly _tag?: unknown;
+    readonly name?: unknown;
+    readonly reason?: unknown;
+    readonly response?: unknown;
+    readonly cause?: unknown;
+  };
   const isNotFoundStatus = (value: {
     readonly _tag?: unknown;
     readonly name?: unknown;
@@ -220,30 +227,31 @@ function isSessionNotFoundError(error: unknown): boolean {
       (response as { readonly status?: unknown }).status === 404
     );
   };
+  const isSessionNotFoundTag = (value: SessionLookupError): boolean =>
+    value._tag === "SessionNotFoundError" ||
+    value.name === "SessionNotFoundError" ||
+    value._tag === "Session.NotFoundError" ||
+    value.name === "Session.NotFoundError";
+  const isSessionNotFoundResponse = (value: SessionLookupError): boolean => {
+    if (value._tag === "StatusCodeError") return isNotFoundStatus(value);
+    if (value._tag !== "HttpClientError") return false;
+    const reason = value.reason;
+    return (
+      typeof reason === "object" &&
+      reason !== null &&
+      isNotFoundStatus(reason as SessionLookupError)
+    );
+  };
   let current = error;
   for (let depth = 0; depth < 4; depth++) {
     if (typeof current !== "object" || current === null) return false;
-    const record = current as {
-      readonly _tag?: unknown;
-      readonly name?: unknown;
-      readonly reason?: unknown;
-      readonly response?: unknown;
-      readonly cause?: unknown;
-    };
-    if (record._tag === "StatusCodeError") return isNotFoundStatus(record);
-    if (record._tag === "HttpClientError") {
-      const reason = record.reason;
-      if (typeof reason !== "object" || reason === null) return false;
-      return isNotFoundStatus(
-        reason as {
-          readonly _tag?: unknown;
-          readonly name?: unknown;
-          readonly response?: unknown;
-        },
-      );
-    }
-    if (record._tag !== "ClientError" && record.name !== "ClientError") return false;
-    current = record.cause;
+    const record = current as SessionLookupError;
+    if (isSessionNotFoundTag(record) || isSessionNotFoundResponse(record)) return true;
+    current =
+      record._tag === "HttpClientError"
+        ? (record.cause ?? record.reason)
+        : record.cause;
+    if (current === undefined) return false;
   }
   return false;
 }

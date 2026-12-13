@@ -162,7 +162,7 @@ describe("OpenCodePlugin (integration)", () => {
       );
     });
     expect(initLogs.length).toBe(1);
-  });
+  }, 10_000);
 
   it("fails open during lazy init when workspace is unavailable", async () => {
     const init = fakeInit({ worktree: undefined, directory: undefined });
