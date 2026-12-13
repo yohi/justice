@@ -101,6 +101,29 @@ stop_here: true
 
 後続Task、追加レビュー、Merge、Release、環境変更を自動開始しません。承認された目的を達成し、進行を妨げるリスクが残らなければ終了します。別のHandoffや追加文書作成を既定の完了要件にはしません。
 
+## Delegation
+
+任意の [Delegation Map](configuration.md#delegation-map) は、Root Sessionに対して、`explorer`、`implementer`、`task-reviewer`、`final-reviewer` の各役割に合う登録済みNative Agentを示します。同梱の `justice-delegation-policy` Skillは、親が委譲の要否と推奨する実行方式を判断する助けになります。どちらもGuidanceのみで、認可・強制・起動は行わず、登録されていることは実行が許可されていることを意味しません。
+
+### 実行方式
+
+`superpowers:writing-plans` のハンドオフに対する実行方式は、Taskの指示に次の1行で書きます。
+
+```text
+実行方式: subagent-driven | native | auto
+```
+
+- `subagent-driven` または `native`: 利用者の明示選択です。Workflowは事前指定された実行方式として保持し、ハンドオフでは確認だけを行います。
+- `auto`、または行なし: 親がSkillの基準で推奨し、通常のハンドオフで提示します。
+- 利用者の明示指示（レビュー禁止、回数制限、承認範囲、実行方式）は常にSkillより優先されます。Skillは、指示がない部分を補うだけです。
+- この行を解釈するParser、Hook、Schedulerはなく、親が読む運用上の取り決めです。
+
+### 委譲先のモデル
+
+Agentへ委譲できるかと、どのモデルでdispatchするかは別の問いです。Mapはモデルを推薦せず、モデルが表示されないことは委譲不能を意味しません。Skillは次の順でモデルを選びます。利用者の明示指示、次に既存のModel/Provider Policyに適合するモデル（例: S4がONのときのS4候補）です。どちらでも決まらない場合、親は推測や `model` の黙っての省略をせず、利用者に確認します。`model` の省略は利用者が許可した場合に限り、その場合の実効モデルは未確認です。
+
+SkillはDelegation Mapが有効なときだけ登録され、MapにはDelegation Guidanceのための Skill への案内行だけが含まれます（Owner優先とモデル選択順序の短いヘッダー文を除く）。上記の語彙は、このページとSkillで説明し、Mapには載せません。
+
 ## Daily Advisory
 
 OpenCode V2 Native TUIで観測したい作業の前にOpt-inします。Serverが状態とGitスナップショットを扱い、TUIはRPC結果を直接表示します。
