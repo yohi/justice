@@ -6,7 +6,7 @@
 
 V1 exports the factory at @yohi/justice and @yohi/justice/opencode. V2 resolves the package's ./server and ./tui exports. Do not assume V1 hook behavior in V2.
 
-V2 targets OpenCode 2.3.2 and @opencode/plugin@2.3.2. The SDK is an optional peer and must be provided explicitly. NodeNext consumers with full dependency checking may also need @types/json-schema@7.0.15 for the upstream SDK dependency.
+V2's established target is OpenCode 2.3.2 with @opencode/plugin@2.3.2. OpenCode 2.5.1 with @opencode/plugin@2.5.1 has partial compatibility evidence: the isolated Host loaded the Server plugin and served its Daily Advisory RPCs. Native TUI loading and interaction, Model Preset behavior, and Freedom/Profile coexistence remain unverified; do not treat 2.5.1 as fully supported. The SDK is an optional peer and must be provided explicitly. NodeNext consumers with full dependency checking may also need @types/json-schema@7.0.15 for the upstream SDK dependency.
 
 ## Package installation
 
@@ -21,6 +21,12 @@ Obtain the selected package and matching V2 SDK in the environment used by the h
 
 ```bash
 npm install @yohi/justice @opencode/plugin@2.3.2
+```
+
+For the limited OpenCode 2.5.1 Server-plugin evidence, install the matching SDK explicitly:
+
+```bash
+npm install @yohi/justice @opencode/plugin@2.5.1
 ```
 
 Register the V2 package entry as in the [Quick Start](../README.md#quick-start), then restart OpenCode. Check [releases](https://github.com/yohi/justice/releases) and pin an intended version for reproducibility. Repository version and published package availability are distinct. Recorded V2 host tests used an unpacked local package with a mock provider; registry-based host installation/update is not established by this evidence.

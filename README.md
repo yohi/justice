@@ -12,11 +12,11 @@ Quality control and model-selection assistance for AI-assisted development in Op
 Justice connects plan-driven development (including Superpowers) with execution and evidence. It helps developers distinguish agent completion claims from observed results, inspect development activity, and choose model candidates without taking over execution.
 
 > [!IMPORTANT]
-> OpenCode V1 and V2 have different integration contracts. The V2 integration targets OpenCode 2.3.2. Daily Advisory and S4 guidance are opt-in, session-scoped and advisory only. Model Manager previews changes but cannot save configuration files or apply models to native execution.
+> OpenCode V1 and V2 have different integration contracts. The established V2 target is OpenCode 2.3.2. OpenCode 2.5.1 has partial Server-plugin evidence only; Native TUI and other integration paths remain unverified. Daily Advisory and S4 guidance are opt-in, session-scoped and advisory only. Model Manager previews changes but cannot save configuration files or apply models to native execution.
 
 ## Quick Start
 
-For OpenCode V2 with the native TUI, obtain the package from GitHub Packages using authorized package-read credentials. Prepare OpenCode 2.3.2 and its matching SDK following [installation](docs/installation.md). Register the package with the host's V2 package entry format, restart the host, select a session and run the three commands below.
+For the established OpenCode V2 target, obtain the package from GitHub Packages using authorized package-read credentials. Prepare OpenCode 2.3.2 and its matching SDK following [installation](docs/installation.md). OpenCode 2.5.1 is not yet established for Native TUI use; see the limited evidence and remaining gaps in [installation](docs/installation.md). Register the package with the host's V2 package entry format, restart the host, select a session and run the three commands below.
 
 ```jsonc
 {

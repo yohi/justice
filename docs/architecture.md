@@ -41,7 +41,7 @@ The server owns Daily and S4 activation state and configuration observation. The
 | Capability | Boundary |
 | --- | --- |
 | V1 workflow | Not ported to V2 |
-| V2 host | SDK 2.3.2 target; other versions not established |
+| V2 host | OpenCode/SDK 2.3.2 established target; 2.5.1 Server-plugin path has partial isolated evidence only; Native TUI and other paths unverified |
 | V2 review | Summary only; resolution denied |
 | Daily Advisory | Limited observations, not a formal gate |
 | Strict Assurance | Separate opt-in, bounded Owner input |
