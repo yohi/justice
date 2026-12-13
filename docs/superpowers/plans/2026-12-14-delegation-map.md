@@ -14,11 +14,13 @@
 
 - Default OFF: absent `delegation` or `enabled: false` registers no hook and no skill, and changes no existing output.
 - The Map never shows model recommendations and never reads or writes S4 state; `src/core/s4-guidance.ts` and the S4 resolver are not modified.
-- Map text ≤ 1,200 chars (`DELEGATION_MAP_MAX_CHARS = 1200`).
+- Map text ≤ 1,200 chars (`DELEGATION_MAP_MAX_CHARS = 1200`) for every accepted input, including 256-char Request and Agent IDs (`s4IdSchema` max). Omission follows spec §8 "Context 上限" (alt lines from the end, then whole primary lines from the last role; IDs are never cut or renamed).
 - Role vocabulary is fixed: `explorer`, `implementer`, `task-reviewer`, `final-reviewer`.
 - `roles` value: one Request ID or an array of 1–4 Request IDs (each must satisfy the existing `s4IdSchema`).
 - Permission is always rendered `NOT_EVALUATED`; registration never claims runnability or permission.
-- Not injected on: Child sessions, requests without `tools.subagent`, Workspace-scoped locations, `agent.list` failure, location mismatch, root-check failure, config read failure, `CONFIG_INVALID`, Verified Root rejection.
+- Not injected on: Child sessions, requests without `tools.subagent`, Workspace-scoped locations, `agent.list` failure, location mismatch, any failure of the spec §8 "Session / Location の検証" (record shape, session id, project id, workspace, directory, root), config read failure, `CONFIG_INVALID`, Verified Root rejection. A failed check never falls back to an existing snapshot.
+- Runtime gate (spec §8 "Runtime 契約の成立条件"): D1 hook registration and wiring (T3 Step 3 hook part, T5, T7 D1 scenarios) proceed only when Task 1 records PASS for the root normal turn, the child turn, and each of compaction/title/generate. D2 skill registration (T4 registration part, T7 skill scenario) proceeds only when Task 1 records PASS for skill registration. Unobserved ≠ PASS. Work outside a held boundary (T2, T4 Steps 1–2 and the `parsePolicySkill`/`loadPolicySkill` code, T6 drafts that do not describe held features as available) may continue.
+- Models: the Map never recommends a model. The Skill keeps SDD's explicit-model rule and the spec §8 priority (owner instruction → policy-compliant model → do not guess; ask the owner; omit `model` only with owner permission).
 - Pure core (`src/core/**`) never imports `@opencode-ai/*` or `@opencode/*`. All runtime I/O is fail-open and never throws into the host.
 - Public state is `readonly` / frozen. The only public tool remains `justice_review`. No persistence, RPC, TUI command, scheduler or ledger.
 - Commands run in the devcontainer (`docker exec -u root -w /workspaces/justice <container> bun run …`). If the devcontainer fails for the known environment reason (no `@opencode/*` in the node_modules volume), run on the host after `bun install --frozen-lockfile` and report which environment was used. Git runs on the host only.
@@ -42,7 +44,7 @@
 
 **Interfaces:**
 
-- Produces for T3/T4: the recorded facts below, which fix two open choices: (a) whether hook name `context` alone excludes compaction/title/generate and child turns can be told apart by `session.get(...).parentID`; (b) how often `agent.list` is re-read (cost per call).
+- Produces for T3/T4: a PASS / FAIL / INCONCLUSIVE verdict per path (spec §8 table) plus two decisions: (a) the identifier T3 uses for a root normal turn; (b) how often `agent.list` is re-read (cost per call). Unobserved is INCONCLUSIVE, never PASS.
 
 - [ ] **Step 1: Write a probe plugin** (`/tmp/delegation-spike/plugin/index.js`, V2 `{ id, setup }` shape) that:
   - registers `session.hook("context", …)`, appending `{ sessionID, agent, toolNames: Object.keys(event.tools ?? {}), systemParts: event.system.length }` to a JSONL file;
@@ -53,6 +55,11 @@
 - [ ] **Step 2: Run against the fixed 2.5.1 binary** (`~/.local/opt/opencode-v2-2.5.1/node_modules/.bin/opencode run --standalone --auto -m mock/m "go"`). The mock answers turn 1 with one `subagent` tool call (`agent: "general"`) and plain text afterwards. Define `general` as `mode: subagent` in the isolated config.
   Expected: JSONL lines for the root and child contexts; `mock.log` holds the request bodies.
 - [ ] **Step 3: Check `probe-skill`.** Confirm the skill appears in the `skill` tool description or schema of the captured root request body, and that a `skill` call for it returns `probe body` (second mock scenario: the model calls `skill` with `id: "probe-skill"`).
+- [ ] **Step 3a: Exercise the non-turn paths.**
+  - Title: let the isolated config keep title generation on, so the first turn triggers a title request; check whether the probe's `context` log gains an entry without a matching root/child turn while the `title` hook fires.
+  - Compaction: trigger one compaction in the isolated session (a session compaction command or API call available in 2.5.1). If no compaction can be triggered, mark it INCONCLUSIVE for observation.
+  - Generate: call `session.generate` from the probe plugin if the 2.5.1 plugin API exposes it. Otherwise mark it INCONCLUSIVE for observation.
+  - Source inspection is an accepted alternative for any INCONCLUSIVE observation: cite the OpenCode source at the tag matching 2.5.1 (file and line) showing that the path dispatches only its own hook (`compaction` / `title` / `generate`) and not `context`, or that the `context` event carries a field that identifies the path. Without such a citation the path stays INCONCLUSIVE.
 - [ ] **Step 4: Record facts in spec §15:**
   - context fields present;
   - whether `tools` contains `subagent` for `build` (root) and for the child;
@@ -60,10 +67,12 @@
   - which other hooks fired;
   - the median `agent.list` latency;
   - the skill-list and skill-load result;
-  - decision (a): if `context` fired only for root and child agent turns, the hook name plus `parentID` is the identifier. Otherwise record the extra discriminator (e.g. an event field) that T3 must apply, and treat anything unidentifiable as no-inject;
+  - the verdict table (spec §8): root normal turn, child turn, compaction, title, generate, skill registration — each PASS / FAIL / INCONCLUSIVE, with the evidence (observation or source citation);
+  - decision (a): if `context` fired only for root and child agent turns, the hook name plus the §8 session checks is the identifier. Otherwise record the extra discriminator (e.g. an event field) that T3 must apply, and treat anything unidentifiable as no-inject;
   - decision (b): re-read `agent.list` on every injected request if the median is ≤ 20 ms; otherwise only on session start and on config-revision change (spec R-7 stays as residual).
 
   No absolute host paths or credentials go into the spec.
+- [ ] **Step 4a: Apply the gate.** If any D1 path is not PASS, mark D1 runtime work (T3 hook registration, T5, T7 D1 scenarios) as HOLD. If skill registration is not PASS, mark D2 registration (T4 Steps 3–5 registration part, T7 Step 2 (iii)) as HOLD. Continue only with work outside the held boundaries, then stop at a Human Owner checkpoint that reports the verdicts. Do not weaken a check to get past the gate.
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -105,7 +114,8 @@ git commit -m "docs: Delegation Map の 2.5.1 実機契約確認結果を記録"
   - `renders a request without a configured agent`: roles `{explorer:"orphan"}` → candidate with no `agent`; the rendered text contains `explorer` and `no agent configured`.
   - Rendering, using the spec §8 header (exact copy; the skill line only when `skillAvailable`):
     - The first line equals `DELEGATION_MARKER`.
-    - The text contains `NOT_EVALUATED`, `does not mean delegation is impossible`, `model/provider policy, explicit owner instructions, and native permissions`, and `Owner instructions take precedence`.
+    - The text contains `NOT_EVALUATED`, `does not mean delegation is impossible`, `by owner instructions, then model/provider policy`, `never bypass`, `ask the owner`, and `Owner instructions take precedence`.
+    - It does not contain `実行方式` (the D3 vocabulary lives in the Skill and user docs; spec §10).
     - It contains `justice-delegation-policy` iff `skillAvailable`.
     - It never contains `Recommended Model` or a provider/model string.
   - Line format, one line per candidate, first candidate `<role padded to 14> -> <agent> [<status>] (request: <id>)`, further ones `alt -> …` indented by two spaces:
@@ -114,7 +124,11 @@ git commit -m "docs: Delegation Map の 2.5.1 実機契約確認結果を記録"
     - `[NOT registered]`
   - NO_MAPPING line: `<role> -> (no mapping)`.
   - When any `NOT registered`, `no agent configured` or `no mapping` line exists, one closing line: `For unmapped or NOT registered roles, choose from the subagent tool's listed agents within native permissions and policy, or work inline.`
-  - `stays within 1,200 chars`: 4 roles × 4 candidates with 60-char agent IDs → `length ≤ 1200`; drops trailing `alt` lines first and ends with `(N candidate(s) omitted: output limit)`.
+  - `fixed part stays within 900 chars`: header + skill line + closing line + omission line with a 2-digit N → `length ≤ 900`.
+  - `drops alt lines first`: 4 roles × 4 candidates with 60-char IDs → `length ≤ 1200`; every primary line present; the last role's last `alt` line is the first to go; ends with `(N line(s) omitted: output limit; see the subagent tool's agent list)` where N equals the number of dropped lines.
+  - `drops whole primary lines when alt removal is not enough`: 4 roles × 1 candidate, every Request ID and Agent ID exactly 256 chars → `length ≤ 1200`; lines are dropped from `final-reviewer` backwards; header sentences (`NOT_EVALUATED`, `never bypass`, `Owner instructions take precedence`) still present.
+  - `maximum input`: 4 roles × 4 candidates, all IDs 256 chars → `length ≤ 1200`.
+  - `never cuts an ID`: for each of the three limit tests, every 256-char (or 60-char) ID either appears whole in the text or not at all (assert per ID: `text.includes(id)` or no prefix of length ≥ 8 appears).
   - `hasDelegationMarker` is true for `[{type:"text", text: DELEGATION_MARKER + "\n…"}]` and false for preset markers and non-text parts.
 - [ ] **Step 3: Run** `bun run vitest run tests/core/delegation-map` → FAIL (modules missing).
 - [ ] **Step 4: Implement** `options.ts` (zod `strictObject`, `roles` as a partial strict object keyed by role, value `s4IdSchema | array(s4IdSchema).min(1).max(4)`, normalized to arrays) and `map.ts` (agent resolution: `request.agent ?? categoryAgents.get(request.category)`). Freeze all outputs. Import nothing from `@opencode*`.
@@ -147,16 +161,18 @@ git commit -m "feat(delegation): 役割と Native Agent の対応を描画する
   - `type DelegationContextEvent = { readonly sessionID: string; readonly agent?: unknown; readonly tools?: unknown; system: unknown[] }`
   - `type DelegationPluginContext` (structural: `options?`, `location: { directory?: string; workspaceID?: string; project?: { id?: string } }`, `session.get`, `session.hook("context", cb)`, `agent.list()`, optional `skill.transform`)
   - `type DelegationPluginOptions = Readonly<{ configReadPort?: ConfigReadPort; parseConcrete?: ParseConcrete; policySkill?: () => Promise<PolicySkillSource | undefined>; maxSessions?: number }>` (`PolicySkillSource` from T4; default `maxSessions` = 64)
-  - `type DelegationPluginState = "DISABLED" | "CONFIG_INVALID" | "UNSUPPORTED_PATH" | "ENABLED" | "ERROR"`
+  - `type DelegationPluginState = "DISABLED" | "CONFIG_INVALID" | "UNSUPPORTED_PATH" | "CONTEXT_UNAVAILABLE" | "ENABLED" | "ERROR"` (`UNSUPPORTED_PATH`: `location.workspaceID` present; `CONTEXT_UNAVAILABLE`: `location.directory` or `location.project.id` not a non-empty string)
   - `registerDelegationMapPlugin(context, options?): Promise<Readonly<{ state(): DelegationPluginState; skillRegistered(): boolean; dispose(): Promise<void> }>>`
   - `agentListingFromList(list: unknown, directory: string): AgentListing | undefined` (undefined on a malformed list or a `location.directory` mismatch)
 
 - [ ] **Step 1: Write failing tests.** Use a harness modeled on `tests/runtime/model-preset-plugin.test.ts`, with an in-memory `ConfigReadPort` and the `GLOBAL` fixture style of `tests/unit/s4-model-config-runtime.test.ts`. The fixture has requests `explorer`, `implementer`, `reviewer`. `session.get` returns `{ id, projectID: "project", location: { directory: "/fixture" } }`, and adds `parentID` for child sessions.
-  - `OFF registers no hook and no skill` (state `DISABLED`); `invalid options → CONFIG_INVALID, no hook`; `workspace location → UNSUPPORTED_PATH, no hook`.
+  - `OFF registers no hook and no skill` (state `DISABLED`); `invalid options → CONFIG_INVALID, no hook`; `workspace location → UNSUPPORTED_PATH, no hook`; `missing or empty location.directory / location.project.id → CONTEXT_UNAVAILABLE, no hook, no skill`.
   - `injects once into a root request that exposes subagent`: `tools: { subagent: {...}, read: {...} }` → `system` gains exactly one part whose text starts with `DELEGATION_MARKER`; calling the hook again with the same `system` array adds nothing.
   - `supplies again on the next request`: a fresh `system` array on a second event in the same session → injected again.
   - `skips when tools is missing or malformed` (`undefined`, `[]`, `"subagent"`, `{}` without `subagent`).
   - `skips child sessions`, and skips when `session.get` throws or returns a mismatched `id`.
+  - `rejects every session/location check failure` (spec §8 table; one case each, all → not injected): `sessionID` empty; record `null`, a string, or an array; `id` mismatch; `projectID` mismatch or missing; `workspaceID` present on the session; `location` missing; `location.directory` missing or different; `parentID` a non-empty string (child); `parentID` malformed (`""`, `0`, `{}`) → not injected.
+  - `no snapshot reuse after a failed check`: inject once, then one event fails a session check → not injected and `buildDelegationEntries` / the cached text is not used; the next valid event re-validates before reuse.
   - `does not inject after the session location changes`: the first event is injected; then `session.get` returns `location.directory: "/other"` → not injected.
   - `agent.list failure or location mismatch → no inject`; `an agent missing from a good list → NOT registered line`.
   - `rebuilds the snapshot when the config revision changes`: inject, mutate the port's global text (rename the `explorer` agent), next event → new agent shown and `agent.list` called again.
@@ -169,7 +185,7 @@ git commit -m "feat(delegation): 役割と Native Agent の対応を描画する
 - [ ] **Step 3: Implement `registerDelegationMapPlugin`.** Check order per request, from cheapest to costliest. Each failure returns silently.
   1. `tools` has `subagent`
   2. no marker
-  3. `session.get`: root, `projectID` and `location.directory` equal to the plugin's
+  3. non-empty `sessionID`, then `session.get` and every check of spec §8 "Session / Location の検証" (object record, `id`, `projectID`, no `workspaceID`, `location.directory`, root = `parentID` absent; malformed `parentID` → skip). The root result is not cached.
   4. `loadConfig` → `resolveConfig` (the legacy kind maps to empty requests with revision `"legacy"`)
   5. snapshot reuse only when the revision is equal, else re-read `agent.list` (and per decision (b))
   6. `buildDelegationEntries`
@@ -212,7 +228,13 @@ git commit -m "feat(delegation): Root Session に Delegation Map を注入する
     - `Do not repeat review just because a new finding appeared`
     - `Do not escalate to a higher-tier model`
     - `does not mean delegation is impossible`
-    - `model/provider policy, explicit owner instructions`
+    - `model on every dispatch`
+    - `providerID/modelID`
+    - `does not lift that rule`
+    - `do not guess`
+    - `do not silently omit`
+    - `ask the owner`
+    - ``Omit `model` only when the owner allowed it``
     - `re-delegation`
     - `not an enforced permission`
   - `parsePolicySkill` returns undefined without front matter.
@@ -223,6 +245,7 @@ git commit -m "feat(delegation): Root Session に Delegation Map を注入する
     - `skill transform failure keeps the Map without the skill line`;
     - `omits the skill line when the policy skill is unavailable` (`policySkill: async () => undefined`);
     - `a throwing draft.add is contained`.
+  Steps 1–2 and the `parsePolicySkill`/`loadPolicySkill` code are outside the D2 gate. The registration part (plugin tests above, `skill.transform` wiring) proceeds only if Task 1 recorded skill registration as PASS; otherwise leave it HOLD and keep `skillAvailable: false`.
 - [ ] **Step 3: Run** both test files → FAIL
 - [ ] **Step 4: Implement.** `loadPolicySkill` uses `node:fs/promises` `readFile` and `fileURLToPath`. Registration wraps `draft.add` in try/catch, per the Superpowers note that a throw inside the callback disables the plugin. `skillRegistered()` is true only after a successful `add`.
 - [ ] **Step 5: Run** the tests → PASS
@@ -276,7 +299,7 @@ git commit -m "feat(delegation): V2 Server Plugin に Delegation Map を配線"
   - that the Freedom permission topic is out of scope.
 
   Example config as in spec §7.
-- [ ] **Step 2: Add to `docs/usage.md`, then `docs/usage.ja.md`:** a short "Delegation" subsection covering the `実行方式: subagent-driven | native | auto` line, that explicit owner instructions win, and the `justice-delegation-policy` skill.
+- [ ] **Step 2: Add to `docs/usage.md`, then `docs/usage.ja.md`:** a short "Delegation" subsection covering the `実行方式: subagent-driven | native | auto` line and its meaning, that explicit owner instructions win, and the `justice-delegation-policy` skill. These docs and the Skill are the only places that explain the vocabulary (spec §10); the Map carries only the skill pointer. If Task 1 left D1 or D2 on HOLD, describe the held part as not yet available rather than as a working feature.
 - [ ] **Step 3: Run** `npx --no-install markdownlint-cli2 docs/configuration.md docs/usage.md docs/usage.ja.md` → no new non-MD013 errors versus `master`.
 - [ ] **Step 4: Commit**
 
@@ -328,7 +351,8 @@ git commit -m "docs: Delegation Map の隔離 Host 検証結果を記録"
 | AC-07 | T1, T3, T7 |
 | AC-08 | T2, T3 |
 | AC-10 | T1, T4, T7 |
-| AC-11, AC-14 | T4 |
+| AC-11 | T2 (no vocabulary in the Map), T4, T6 |
+| AC-14 | T4 |
 | AC-12 | T3 (via the shared loader; existing real-fs suites unchanged) |
 | AC-13 | T3 |
 | AC-15 | T7 |

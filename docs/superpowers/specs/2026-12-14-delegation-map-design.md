@@ -1,6 +1,6 @@
 # Delegation Map / Delegation Policy Skill 設計
 
-状態: **採択済み（2026-12-14 Human Owner）。限定調整 L-1〜L-5 を反映済み。実装は承認済みの実装計画に従う。**
+状態: **採択済み（2026-12-14 Human Owner）。限定調整 L-1〜L-5、実装前レビューの限定是正 F-001〜F-005 を反映済み。実装は Human Owner の実装開始承認後、実装計画に従う。**
 基準: Justice `v6.7.2` / master `3c6f356c`、OpenCode 2.5.1（互換 2.3.2）、Superpowers 7.0.2、Freedom 0.1.0（任意）
 関連: Issue #357（2026-12-14 Checkpoint「Subagent が利用されない」）、Model-aware Prompt Presets 設計（2026-12-07）、S4 Model Configuration
 
@@ -130,20 +130,69 @@ Presets と同じく Server Plugin options に置く（`opencode.json` の `plug
 
 ### 注入条件（すべてを満たす場合だけ注入する）
 
-1. `delegation.enabled === true`、かつ Location が Workspace スコープでない。
-2. 経路が OpenCode 2.5.1 実機で primary の通常ターンと識別できる `context` hook である。`compaction` / `title` / `generate` と、識別できない経路には注入しない（L-4）。識別方法（例: イベントの `kind` やエージェント種別）は実装初期の実機確認で確定する。
-3. Session が Root である（`parentID` なし）。判定に失敗した場合は注入しない。
-4. その Request の `tools` に `subagent` が含まれる。Native が親に委譲手段を公開していない Request では、何も注入しない。
+1. `delegation.enabled === true`、かつ Plugin の Location が §8「Session / Location の検証」の登録時条件を満たす。
+2. 経路が、§8「Runtime 契約の成立条件」で PASS と判定された primary の通常ターンとして識別できる `context` hook である。`compaction` / `title` / `generate`、Child Session、識別できない経路には注入しない（L-4）。
+3. Session / Location の検証（下記）がすべて成立する。
+4. その Request の `tools` が object で、`subagent` キーを持つ。Native が親に委譲手段を公開していない Request では、何も注入しない。
 5. その Request の `system` に Map の marker がまだない（同じ Request 内の重複注入を防ぐ）。
 
 **重複防止と後続 Request への供給の区別（L-4）:** `system` は Request ごとに組み立て直されるため、条件 5 は同じ Request 内の二重注入だけを防ぐ。後続の Request でも条件 1〜4 を満たせば Map を再び供給する。Session をまたいで「注入済み」を理由に供給を止めることはしない。
+
+### Session / Location の検証（F-004）
+
+既存 S4 の Session 検証契約（`src/runtime/s4-rpc.ts` の `checkSession`: Session 記録の存在、`id` 一致、`projectID` 一致、`workspaceID` 非存在、`location.directory` 一致）と同じ条件を、Delegation Map 側に独立して実装する。S4 本体の改修や共通化はしない。
+
+**登録時（Plugin 単位）:** 次のいずれかに当たる場合は Hook も Skill も登録しない（状態 `UNSUPPORTED_PATH` または `CONTEXT_UNAVAILABLE`）。
+
+- Plugin の `location.workspaceID` が存在する（Workspace スコープ）。
+- `location.directory` が空でない文字列でない。
+- `location.project.id` が空でない文字列でない。
+
+**Request ごと:** `session.get({ sessionID })` の結果が次をすべて満たす場合だけ注入する。
+
+| 検証項目 | 条件 |
+| --- | --- |
+| 記録 | object（配列・null は不可） |
+| Session ID | `session.id === event.sessionID`（`event.sessionID` は空でない文字列） |
+| Project ID | `session.projectID === location.project.id` |
+| Workspace | `session.workspaceID` が存在しない |
+| Directory | `session.location` が object で、`session.location.directory === location.directory` |
+| Root | `parentID` が存在しない。存在して空でない文字列なら Child（非注入）。存在して不正な形式なら非注入 |
+
+`session.get` の例外、不正形式、識別情報の欠落、いずれかの不一致はすべて非注入とする。判定に失敗した Request では既存 Snapshot も使わない（次の Request で改めて検証する）。Root 判定の結果はキャッシュしない（Location は Session 中に切り替わりうるため、毎 Request 検証する）。
+
+### Runtime 契約の成立条件（F-001）
+
+D1 の注入経路と D2 の Skill 登録は、OpenCode 2.5.1 の実効 Runtime 契約に依存する。計画 Task 1 で、経路ごとに次の判定を記録する。
+
+| 判定 | 意味 |
+| --- | --- |
+| PASS | 実機で観測した、または固定版（2.5.1）のソースで根拠（ファイル・行）を示せた |
+| FAIL | 想定に反する挙動を観測した（例: 識別できない形で `context` が非通常ターンに発火する） |
+| INCONCLUSIVE | 観測もソース根拠も得られない。**未観測は PASS として扱わない** |
+
+確認する経路と、PASS の条件:
+
+| 経路 | PASS の条件 |
+| --- | --- |
+| Root の通常ターン | `context` が発火し、`session.get` で Root と判定でき、`tools` に `subagent` が含まれる |
+| Child Session のターン | `context` が発火しても `parentID` で Child と判定できる、または発火しない |
+| Compaction / Title / Generate | 当該経路で `context` が発火しないことを観測したか、固定版のソースで別 Hook（`compaction` / `title` / `generate`）だけに dispatch される根拠を示せた。発火する場合は、イベント内の識別子で確実に除外できる |
+| Skill 登録（D2） | `skill.transform` で追加した Skill が `skill` ツールの一覧に現れ、読み込むと内容が返る |
+
+**停止条件:**
+
+- Root 通常ターンと Child の判定、または Compaction / Title / Generate のいずれかが PASS でない場合、D1 の Runtime 実装（Hook 登録、配線、有効化）を HOLD とし、Human Owner の判断を求める。
+- Skill 登録が PASS でない場合、D2 の登録処理を HOLD とする。
+- HOLD は該当する機能境界に限る。独立して成立する純粋コア（役割の対応付け・描画）、Skill 本文とその解析、利用者文書の下書きは進めてよい。ただし HOLD 中の機能を「利用可能」と記述しない。
+- 計画 Task 7 で、PASS とした経路を隔離 Host で受入確認する（AC-07、AC-10）。
 
 ### Snapshot の意味と有効範囲（L-4）
 
 - Snapshot は「ある時点で読んだ `delegation` 設定、`justice.jsonc` の有効層（Profile を含む）、`agent.list` の結果と、その時の Location」の組である。実行可能性・権限・モデルを意味しない。
 - Session ごとに保持し、上限付き（Presets と同じ 64 Session）とする。
-- 再利用は、Location（directory、project id）が一致し、`justice.jsonc` の Revision（既存の 2 層 Revision）が変わっていない場合に限る。Revision が変わった場合や Location が一致しない場合は作り直す。作り直しに失敗した場合は、古い Map を使わず注入しない。
-- `agent.list` の結果は、Request ごとに読み直すかどうかを実装初期にコストと合わせて決める。少なくとも、Revision の変化を検出したときと Session 開始時には読み直す。登録の変化を検出できない区間があることは残余リスクとして扱う（§13 R-7）。
+- 再利用は、その Request の Session / Location の検証が成立し、Location（directory、project id）が Snapshot 作成時と一致し、`justice.jsonc` の Revision（既存の 2 層 Revision）が変わっていない場合に限る。Revision が変わった場合や Location が一致しない場合は作り直す。作り直しに失敗した場合は、古い Map を使わず注入しない。
+- `agent.list` を Request ごとに読み直すかどうかは、Task 1 で測った取得コストで決める（計画 Task 1 の判断 (b)）。少なくとも、Revision の変化を検出したときと Session 開始時には読み直す。登録の変化を検出できない区間があることは残余リスクとして扱う（§13 R-7）。
 
 ### 読取り失敗時の契約（L-3）
 
@@ -151,7 +200,7 @@ Presets と同じく Server Plugin options に置く（`opencode.json` の `plug
 | --- | --- |
 | `agent.list` は正常に取得できたが、対象 Agent が含まれない | `NOT_REGISTERED` と表示する |
 | `agent.list` の取得失敗、Location 不一致 | Map を注入しない |
-| Root 判定（`session.get`）の失敗 | Map を注入しない |
+| Session / Location の検証失敗（Root 判定失敗を含む） | Map を注入しない |
 | 設定読取りの失敗、`CONFIG_INVALID`、Verified Root の拒否 | Map を注入しない |
 
 いずれの場合も Host Session の実行は妨げない（例外を Host に伝えない）。
@@ -166,41 +215,62 @@ Presets と同じく Server Plugin options に置く（`opencode.json` の `plug
 | モデル | Map では扱わない | 既存 S4 Guidance の責務（S4 ON のときだけ） |
 | 実行結果 | Map には出さない | 実際の結果は Native の Child Session として現れる（Daily の GAP-05 で観測可能） |
 
-### Native モデル利用の条件（L-2）
+### Agent の利用可能性とモデル指定の区別（L-2、F-003）
 
-Map と Skill の双方に次を明記する。
+二つの問いを分けて扱う。
 
-- モデル推薦がない、または S4 が UNAVAILABLE を示すことは、Native 委譲ができないことを意味しない。
-- ただし、Native Agent の既定モデルを無条件に使ってよいわけではない。既存の Model/Provider Policy、Owner の明示指定、Native Permission に適合する場合だけ使う。適合が分からない場合は Owner に確認する。
+1. **委譲先として使えるか**（Map の責務）: 登録・適格性の表示。モデル推薦がない、または S4 が UNAVAILABLE を示すことは、この問いへの「否」を意味しない。
+2. **どのモデルで dispatch するか**（実行方法の契約）: Superpowers の SDD は dispatch のたびにモデルを明示するよう要求する（Superpowers 7.0.2 `skills/subagent-driven-development/SKILL.md` L160-162）。OpenCode V2 の `subagent` ツールは `model` を `providerID/modelID` または `providerID/modelID#variant` 形式で受け付ける（2026-12-14 の実環境記録で、形式違反の値が `Invalid model` で拒否されたことを観測）。
 
-### Context 上限
+モデル選択の優先順位（Skill に明記する）:
 
-Map 全体を 1,200 文字以内に収める。超える場合は、配列で指定された候補の後ろから省略し、省略件数を表示する。
+1. Owner の明示指示（モデル、または「モデル指定の省略可」の許可）。
+2. 既存の Model/Provider Policy に適合するモデル（例: S4 ON のときの CANDIDATE）。
+3. いずれも決められない場合: 推測せず、`model` を黙って省略もしない。Owner に確認するか、Owner が既に許可している場合はその Task を Native（inline）で実行する。
+
+S4 OFF や UNAVAILABLE を理由に、SDD の明示モデル指定の契約や Policy・Permission を迂回しない。Native Agent のモデル設定は上書きしない。
+
+**未証明の事実:** OpenCode 2.5.1 で `model` を省略したときに実際にどのモデルが使われるか（Agent 設定のモデルか、親 Session のモデルか）は確認していない。2026-12-14 の実環境記録では、`model` を省略した `subagent` 呼出しが完了したことだけを観測している。したがって、既定モデルを無条件に使えるとは保証しない。
+
+### Context 上限（F-002）
+
+Map 全体（marker、固定見出し文、各行、省略件数の行、末尾の案内行を含む）を常に 1,200 文字以内に収める。Request ID と Agent ID はそれぞれ最大 256 文字（`s4IdSchema`、`src/core/s4-registry.ts:3`）になりうるため、次の決定的な規則で行を省略する。
+
+1. 固定部分（marker、見出し文、末尾の案内行、省略件数の行）は常に出す。固定部分の合計は 900 文字以下とし、テストで固定する。見出し文中の Permission 未評価・Owner 優先・Model/Provider Policy の注意文は省略しない。
+2. 候補行は、役割の順（`explorer`、`implementer`、`task-reviewer`、`final-reviewer`）に、各役割の主候補、代替候補の順で並べる。
+3. 上限を超える場合は、まず代替候補の行を、最後の役割の最後の候補から逆順に 1 行ずつ省略する。
+4. それでも超える場合は、主候補の行全体を、最後の役割から逆順に省略する。
+5. Agent ID や Request ID を途中で切ったり、短縮・改名したりしない。行は全体を出すか、全体を省略するかのどちらかとする。
+6. 省略した場合は `(N line(s) omitted: output limit; see the subagent tool's agent list)` を出す。
 
 ### Guidance の例（実設定・Freedom 導入済みの場合）
 
 ```text
-<!-- justice-delegation-map rev=1 -->
+[justice-delegation-map rev=1]
 Justice Delegation Map (advisory; not authorization)
 Use the native `subagent` tool when the work fits a role. Registration below does not prove the
 agent can run or is permitted; the host decides permissions at run time (NOT_EVALUATED here).
-No model recommendation here does not mean delegation is impossible. Use an agent's default model
-only when it complies with model/provider policy, explicit owner instructions, and native
-permissions; never bypass them. Owner instructions take precedence.
+No model recommendation here does not mean delegation is impossible. Choose the subagent model
+by owner instructions, then model/provider policy, as your workflow requires; never bypass
+policy or native permissions. If no compliant model is known, ask the owner.
+Owner instructions take precedence.
 For when and whether to delegate, load skill `justice-delegation-policy`.
 
-explorer       -> freedom/meyrin  [registered, subagent-eligible]
-implementer    -> freedom/kira    [registered, subagent-eligible]
-                  alt: mechanical, complex-implementer (same agent)
-task-reviewer  -> freedom/andrew  [registered, subagent-eligible]
-final-reviewer -> freedom/andrew  [registered, subagent-eligible]
+explorer       -> freedom/meyrin [registered, subagent-eligible] (request: explorer)
+implementer    -> freedom/kira [registered, subagent-eligible] (request: implementer)
+  alt -> freedom/kira [registered, subagent-eligible] (request: mechanical)
+task-reviewer  -> freedom/andrew [registered, subagent-eligible] (request: reviewer)
+final-reviewer -> freedom/andrew [registered, subagent-eligible] (request: architect)
 ```
+
+Skill の行は、Skill の登録に成功したときだけ出す（§9）。
 
 ### Freedom 未導入時の例
 
 ```text
-implementer    -> freedom/kira    [NOT registered] no mapped agent; choose from the subagent
-                  tool's listed agents within native permissions and policy, or work inline.
+implementer    -> freedom/kira [NOT registered] (request: implementer)
+For unmapped or NOT registered roles, choose from the subagent tool's listed agents within
+native permissions and policy, or work inline.
 ```
 
 ## 9. D2 — Delegation Policy Skill
@@ -246,9 +316,19 @@ description: Use when choosing a plan execution method (subagent-driven vs nativ
   without owner approval. Ask instead.
 
 ## Models and permissions
-- No model recommendation does not mean delegation is impossible. Use an agent's default model
-  only when it complies with model/provider policy, explicit owner instructions, and native
-  permissions. Never bypass them; ask the owner when unsure.
+- Whether an agent can be delegated to (Justice Delegation Map) and which model to dispatch
+  with are separate questions. No model recommendation does not mean delegation is impossible.
+- Keep the workflow's model rule: superpowers:subagent-driven-development asks for an explicit
+  model on every dispatch. In OpenCode V2 the `subagent` tool takes `model` as
+  "providerID/modelID" or "providerID/modelID#variant".
+- Pick the model in this order: explicit owner instruction; then a model that complies with the
+  existing model/provider policy (for example an S4 candidate when S4 is ON).
+- S4 OFF or UNAVAILABLE does not lift that rule. If no compliant model is known, do not guess and
+  do not silently omit `model`: ask the owner, or run that task inline if the owner already
+  allowed it. Omit `model` only when the owner allowed it; which model is then used on this host
+  is not verified.
+- Never bypass model/provider policy or native permissions, and never override a model the owner
+  or the agent configuration set.
 
 ## Subagents
 - Avoid re-delegation from a subagent (operating guideline, not an enforced permission).
@@ -264,14 +344,15 @@ SDD の fix-loop は 4〜5 回目に上位モデルへ上げる規定を持つ�
 - 語彙: `実行方式: subagent-driven | native | auto`（Owner の Task 指示に 1 行書く）。
 - 明示値は `writing-plans` の「事前に指定された実行方式」として保持され、ハンドオフでは確認だけが行われる（Superpowers の既存契約）。Owner の明示選択を優先する。
 - `auto` または未指定: 親が D2 の基準で推奨し、`writing-plans` の既存ハンドオフで提示する。
-- Parser、Hook による文字列解釈、Scheduler、実行エンジンは追加しない。語彙の意味は D2 の Skill と Map の本文で親 LLM に伝えるだけとする。
+- Parser、Hook による文字列解釈、Scheduler、実行エンジンは追加しない。
+- 責務の分担（F-005）: 語彙とその意味は D2 の Skill 本文と利用者文書（`docs/usage.md` / `docs/usage.ja.md`）に置く。Map は語彙を載せず、Skill への誘導（Skill 登録成功時の 1 行）だけを担う。検証は Skill 本文のテストと文書で行う（AC-11）。
 
 ## 11. 追加・変更するコンポーネント
 
 | 区分 | 対象 | 内容 |
 | --- | --- | --- |
 | 追加（純粋コア） | `src/core/delegation-map/` | 役割語彙、`delegation` options の検証、Entry 生成（登録・適格性・Permission 未評価）、文字数上限付きの描画、marker。`@opencode-ai/*` を import しない |
-| 追加（Runtime） | `src/runtime/delegation-map-plugin.ts` | opt-in の解析、Skill 登録、`context` hook、Root 判定、`tools.subagent` 判定、Snapshot の保持と無効化。すべて fail-open |
+| 追加（Runtime） | `src/runtime/delegation-map-plugin.ts` | opt-in の解析、Skill 登録、`context` hook、Session / Location 検証（Root 判定を含む）、`tools.subagent` 判定、Snapshot の保持と無効化。すべて fail-open |
 | 変更（配線） | `src/opencode-v2-plugin.ts` | Presets と同様に登録する。失敗しても他の機能に影響しない |
 | 追加（資産） | Skill の Markdown 1 件 | `dist` に同梱し、`package.json` の `files` に含める |
 | 文書 | `docs/configuration.md`、`docs/usage.md`（英語を先に更新し、既存の日本語版にも反映） | opt-in、`roles`、語彙、Map と S4 の違い |
@@ -289,12 +370,12 @@ Mock・単体テストで経路の成立を確認する。実 LLM の自律的�
 | AC-03 | S4 が ON の Session では、S4 Guidance と Map が独立した marker で注入され、S4 Guidance の文面は現行と一致する |
 | AC-04 | Freedom 導入時（登録済み・Subagent 適格）と未導入時（NOT_REGISTERED、Fallback は保証しない文面）の両方で正しく表示される |
 | AC-05 | 正常な `agent.list` で、登録済み・未登録（NOT_REGISTERED）・Primary 専用がそれぞれ独立した軸で正しく表示され、Permission は常に NOT_EVALUATED と表示される。`agent.list` の取得失敗と Location 不一致では Map を注入しない |
-| AC-06 | Map と Skill に「モデル推薦がないことは委譲不能を意味しない」「既定モデルは Policy・Owner 指示・Permission に適合する場合だけ使う」の両方が含まれる |
-| AC-07 | Child Session、`tools` に `subagent` がない Request、Compaction/Title/Generate Request、識別できない経路、Workspace スコープの Location、Root 判定の失敗時には注入しない |
-| AC-08 | 同じ Request 内で重複注入しない。後続 Request には条件を満たす限り再び供給する。Map は 1,200 文字以内で、超過時は省略件数を表示する |
-| AC-09 | `CONFIG_INVALID`、設定読取り失敗、Verified Root の拒否、`agent.list` 取得失敗、Location 不一致、Root 判定失敗はすべて注入なしに縮退し、Host Session も他の Justice 機能も止めない |
+| AC-06 | Map と Skill に「モデル推薦がないことは委譲不能を意味しない」が含まれ、Skill には §8 のモデル選択の優先順位（Owner 指示 → Policy 適合モデル → 推測せず Owner に確認、省略は Owner 許可時のみ）と SDD の明示モデル指定の維持が含まれる。Map はモデルを推薦しない |
+| AC-07 | Child Session、`tools` に `subagent` がない Request、Compaction/Title/Generate Request、識別できない経路、Workspace スコープの Location、§8 の Session / Location 検証のいずれかの失敗時には注入しない。Runtime 経路は §8「Runtime 契約の成立条件」で PASS とした経路だけを対象とする |
+| AC-08 | 同じ Request 内で重複注入しない。後続 Request には条件を満たす限り再び供給する。最大長（256 文字）の ID を含むすべての許容入力で Map は 1,200 文字以内に収まり、§8 の省略規則に従い、ID を途中で切らない |
+| AC-09 | `CONFIG_INVALID`、設定読取り失敗、Verified Root の拒否、`agent.list` 取得失敗、Location 不一致、Session / Location 検証の失敗（Root 判定失敗を含む）はすべて注入なしに縮退し、既存 Snapshot も使わず、Host Session も他の Justice 機能も止めない |
 | AC-10 | Skill が opt-in 時だけ登録され、Host の `skill` 一覧に出て読み込める（隔離 Host の Mock Provider で、Skill 一覧と読込み結果を確認する） |
-| AC-11 | Skill と Map の文面が `writing-plans` の実行方式指定契約と矛盾せず、Owner の明示指示（レビュー禁止・回数制限・承認範囲・実行方式）を上書きしない |
+| AC-11 | Skill 本文と利用者文書が実行方式の語彙（`実行方式: subagent-driven \| native \| auto`）を `writing-plans` の実行方式指定契約と矛盾なく説明し、Owner の明示指示（レビュー禁止・回数制限・承認範囲・実行方式）を上書きしない。Map は Skill への誘導だけを含む |
 | AC-12 | Verified Root、Global/Project 境界、Profile、Workspace の既存の拒否経路が、Map の設定読取りでも維持される |
 | AC-13 | `justice.jsonc` の Revision 変更、または Location 不一致を検出したとき、古い Snapshot を再利用しない（作り直すか、作り直せなければ注入しない） |
 | AC-14 | Skill が Spec Compliance Review と Code Quality Review を別の目的・判定として扱う |
@@ -305,15 +386,15 @@ Mock・単体テストで経路の成立を確認する。実 LLM の自律的�
 - **R-1:** 登録とガイダンスは、親 LLM が実際に委譲を選ぶことを保証しない。効果は通常開発で観測し、委譲件数は DB の `session_part` で確認できる。
 - **R-2:** `agent.list` は実行可能性や権限を保証しない。Freedom の実効権限問題は別課題として残り、この設計で権限が保証されたとは扱わない。
 - **R-3:** Skill と Superpowers の fix-loop の規定が LLM 上で競合する可能性がある。Owner 指示の優先で緩和するが、完全な抑止にはならない。
-- **R-4:** `context` hook の `tools`・`agent`・経路識別が 2.5.1 実機で想定どおりかは、実装初期に隔離 Host で確認する。安全に識別できない経路は注入対象外とする。
+- **R-4:** `context` hook の `tools`・`agent`・経路識別が 2.5.1 実機で想定どおりかは未証明である。計画 Task 1 で §8 の PASS / FAIL / INCONCLUSIVE 判定を記録し、PASS でない経路に関わる機能は HOLD とする。
 - **R-5:** Map を S4 と同時に注入すると、合計の Context 量が増える（Map の上限 1,200 文字 + S4 の上限 8,192 文字）。
 - **R-6:** 役割の語彙は Superpowers 7.0.2 に依存する。Superpowers の改版で役割が変わった場合は語彙の更新が必要になる。
 - **R-7:** Session 内で Agent 登録が変わっても、`agent.list` を読み直すまでは反映されない区間がありうる（§8 Snapshot）。
+- **R-8:** OpenCode 2.5.1 で `subagent` の `model` を省略したときの実効モデルは未確認である。Skill は省略を Owner 許可時に限るが、LLM がそれに従う保証はない。
+- **R-9:** 長い ID を使う設定では、§8 の省略規則により一部の役割が Map に表示されない場合がある（省略件数は表示する）。
 
 ## 14. 実装者に委ねる事項
 
-- marker の正確な書式と revision の付け方（Presets の marker 規則に合わせる）。
-- 文字数上限内での省略順序の細部。
 - Skill 本文の最終的な文言（本書 §9 の要件を満たす範囲で）。
 - `roles` の長さ上限など、境界値の具体的な数値。
 - `agent.list` を読み直す頻度（§8、実機確認の結果に基づく）。
