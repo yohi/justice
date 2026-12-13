@@ -101,7 +101,7 @@ export type S4PluginOptions = Readonly<{
   presetSnapshot?: (sessionID: string) => unknown;
 }>;
 
-function safeHome(): string | undefined {
+export function safeHome(): string | undefined {
   try {
     return homedir();
   } catch {
