@@ -5,8 +5,9 @@
 Justice is an OpenCode plugin for plan-driven development, quality observation and advisory model guidance. The V1 Superpowers/oh-my-openagent path and V2 native server/TUI paths are distinct; do not infer V2 capability from V1 hooks.
 
 - **Thinking Plane**: Superpowers (`plan.md`, `design.md`) — Desired State
-- **Execution Plane**: oh-my-openagent (`task()`) — Actual State
-- **Quality Control Plane**: Justice — observes tool/message events and emits non-blocking (L0 advisory) quality verdicts; never executes directly
+- **Execution Plane**: V1 oh-my-openagent (`task()`); V2 OpenCode native agents/tools — Actual State
+- **Quality Control Plane**: Justice — V1 advisory gates; V2 bounded observation and guidance, not a formal verdict; never executes directly
+- **Authority**: Human Owner — authorization, risk acceptance and completion decisions; see [V2 development workflow](docs/usage.md#v2-development-workflow) for recommended human-facing practice.
 
 ## Project Structure & Architecture
 

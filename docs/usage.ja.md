@@ -5,6 +5,102 @@
 > [!NOTE]
 > この文書は[英語版](usage.md)の日本語訳です。内容に差異がある場合は英語版を正とします。
 
+## V2 development workflow
+
+Justiceを利用する開発は、証拠駆動・人間主権型のAI駆動開発を目指します。以下は推奨する運用方法であり、Justiceの新しい実行モードや必須レビューGateではありません。目的を安全に達成するための最小限の工程を選びます。
+
+### 責務と判断権限
+
+| 主体 | 責務 |
+| --- | --- |
+| Human Owner | 目的、許可範囲、受入・停止条件の定義。リスク受容、Merge、Release、導入の判断 |
+| Superpowers | 作業に適した設計、計画、TDD、委譲、レビュー方法の提供 |
+| OpenCode Native Agent・Tool | 作業実行、Session管理、Tool呼出し、Native権限の適用 |
+| Justice | Daily Advisoryによる変更・証拠の観測、任意のモデル推薦とモデル固有Contextの提供 |
+| CI・Runtime Test | 再現可能なテスト、Build、セキュリティ、実動作の証拠提供 |
+
+Native First / Superpowers Firstを原則とし、Hostの実行機能を重複実装したりSuperpowersのSkillをJusticeで置き換えたりしません。JusticeはAdvisory Onlyであり、認可境界ではありません。専門Agent Libraryは任意であり、Justiceの必須依存ではありません。
+
+### リスクに応じた工程の選択
+
+| 作業規模・リスク | 推奨工程 |
+| --- | --- |
+| 小規模・限定変更 | 調査、修正、関連回帰テスト、結果提示。独立した設計書・レビューは原則不要 |
+| 通常の機能・互換性変更 | 必要な設計・計画の合意、TDDによる実装、関連レビュー、受入検証、Owner判断 |
+| 高リスク変更（権限・Credential・データ保全・本番） | 明示的な承認、隔離、復旧、証拠の条件を定義し、対象操作を許可する前に実際の境界を検証 |
+
+これは運用上の分類です。高リスク開発を選んでもStrict Assuranceを有効化する権限や既存の運用制約を解除する権限は得られません。
+
+### Session開始から実装まで
+
+1. Taskの目的、成果物、許可操作、受入条件、停止条件を確認し、既存ユーザー変更を保全します。必要に応じて隔離Worktreeを利用しますが、新形式S4はlinked worktree・workspaceに対応すると仮定しません。
+2. 初回Commitが存在し、ステージ済み変更がない対応Git環境で、作業開始前にDaily Advisoryを有効にします。HomeではONによるSession作成・遷移と結果表示を待ってから最初のPromptを送ります。
+
+```text
+/justice-on
+/justice-status
+```
+
+   READYを確認します。ベースライン失敗は観測成功ではありません。状態不明時はSTATUSを確認し、ONの無意味な反復や既存変更の削除は避けます。Dailyが利用不能でも、それ自体は許可済みNative開発を妨げる理由ではありません。
+3. 必要な場合に限り、対象SessionでS4を有効化します。
+
+```text
+/justice-s4-on
+/justice-s4-status
+```
+
+   親Agentに設定済みの名前付きRequestを参照するよう指示します。`/justice-model` で有効構成を確認できますが、Draftや推薦はNative設定への適用ではありません。
+4. 適切なSuperpowers Skillを利用します。計画を用いる場合は `docs/superpowers/plans/<file>.md` に配置し、必要に応じてEpoch中にNative Agentで読み取ります。Reportを正常表示させるためだけに計画・観測を捏造しません。実装・テストはNative Toolと委譲を利用します。
+5. Owner判断前に変更と証拠を確認します。
+
+```text
+/justice-report
+/justice-review
+```
+
+   読取り専用Reportと実際のGit差分、テスト出力、CI、Runtime観測、ReviewerのFindingを照合します。TUI表示だけでReport内容がAgentのContextに自動注入されるわけではありません。証拠取得後は観測を終了し、Guidanceが不要になったらS4も停止します。
+
+```text
+/justice-off
+/justice-s4-off
+```
+
+### 役割別の委譲とモデル選択
+
+Request名は利用者定義であり、組込みのAgent起動コマンドではありません。例えば `implementer`、`reviewer`、`architect`、`explorer` に異なるモデル候補を設定できます。親Agentは必要性がある場合だけ専門Agentへ委譲します。任意のNative Agent Libraryとして [Freedom](https://github.com/yohi/freedom) を導入・承認している場合は、Kira（実装）、Andrew（読取り専用の設計・レビュー）、Meyrin（読取り専用の探索）を利用できます。専門Agentに権限がない外部調査、テスト実行、特権操作は親Agentが担当します。Primary Agent切替はChild Sessionの隔離ではなく、@ mentionのみで委譲が成立するわけでもありません。Hostの実効権限とAgent Libraryの制約に従います。Read-onlyはOS Sandboxではありません。JusticeはFreedomを必須とせず、Agent登録や実効権限の証明も行いません。
+
+S4は設定済み候補、Policy、Native CatalogからGuidanceを選択します。すべてのTaskに最も高価なモデルを使うのではなく、役割に十分な能力を選びます。Availabilityは利用者設定であり利用枠の実測ではありません。UNKNOWNは推薦・Fallbackを停止するため、根拠なしに昇格させません。S4が利用不能なら、承認済みNative Model/Provider Policyの範囲内でのみ進め、許可経路がなければ対象Taskを停止します。S4は権限付与、実行モデルの自動適用、Subagent起動、Provider失敗時のRetry、利用枠の強制を行いません。Model Managerは閲覧・Draft・Previewまでです。任意の [Model Presets](configuration.md#model-preset-configuration) はDaily・S4と独立したモデル固有Guidanceです。Contextへの追加成功だけで効果が確立したとは判断しません。
+
+### レビュー・証拠・完了
+
+レビューは重大なリスクを減らす手段であり、承認を集めること自体が目的ではありません。Findingの実害、証拠の確実性、対象範囲、緊急性を判断します。実証された障害は限定修正と回帰検証を行い、進行を妨げないリスクは記録またはBacklog化し、Owner判断に委ねます。権限、安全性、データ保全を確立できない操作はFail-Closedとしますが、無関係な作業まで機械的に停止しません。新規FindingやRevisionを理由に次の独立レビューを自動開始しません。初回レビューと必要な限定是正の後はHuman Owner Checkpointで停止し、具体的な必要性と承認がある場合のみ追加実施します。
+
+Agentの完了申告、PlanのCheckbox、Reviewer報告、コマンド成功、実測された受入証拠は別物です。Daily Reportは正式判定ではありません。UNKNOWN、NOT_EVALUATED、EVIDENCE_MISSINGは観測された失敗ではなく、観測上の一致も完了・帰属・認可を証明しません。GAP-05はReviewer報告の観測であり、Justice自身の仕様適合判定ではありません。制約は [Daily Advisory](#daily-advisory) を参照してください。
+
+### 実動作受入の自動化
+
+Host・Plugin連携の変更では、承認されたOpenCode Agentが別の検証対象OpenCodeをPTY経由で操作できます。固定Hostと特定済みArtifact、隔離HOME/XDG/データ/Cache、専用Loopback Service、使い捨てGit Fixtureを用います。実Provider Credentialを継承させず、検証担当AgentのServiceを停止しません。Model Requestが必要ならMock Providerを利用し、Version、Revision、Artifact Identity、実際の画面状態、関連出力を記録します。必要に応じ独立Session・Project・Standaloneの境界を確認します。実TUI操作、直接RPC、Mock/Testの結果を区別し、Terminal Logの単純な文字列一致だけで成功判定しません。証拠不足はNOT_RUNまたはBLOCKEDであり、PASSやFAILに読み替えません。
+
+これは検証手法であり、Justice組込みの自動検証Serviceではありません。[#456](https://github.com/yohi/justice/issues/456) のv6.7.2限定実機受入報告ではOpenCode 2.5.1上のDaily Advisoryで成立していますが、すべてのHost・Plugin組合せの保証ではありません。
+
+### Human Owner Checkpointで終了
+
+実際の成果物とIdentity、実行した検証と結果、観測された失敗、未確認事項、残余リスク、承認を要する判断を報告します。最小限の報告例は以下です。
+
+```yaml
+result: COMPLETED | PARTIAL | BLOCKED
+deliverables: []
+verification: []
+observed_failures: []
+not_verified: []
+remaining_risks: []
+unapproved_actions: []
+checkpoint: HUMAN_OWNER_DECISION
+stop_here: true
+```
+
+後続Task、追加レビュー、Merge、Release、環境変更を自動開始しません。承認された目的を達成し、進行を妨げるリスクが残らなければ終了します。別のHandoffや追加文書作成を既定の完了要件にはしません。
+
 ## Daily Advisory
 
 OpenCode V2 Native TUIで観測したい作業の前にOpt-inします。Serverが状態とGitスナップショットを扱い、TUIはRPC結果を直接表示します。

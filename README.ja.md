@@ -15,11 +15,11 @@ OpenCode上のAI支援開発を対象とする品質管理・モデル選択支�
 JusticeはSuperpowers等の計画駆動開発と実行・証拠を接続し、Agentの完了申告と観測結果を区別します。実行を代行せず、開発状況の把握とモデル候補の選択を支援します。
 
 > [!IMPORTANT]
-> OpenCode V1とV2の統合契約は異なります。V2の確立済み対象はOpenCode 2.3.2です。OpenCode 2.5.1はServer Pluginの限定的な実証のみで、Native TUIなどは未確認です。Daily AdvisoryとS4はSession単位のOpt-inで助言専用です。Model Managerは変更案をPreviewできますが、設定保存やNative実行モデルへの適用はできません。
+> OpenCode V1とV2の統合契約は異なります。V2の確立済み対象はOpenCode 2.3.2です。OpenCode 2.5.1はJustice v6.7.2でServer・Native TUIの限定受入実証が成立していますが、一般的なProduction互換性を保証するものではありません。Daily AdvisoryとS4はSession単位のOpt-inで助言専用です。Model Managerは変更案をPreviewできますが、設定保存やNative実行モデルへの適用はできません。
 
 ## Quick Start
 
-確立済みのOpenCode V2対象では、読取り権限のある認証情報でGitHub Packagesからパッケージを取得します。[インストール](docs/installation.md)に従いOpenCode 2.3.2と対応SDKを用意してください。OpenCode 2.5.1のNative TUI利用は未確認です。HostのV2パッケージ指定形式で登録し、Hostを再起動してSessionを選択し、以下の3コマンドを実行します。
+確立済みのOpenCode V2対象では、読取り権限のある認証情報でGitHub Packagesからパッケージを取得します。[インストール](docs/installation.md)に従いOpenCode 2.3.2と対応SDKを用意してください。OpenCode 2.5.1では対応SDKを利用し、v6.7.2の限定実証と残存制約を[インストール](docs/installation.md)で確認してください。HostのV2パッケージ指定形式で登録し、Hostを再起動してSessionを選択し、以下の3コマンドを実行します。
 
 ```jsonc
 {
@@ -48,10 +48,13 @@ Nativeコマンドが利用でき、状態・レポートのDialogにServerの�
 | Strict Assurance | — | 独立したOpt-in、限定Task診断 |
 | S4 Model Guidance | — | Native TUI、Opt-in |
 | Model Manager | — | 閲覧・Draft・Preview・手動編集案内 |
+| Model Presets | — | 独立したOpt-inのモデル固有Context |
 
 ## How It Works
 
 Superpowersが期待結果と計画を提供し、OpenCode Agentが実行します。Justiceは観測・証拠・助言の層を提供します。V2ではServerが状態を保持し、Native TUIはRPCを呼び出してLLMを介さず結果を表示します。[アーキテクチャ](docs/architecture.md)と[技術仕様](SPEC.md)を参照してください。
+
+Human Ownerの判断Checkpoint、任意の専門Agent、実動作の自動受入を組み合わせた証拠駆動の開発方法は [V2 development workflow](docs/usage.ja.md#v2-development-workflow) を参照してください。
 
 ## Usage
 

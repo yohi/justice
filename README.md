@@ -12,11 +12,11 @@ Quality control and model-selection assistance for AI-assisted development in Op
 Justice connects plan-driven development (including Superpowers) with execution and evidence. It helps developers distinguish agent completion claims from observed results, inspect development activity, and choose model candidates without taking over execution.
 
 > [!IMPORTANT]
-> OpenCode V1 and V2 have different integration contracts. The established V2 target is OpenCode 2.3.2. OpenCode 2.5.1 has partial Server-plugin evidence only; Native TUI and other integration paths remain unverified. Daily Advisory and S4 guidance are opt-in, session-scoped and advisory only. Model Manager previews changes but cannot save configuration files or apply models to native execution.
+> OpenCode V1 and V2 have different integration contracts. The established V2 target is OpenCode 2.3.2. OpenCode 2.5.1 has bounded Server and Native TUI acceptance evidence for Justice v6.7.2, not general production compatibility. Daily Advisory and S4 guidance are opt-in, session-scoped and advisory only. Model Manager previews changes but cannot save configuration files or apply models to native execution.
 
 ## Quick Start
 
-For the established OpenCode V2 target, obtain the package from GitHub Packages using authorized package-read credentials. Prepare OpenCode 2.3.2 and its matching SDK following [installation](docs/installation.md). OpenCode 2.5.1 is not yet established for Native TUI use; see the limited evidence and remaining gaps in [installation](docs/installation.md). Register the package with the host's V2 package entry format, restart the host, select a session and run the three commands below.
+For the established OpenCode V2 target, obtain the package from GitHub Packages using authorized package-read credentials. Prepare OpenCode 2.3.2 and its matching SDK following [installation](docs/installation.md). For OpenCode 2.5.1, use the matching SDK and see the bounded v6.7.2 evidence and remaining gaps in [installation](docs/installation.md). Register the package with the host's V2 package entry format, restart the host, select a session and run the three commands below.
 
 ```jsonc
 {
@@ -45,10 +45,13 @@ Available real-host evidence covers local unpacked packages with a fixed host an
 | Strict Assurance | — | Separate opt-in, bounded task diagnostics |
 | S4 model guidance | — | Native TUI, opt-in |
 | Model Manager | — | Read, draft, preview and manual edit guidance |
+| Model Presets | — | Independent opt-in model-specific context |
 
 ## How It Works
 
 Superpowers supplies desired outcomes and plans; OpenCode agents execute work. Justice supplies the observation, evidence and advisory layer. On V2 the server owns state and the native TUI calls RPC to display results directly, without an LLM rendering them. See [architecture](docs/architecture.md) and [technical specification](SPEC.md).
+
+For a practical evidence-driven workflow with human decision checkpoints, optional specialist agents and automated runtime acceptance, see [V2 development workflow](docs/usage.md#v2-development-workflow).
 
 ## Usage
 
