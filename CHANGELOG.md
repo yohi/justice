@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## [6.7.2](https://github.com/yohi/justice/compare/v6.7.1...v6.7.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* Daily Advisory RPCにLocationを指定 ([a686ca5](https://github.com/yohi/justice/commit/a686ca599697336a154c6672bc01eed2306a7414))
+* Daily Advisory RPCに正しいLocationを渡す ([7330c23](https://github.com/yohi/justice/commit/7330c236ca50150861e5f9e4ba618146eab2b52e))
+* 品質ゲート失敗を修正 ([2a2ec9f](https://github.com/yohi/justice/commit/2a2ec9fcc1cc006f09a11f11bb318a97d8ab1fc1))
+
 ## [6.7.1](https://github.com/yohi/justice/compare/v6.7.0...v6.7.1) (2026-12-13)
 
 
