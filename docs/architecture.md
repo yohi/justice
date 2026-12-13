@@ -4,7 +4,7 @@
 
 ## Responsibility model
 
-Superpowers describes desired state; OpenCode and its agents execute; Justice relates observation, evidence and advice to that work. It is not an autonomous executor. V1 and V2 use different integration paths.
+Superpowers describes desired state; OpenCode and its agents execute; Justice relates observation, evidence and advice to that work. It is not an autonomous executor or an authorization boundary. Native OpenCode owns execution and permissions; the Human Owner owns approval, risk acceptance and completion decisions. Optional specialist-agent libraries remain independent. V1 and V2 use different integration paths. See the recommended [V2 development workflow](usage.md#v2-development-workflow).
 
 ## Runtime entry points
 
@@ -41,7 +41,7 @@ The server owns Daily and S4 activation state and configuration observation. The
 | Capability | Boundary |
 | --- | --- |
 | V1 workflow | Not ported to V2 |
-| V2 host | OpenCode/SDK 2.3.2 established target; 2.5.1 Server-plugin path has partial isolated evidence only; Native TUI and other paths unverified |
+| V2 host | OpenCode/SDK 2.3.2 established target; 2.5.1 has bounded v6.7.2 Server and Native TUI evidence for Daily, representative S4 and Model Manager paths; see [installation](installation.md#choose-a-host) for limits |
 | V2 review | Summary only; resolution denied |
 | Daily Advisory | Limited observations, not a formal gate |
 | Strict Assurance | Separate opt-in, bounded Owner input |

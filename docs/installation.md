@@ -6,7 +6,16 @@
 
 V1 exports the factory at @yohi/justice and @yohi/justice/opencode. V2 resolves the package's ./server and ./tui exports. Do not assume V1 hook behavior in V2.
 
-V2's established target is OpenCode 2.3.2 with @opencode/plugin@2.3.2. OpenCode 2.5.1 with @opencode/plugin@2.5.1 has partial compatibility evidence: the isolated Host loaded the Server plugin and served its Daily Advisory RPCs. Native TUI loading and interaction, Model Preset behavior, and Freedom/Profile coexistence remain unverified; do not treat 2.5.1 as fully supported. The SDK is an optional peer and must be provided explicitly. NodeNext consumers with full dependency checking may also need @types/json-schema@7.0.15 for the upstream SDK dependency.
+V2's established target is OpenCode 2.3.2 with @opencode/plugin@2.3.2. OpenCode 2.5.1 with @opencode/plugin@2.5.1 has bounded compatibility evidence, including actual Native TUI interaction with Justice v6.7.2; do not treat 2.5.1 as fully supported. The SDK is an optional peer and must be provided explicitly. NodeNext consumers with full dependency checking may also need @types/json-schema@7.0.15 for the upstream SDK dependency.
+
+### OpenCode 2.5.1 evidence boundary
+
+The owner-reported automated acceptance in [#456](https://github.com/yohi/justice/issues/456) used a local isolated build of the [v6.7.2 release source](https://github.com/yohi/justice/releases/tag/v6.7.2), revision `9ec6644c2778947cf87bac45b7fb868be2d873f8`, with fixed OpenCode 2.5.1. [PR #459](https://github.com/yohi/justice/pull/459) corrected Daily RPC Location routing and missing-session error recognition.
+
+- Actual PTY-driven Native TUI: Home ON, READY, REPORT, REVIEW, OFF; shared-service project/session separation; representative Standalone, S4 ON/OFF and Model Manager; Strict Assurance remained OFF.
+- 514 regression tests and 10 real-filesystem tests passed per the acceptance report. Invalid Location, missing session and RPC failure handling were checked through regression tests; no invalid RPC was injected into the live TUI.
+- This was not registry-package installation or normal-host deployment. The reported artifact hashes and local evidence were not independently recomputed for this documentation update. Earlier bounded mock-provider evidence for model guidance and Presets does not establish all request paths, real-LLM adherence or measured benefit.
+- Freedom coexistence, effective permission and profile boundaries, other host versions, general production compatibility and the existing Strict/Production restrictions are not established or lifted by this acceptance.
 
 ## Package installation
 
@@ -23,7 +32,7 @@ Obtain the selected package and matching V2 SDK in the environment used by the h
 npm install @yohi/justice @opencode/plugin@2.3.2
 ```
 
-For the limited OpenCode 2.5.1 Server-plugin evidence, install the matching SDK explicitly:
+For the bounded OpenCode 2.5.1 path, install the matching SDK explicitly:
 
 ```bash
 npm install @yohi/justice @opencode/plugin@2.5.1

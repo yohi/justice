@@ -2,6 +2,102 @@
 
 [日本語](usage.ja.md) · [README](../README.md)
 
+## V2 development workflow
+
+This is a recommended human-governed, evidence-driven workflow, not a new Justice execution mode or a mandatory review gate. Use the smallest process that safely achieves the owner's goal.
+
+### Responsibilities and authority
+
+| Participant | Responsibility |
+| --- | --- |
+| Human Owner | Define the goal, authorized scope, acceptance and stop conditions; decide risk acceptance, merge, release and deployment |
+| Superpowers | Provide the design, plan, TDD, delegation and review practices appropriate to the task |
+| OpenCode native agents and tools | Execute work, manage sessions, invoke tools and apply native permissions |
+| Justice | Observe changes and evidence through Daily Advisory; provide optional model recommendations and model-specific context |
+| CI and runtime tests | Supply reproducible test, build, security and actual-operation evidence |
+
+Prefer Native First and Superpowers First: do not duplicate the host's execution or replace Superpowers skills with Justice. Justice is Advisory Only, not an authorization boundary. Optional agent libraries can supply specialist roles without becoming a Justice dependency.
+
+### Choose the process by risk
+
+| Scope | Recommended workflow |
+| --- | --- |
+| Small, bounded change | Inspect, fix, run relevant regression checks, present the result. A separate design or independent review is not normally needed. |
+| Ordinary feature or compatibility change | Agree on design/plan as needed, implement with TDD, review the relevant changes, run acceptance checks, then stop at the owner's decision. |
+| High-risk change (permissions, credentials, data integrity, production) | Establish explicit authorization, isolation, rollback and evidence requirements; test the actual boundary before allowing the affected operation. |
+
+These are process choices, not plugin modes. High-risk work does not authorize Strict Assurance or lift its existing operational restrictions.
+
+### Start a session and work
+
+1. Confirm the task's goal, deliverable, permitted actions, acceptance criteria and stop condition. Preserve existing user changes. Use an isolated worktree when appropriate; do not assume modern S4 supports linked worktrees or workspace contexts.
+2. In a supported Git context with an initial commit and no staged changes, start Daily Advisory before the work. At Home, wait for ON to create and navigate to the session before entering the first prompt.
+
+```text
+/justice-on
+/justice-status
+```
+
+   Confirm READY. A baseline failure is not successful observation. If the state is unknown, inspect it rather than repeatedly issuing ON or deleting existing changes. Daily observation can still be unavailable without preventing otherwise authorized native development.
+3. Optionally activate S4 in the selected session:
+
+```text
+/justice-s4-on
+/justice-s4-status
+```
+
+   Ask the parent agent to reference configured named Requests. Use `/justice-model` to inspect the effective configuration; do not treat a draft or a recommendation as applied native configuration.
+4. Use the relevant Superpowers skills. For a planned task, keep the plan in `docs/superpowers/plans/<file>.md` and have the native agent read it during the observation epoch when appropriate. Do not fabricate a plan or observation merely to make a report green. Use native tools and delegation for implementation and tests.
+5. Inspect the change and evidence before the owner checkpoint:
+
+```text
+/justice-report
+/justice-review
+```
+
+   Compare the read-only report with the actual diff, test output, CI, runtime observations and reviewer findings. TUI display does not automatically inject report contents into the agent's context. End the observation after collecting the evidence; stop S4 when its guidance is no longer needed.
+
+```text
+/justice-off
+/justice-s4-off
+```
+
+### Delegate by role and choose models deliberately
+
+Request names are user-defined, not built-in dispatch commands. A typical configuration can use `implementer`, `reviewer`, `architect` and `explorer` with distinct model candidates. A parent agent coordinates and delegates only when it adds value. Where installed and authorized, an optional native agent library such as [Freedom](https://github.com/yohi/freedom) can supply Kira (implementation), Andrew (read-only architecture/review) and Meyrin (read-only exploration). The parent handles external research, test execution and privileged operations when a specialist lacks those permissions. A primary-agent switch is not child-session isolation; an @ mention alone is not delegation. Respect the host's actual permission results and the agent library's limits; read-only is not an OS sandbox. Justice does not require Freedom, register its agents or prove their effective permissions.
+
+S4 selects guidance from configured candidates, policy and native catalog facts. Choose sufficient capability for the role rather than the most expensive model for every task. Availability is user-configured, not measured subscription capacity; UNKNOWN stops recommendations/fallback and must not be promoted without evidence. If S4 is unavailable, continue only within the approved native model/provider policy, or stop the affected task if no authorized route exists. S4 neither grants permission nor automatically applies a model, launches a subagent, retries a provider failure or enforces quotas. Model Manager is read/draft/preview only. Optional [Model Presets](configuration.md#model-preset-configuration) add bounded model-specific guidance independently of Daily and S4; their effectiveness is not established by successful context insertion.
+
+### Review, evidence and completion
+
+Review to reduce material risk, not to accumulate approvals. Evaluate findings by actual impact, confidence, scope and urgency. Fix a demonstrated defect with a bounded regression check; record non-blocking risks or defer them for owner judgment. Keep unsafe operations fail-closed when authority, security or data integrity cannot be established, without mechanically blocking unrelated work. Do not automatically start another independent review whenever a finding or revision appears. After the initial review and necessary limited correction, stop at the Human Owner checkpoint; repeat only when there is a concrete reason and authorization.
+
+An agent completion claim, a plan checkbox, a reviewer report, a successful command, and measured acceptance evidence are distinct. Justice's Daily report is not a formal verdict: UNKNOWN, NOT_EVALUATED and EVIDENCE_MISSING are not observed failures; an observed match does not prove completion, authorship or authorization. GAP-05 reports an observed reviewer claim, not Justice's own compliance judgement. See [Daily Advisory](#daily-advisory) for observation limits.
+
+### Automate actual-operation acceptance when useful
+
+For a host or plugin integration change, an authorized OpenCode agent can control a separate target OpenCode process through a PTY. Use a fixed host and identified artifact, isolated HOME/XDG/data/cache, a dedicated loopback service and disposable Git fixtures. Do not inherit real provider credentials or stop the controlling agent's service. Use a mock provider if model requests are needed; record the tested version, revision, artifact identity, actual UI state and relevant outputs. Compare independent sessions/projects and Standalone when those boundaries matter. Separate actual TUI operation, direct RPC and mock/test results; verify the displayed state rather than treating a string anywhere in a terminal log as success. Missing evidence is NOT_RUN or BLOCKED, not PASS or FAIL.
+
+This is a validation technique, not a built-in Justice automation service. The v6.7.2 bounded acceptance report in [#456](https://github.com/yohi/justice/issues/456) demonstrates the technique on Daily Advisory with OpenCode 2.5.1; it does not establish every host/plugin combination.
+
+### Stop at a Human Owner checkpoint
+
+Report the actual deliverables and identity, checks run and results, observed failures, unverified items, residual risks and decisions requiring approval. A useful minimal record is:
+
+```yaml
+result: COMPLETED | PARTIAL | BLOCKED
+deliverables: []
+verification: []
+observed_failures: []
+not_verified: []
+remaining_risks: []
+unapproved_actions: []
+checkpoint: HUMAN_OWNER_DECISION
+stop_here: true
+```
+
+Do not automatically start another task, review, merge, release or environment change. If the approved goal is met and no blocking risk remains, stop; a separate handoff or further documentation is not a default completion requirement.
+
 ## Daily Advisory
 
 Opt in before the work to observe in OpenCode V2 native TUI. The server retains state and reads Git snapshots; the TUI displays RPC results directly.
