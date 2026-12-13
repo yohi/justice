@@ -108,7 +108,7 @@ git commit -m "docs: Delegation Map の 2.5.1 実機契約確認結果を記録"
     - The text contains `NOT_EVALUATED`, `does not mean delegation is impossible`, `model/provider policy, explicit owner instructions, and native permissions`, and `Owner instructions take precedence`.
     - It contains `justice-delegation-policy` iff `skillAvailable`.
     - It never contains `Recommended Model` or a provider/model string.
-  - Line format, one line per candidate, first candidate `<role padded to 14> -> <agent> [<status>] (request: <id>)`, further ones `  alt -> …`:
+  - Line format, one line per candidate, first candidate `<role padded to 14> -> <agent> [<status>] (request: <id>)`, further ones `alt -> …` indented by two spaces:
     - `[registered, subagent-eligible]`
     - `[registered, primary-only: not a subagent target]`
     - `[NOT registered]`
