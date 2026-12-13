@@ -196,6 +196,74 @@ Enable them with the `presets` option of the Justice plugin entry:
 - Each preset is one marker line plus a body, capped at 1,500 characters. This cap is separate from the 8,192 S4 guidance characters.
 - Failures are fail-open: an invalid option, a failed match or a hook error adds no preset and does not affect the session.
 
+## Delegation Map
+
+The Delegation Map adds a short advisory block to the context of a root session. It shows which registered native agents fit each role and points to the `justice-delegation-policy` skill. It is default OFF and independent of S4, Model Presets, Daily Assurance and Strict Assurance.
+
+Enable it with the `delegation` option of the Justice plugin entry:
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@yohi/justice",
+    "options": {
+      "delegation": {
+        "enabled": true,
+        "roles": {
+          "task-reviewer": "reviewer",
+          "final-reviewer": "architect",
+          "implementer": ["implementer", "mechanical", "complex-implementer"]
+        }
+      }
+    }
+  }]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | boolean, required | `true` turns the Delegation Map on. Absent `delegation` or `enabled: false` means OFF: no hook and no skill are registered. |
+| `roles` | object, optional | Maps a role to an existing Request ID from `justice.jsonc`. A value is one Request ID or an array of 1 to 4 Request IDs (candidates the parent picks from by task difficulty). |
+
+- Roles are fixed: `explorer`, `implementer`, `task-reviewer`, `final-reviewer`. They follow the Superpowers role names. `task-reviewer` is the shared name for the per-task review; spec compliance review and code quality review keep separate purposes and verdicts, and the Map does not merge them.
+- A role without a `roles` entry maps to the Request ID of the same name. A role with neither a `roles` entry nor a same-name Request is shown as `(no mapping)`. Without a `justice.jsonc`, every role is `(no mapping)`, and the Map only says to choose among registered, subagent-eligible agents shown by the `subagent` tool, within native permissions. A fallback to `general` or `explore` is not guaranteed.
+- Keys are strict. An unknown key, an unknown role, a malformed or non-string Request ID, an empty array or more than 4 candidates makes the option invalid (`CONFIG_INVALID`), and the Map stays OFF. A Request ID that does not exist in `justice.jsonc` is not an option error; the line is shown as `(no mapping)`.
+- `roles` only references IDs. No agent or model is configured twice, and `justice.jsonc` is not changed.
+- The option is read once at plugin registration. Restart the Host to apply a change.
+
+### What the Map shows
+
+Each line shows the mapped agent for a role with its status from the native `agent.list`: `[registered, subagent-eligible]` (mode `subagent` or `all`), `[registered, primary-only: not a subagent target]`, or `[NOT registered]`. The header states that effective permission is `NOT_EVALUATED`.
+
+- **Registration is not permission.** A registered, eligible agent is not proven to run or to be allowed; the host decides permissions at run time. The Map evaluates and guarantees nothing about permissions.
+- **No model recommendation.** The Map never recommends a model. "No model shown" does not mean delegation is impossible. Model choice follows the `justice-delegation-policy` skill: an explicit owner instruction first, then a model that complies with the existing model/provider policy (for example an S4 candidate when S4 is ON); otherwise the parent asks the owner instead of guessing or silently omitting `model`.
+- **Not verified.** Which model the host uses when the `subagent` tool is called without `model` has not been verified on OpenCode 2.5.1. Do not rely on an omitted `model`.
+- **Size.** The block is capped at 1,200 characters. When it does not fit, whole lines are omitted (alternative candidates first) and an omitted-line count is shown. IDs are never truncated.
+
+### Relation to S4
+
+The Map does not read S4 state and does not turn S4 on or off. With S4 OFF, the Map still appears and shows no model candidates. With S4 ON, S4 guidance and the Map are injected independently under separate markers, and the S4 text is unchanged. Together they add up to 1,200 plus 8,192 characters at most.
+
+### When nothing is injected
+
+The Map is not injected, and the session is not affected (fail-open), when any of the following holds:
+
+- `delegation` is absent, `enabled` is `false`, or the option is invalid.
+- The plugin location is workspace-scoped or lacks a directory or project id (neither the hook nor the skill is registered).
+- The request is not a normal turn of a verified root session: child sessions, compaction, title and generate requests, and unidentified paths are excluded. The session record must exist, match the session id, project id and directory, have no workspace id and no parent.
+- The request's `tools` do not include `subagent` (the host exposes no way to delegate).
+- The configuration cannot be read or resolved, `agent.list` fails or reports a different location, or the Map marker is already in that request's system context.
+
+The Map is re-evaluated for every request that meets the conditions; `agent.list` is re-read each time, so a registration change inside a session shows up on the next request.
+
+### Skill registration
+
+When enabled, the plugin registers the bundled `justice-delegation-policy` skill through the host's skill registry; this does not add a public tool. If registration fails, the Map is still injected without the skill pointer line. The skill is guidance only and never enforces an execution method. See [Delegation](usage.md#delegation) for the execution-method vocabulary.
+
+### Out of scope
+
+Agent permissions and sandboxing, including whether an optional agent library such as Freedom grants the permissions its agents need, are not covered by the Map or by this option. Justice neither installs nor registers those agents.
+
 ## V1 configuration
 
 V1 enableAdvisoryOutputAppend (default false) enables best-effort gate banner append. The notifier remains the established channel. .justice/gate.yaml defines project gate rules; see [SPEC](../SPEC.md#quality-control-plane).

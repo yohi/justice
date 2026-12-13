@@ -98,6 +98,29 @@ stop_here: true
 
 Do not automatically start another task, review, merge, release or environment change. If the approved goal is met and no blocking risk remains, stop; a separate handoff or further documentation is not a default completion requirement.
 
+## Delegation
+
+The optional [Delegation Map](configuration.md#delegation-map) tells a root session which registered native agents fit the roles `explorer`, `implementer`, `task-reviewer` and `final-reviewer`. The bundled `justice-delegation-policy` skill helps the parent decide when to delegate and which execution method to recommend. Both are guidance only: they do not authorize, enforce or start anything, and registration does not prove an agent is permitted to run.
+
+### Execution method
+
+Write one line in your task instruction to state the execution method for the `superpowers:writing-plans` handoff:
+
+```text
+実行方式: subagent-driven | native | auto
+```
+
+- `subagent-driven` or `native`: your explicit choice. The workflow keeps it as the pre-specified execution method and only confirms it at the handoff.
+- `auto`, or no line: the parent recommends one using the skill's criteria and presents it in the normal handoff.
+- Explicit owner instructions always win over the skill: review bans, round limits, approval scope and the execution method. The skill only fills in where you said nothing.
+- No parser, hook or scheduler interprets this line; it is a convention the parent reads.
+
+### Models for delegated work
+
+Whether an agent can be delegated to and which model to dispatch with are separate questions. The Map never recommends a model, and "no model shown" does not mean delegation is impossible. The skill picks the model in this order: your explicit instruction, then a model that complies with the existing model/provider policy (for example an S4 candidate when S4 is ON). If neither decides it, the parent asks you instead of guessing or silently omitting `model`. Omitting `model` is acceptable only when you allowed it, and the effective model in that case is not verified.
+
+The skill is registered only when the Delegation Map is enabled, and the Map carries only a pointer line to it. The vocabulary above is explained here and in the skill, not in the Map.
+
 ## Daily Advisory
 
 Opt in before the work to observe in OpenCode V2 native TUI. The server retains state and reads Git snapshots; the TUI displays RPC results directly.
