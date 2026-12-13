@@ -40,7 +40,10 @@ export interface AdvisoryTuiContext {
     rpc(definition: typeof ADVISORY_RPC_DEFINITION): {
       execute(
         input: AdvisoryRpcRequest,
-        options?: { readonly signal?: AbortSignal },
+        options?: {
+          readonly signal?: AbortSignal;
+          readonly location?: { readonly directory: string };
+        },
       ): Promise<unknown>;
     };
     rpc(definition: typeof S4_RPC_DEFINITION): {
@@ -321,7 +324,10 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
               .rpc(ADVISORY_RPC_DEFINITION)
               .execute(
                 { command: name, sessionID: newId, directory },
-                { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) },
+                {
+                  signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+                  location: { directory },
+                },
               );
             response = parseAdvisoryRpcResponse(raw);
           } catch {
@@ -378,7 +384,10 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
               .rpc(ADVISORY_RPC_DEFINITION)
               .execute(
                 { command: name, sessionID, directory },
-                { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) },
+                {
+                  signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+                  location: { directory },
+                },
               );
             response = parseAdvisoryRpcResponse(raw);
           } catch {

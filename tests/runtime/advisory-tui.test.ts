@@ -20,6 +20,7 @@ type Cmd = Readonly<{
   run: (input?: string) => void | false | Promise<void>;
 }>;
 type Layer = Readonly<{ mode?: string; commands?: readonly Cmd[] }>;
+type RpcOptions = { signal?: AbortSignal; location?: { directory: string } };
 
 const SID = "ses_abc123";
 const DIR = "/work/project";
@@ -31,7 +32,7 @@ function harness(
     routerError?: Error;
     create?: (input: unknown) => Promise<unknown>;
     navigateError?: boolean;
-    execute?: (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
+    execute?: (input: unknown, options?: RpcOptions) => Promise<unknown>;
     confirmAnswers?: Array<boolean | undefined>;
     noConfirm?: boolean;
     setError?: boolean;
@@ -51,7 +52,7 @@ function harness(
   const dialogSets: unknown[] = [];
   const order: string[] = [];
   const execute = vi.fn(
-    (input: unknown, options?: { signal?: AbortSignal }): Promise<unknown> => {
+    (input: unknown, options?: RpcOptions): Promise<unknown> => {
       order.push("rpc");
       return (
         opts.execute ??
@@ -194,6 +195,7 @@ describe("Justice TUI plugin", () => {
     await h.command(name).run();
     expect(h.execute).toHaveBeenCalledTimes(1);
     expect(h.execute.mock.calls[0]?.[0]).toEqual({ command: name, sessionID: SID, directory: DIR });
+    expect(h.execute.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ location: { directory: DIR } }));
     expect(h.toasts).toHaveLength(1);
     expect(h.toasts[0]?.message).toBe("justice server text");
     expect(h.dialogs).toHaveLength(0);
@@ -256,6 +258,9 @@ describe("Justice TUI plugin", () => {
         sessionID: "ses_new1",
         directory: DIR,
       });
+      expect(h.execute.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ location: { directory: DIR } }),
+      );
       expect(h.navigate).toHaveBeenCalledWith({ type: "session", sessionID: "ses_new1" });
       expect(h.order).toEqual(["navigate", "rpc"]);
       expect(h.toasts[0]?.message).toBe("justice server text (session ses_new1)");

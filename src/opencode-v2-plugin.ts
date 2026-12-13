@@ -230,20 +230,32 @@ function isSessionNotFoundError(error: unknown): boolean {
       readonly response?: unknown;
       readonly cause?: unknown;
     };
-    if (record._tag === "StatusCodeError") return isNotFoundStatus(record);
+    if (
+      record._tag === "SessionNotFoundError" ||
+      record.name === "SessionNotFoundError" ||
+      record._tag === "Session.NotFoundError" ||
+      record.name === "Session.NotFoundError"
+    ) return true;
+    if (record._tag === "StatusCodeError" && isNotFoundStatus(record)) return true;
     if (record._tag === "HttpClientError") {
       const reason = record.reason;
-      if (typeof reason !== "object" || reason === null) return false;
-      return isNotFoundStatus(
-        reason as {
-          readonly _tag?: unknown;
-          readonly name?: unknown;
-          readonly response?: unknown;
-        },
-      );
+      if (
+        typeof reason === "object" &&
+        reason !== null &&
+        isNotFoundStatus(
+          reason as {
+            readonly _tag?: unknown;
+            readonly name?: unknown;
+            readonly response?: unknown;
+          },
+        )
+      )
+        return true;
+      current = record.cause ?? reason;
+      continue;
     }
-    if (record._tag !== "ClientError" && record.name !== "ClientError") return false;
     current = record.cause;
+    if (current === undefined) return false;
   }
   return false;
 }

@@ -320,13 +320,25 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
     const handles = createMockContext();
     const registered: string[] = [];
     const advisoryDispose = vi.fn(async (): Promise<void> => undefined);
+    const missingSessionID = `ses_${"A".repeat(24)}`;
+    let executeAdvisoryRpc: ((input: unknown) => Promise<unknown>) | undefined;
     const full = {
       location: { directory: "/nonexistent/justice-v2-test" },
       tool: { transform: handles.toolTransform, hook: vi.fn(async () => ({ dispose: advisoryDispose })) },
-      session: { get: vi.fn(async (i: { sessionID: string }) => ({ id: i.sessionID })) },
+      session: {
+        get: vi.fn(async (i: { sessionID: string }) => {
+          if (i.sessionID === missingSessionID) {
+            const notFound = new Error("session not found");
+            notFound.name = "Session.NotFoundError";
+            throw new Error("session lookup failed", { cause: notFound });
+          }
+          return { id: i.sessionID };
+        }),
+      },
       rpc: {
-        register: vi.fn(async (d: { id: string; methods: Record<string, unknown> }) => {
+        register: vi.fn(async (d: { id: string; methods: Record<string, unknown> }, handlers: { execute: unknown }) => {
           registered.push(d.id, ...Object.keys(d.methods));
+          executeAdvisoryRpc = handlers.execute as (input: unknown) => Promise<unknown>;
           return { dispose: advisoryDispose };
         }),
       },
@@ -336,6 +348,12 @@ describe("V2 entry: Daily Advisory wiring (non-regression)", () => {
 
     expect(registered).toEqual(["justice-daily-advisory", "execute"]);
     expect(handles.added.map((t) => t.name)).toEqual(["justice_review"]);
+    const rejected = await executeAdvisoryRpc?.({
+      command: "justice-status",
+      sessionID: missingSessionID,
+      directory: "/nonexistent/justice-v2-test",
+    });
+    expect(rejected).toMatchObject({ outcome: "REJECTED" });
     expect(typeof cleanup).toBe("function");
     if (typeof cleanup !== "function") throw new Error("setup did not return cleanup");
     await cleanup();
