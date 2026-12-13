@@ -2,7 +2,7 @@ import { buildDelegationEntries, hasDelegationMarker, renderDelegationMap } from
 import type { AgentListing, AgentMode, MapRequest } from "../core/delegation-map/map";
 import { parseDelegationOptions } from "../core/delegation-map/options";
 import { resolveConfig, type ParseConcrete } from "../core/s4-model-config/resolve-config";
-import type { PolicySkillSource } from "./delegation-policy-skill";
+import { loadPolicySkill, type PolicySkillSource } from "./delegation-policy-skill";
 import { loadConfig, type ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
 import { createNodeConfigReadPort } from "./s4-model-config/service";
@@ -71,6 +71,34 @@ function exposesSubagent(tools: unknown): boolean {
   return isRecord(tools) && Object.prototype.hasOwnProperty.call(tools, "subagent");
 }
 
+type SkillDraft = { add(skill: unknown): unknown };
+
+/** Registers the policy skill via `skill.transform`. Every failure is contained; `onAdded` runs only after a successful add. */
+async function registerPolicySkill(
+  context: DelegationPluginContext,
+  load: () => Promise<PolicySkillSource | undefined>,
+  onAdded: () => void,
+): Promise<void> {
+  try {
+    const transform = context.skill?.transform;
+    if (typeof transform !== "function") return;
+    const skill = await load();
+    if (skill === undefined) return;
+    const info = { id: skill.id, name: skill.name, description: skill.description, path: skill.path, content: skill.content };
+    // A throw escaping the callback makes the Host disable the whole plugin; contain it here.
+    await (transform as (cb: (draft: SkillDraft) => void) => Promise<unknown>).call(context.skill, (draft: SkillDraft) => {
+      try {
+        draft.add(info);
+        onAdded();
+      } catch {
+        // fail-open: the Map is injected without the skill line
+      }
+    });
+  } catch {
+    // fail-open
+  }
+}
+
 export async function registerDelegationMapPlugin(
   context: DelegationPluginContext,
   options?: DelegationPluginOptions,
@@ -78,10 +106,11 @@ export async function registerDelegationMapPlugin(
   let pluginState: DelegationPluginState = "DISABLED";
   let disposed = false;
   let registration: { dispose(): Promise<void> | void } | undefined;
+  let skillAdded = false;
 
   const plugin: DelegationMapPlugin = {
     state: () => pluginState,
-    skillRegistered: () => false,
+    skillRegistered: () => skillAdded,
     async dispose(): Promise<void> {
       disposed = true;
       const current = registration;
@@ -155,10 +184,14 @@ export async function registerDelegationMapPlugin(
       if (agents === undefined) return;
       const built = buildDelegationEntries({ roles, requests, categoryAgents, agents });
       if (!built.ok) return;
-      const text = renderDelegationMap(built.entries, { skillAvailable: false });
+      const text = renderDelegationMap(built.entries, { skillAvailable: skillAdded });
       if (disposed || hasDelegationMarker(system)) return;
       system.push({ type: "text", text });
     };
+
+    await registerPolicySkill(context, options?.policySkill ?? (() => loadPolicySkill()), () => {
+      skillAdded = true;
+    });
 
     registration = await context.session.hook("context", async (event: DelegationContextEvent): Promise<void> => {
       try {

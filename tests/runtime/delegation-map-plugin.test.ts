@@ -8,6 +8,7 @@ import {
   type DelegationPluginOptions,
 } from "../../src/runtime/delegation-map-plugin";
 import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-config/loader";
+import type { PolicySkillSource } from "../../src/runtime/delegation-policy-skill";
 
 const GLOBAL = `{
   "schemaVersion": 1,
@@ -358,5 +359,103 @@ describe("agentListingFromList", () => {
   it("ignores entries without a valid id or mode", () => {
     const l = agentListingFromList({ location: { directory: "/f" }, data: [null, { id: "", mode: "all" }, { id: "a", mode: "weird" }, { id: "b", mode: "all" }] }, "/f");
     expect([...l!]).toEqual([["b", "all"]]);
+  });
+});
+
+describe("policy skill registration", () => {
+  const SKILL: PolicySkillSource = {
+    id: "justice-delegation-policy",
+    name: "justice-delegation-policy",
+    description: "d",
+    path: "/skills/justice-delegation-policy/SKILL.md",
+    content: "body",
+  };
+  const SKILL_LINE_TEXT = "load skill `justice-delegation-policy`";
+  type Draft = { add(skill: unknown): void };
+  function skillHarness(over: Parameters<typeof harness>[0] = {}, draftAdd?: (skill: unknown) => void, transformThrows = false) {
+    const h = harness(over);
+    const added: unknown[] = [];
+    let transformCalls = 0;
+    (h.context as { skill?: unknown }).skill = {
+      transform: async (cb: (d: Draft) => void): Promise<void> => {
+        transformCalls += 1;
+        if (transformThrows) throw new Error("boom");
+        cb({
+          add: (s: unknown): void => {
+            if (draftAdd !== undefined) draftAdd(s);
+            added.push(s);
+          },
+        });
+      },
+    };
+    return { h, added, calls: (): number => transformCalls };
+  }
+  const run = async (h: Harness, options: DelegationPluginOptions) => {
+    const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, ...options });
+    const system: unknown[] = [];
+    await h.hooks[0]?.(ev(system));
+    return { plugin, text: injected(system).join("\n") };
+  };
+
+  it("registers the skill once when enabled", async () => {
+    const { h, added, calls } = skillHarness();
+    const { plugin, text } = await run(h, { policySkill: async () => SKILL });
+    expect(calls()).toBe(1);
+    expect(added).toEqual([{ id: SKILL.id, name: SKILL.name, description: SKILL.description, path: SKILL.path, content: SKILL.content }]);
+    expect(plugin.skillRegistered()).toBe(true);
+    expect(text).toContain(SKILL_LINE_TEXT);
+  });
+  it.each([
+    ["OFF", { options: {} }],
+    ["CONFIG_INVALID", { options: { delegation: { enabled: "yes" } } }],
+    ["UNSUPPORTED_PATH", { location: { directory: "/fixture", workspaceID: "w", project: { id: "project" } } }],
+    ["CONTEXT_UNAVAILABLE", { location: { directory: "/fixture" } }],
+  ] as const)("does not register the skill when %s", async (_n, over) => {
+    const { h, added, calls } = skillHarness(over as Parameters<typeof harness>[0]);
+    const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
+    expect(calls()).toBe(0);
+    expect(added).toHaveLength(0);
+    expect(plugin.skillRegistered()).toBe(false);
+  });
+  it("skill transform failure keeps the Map without the skill line", async () => {
+    const { h } = skillHarness({}, undefined, true);
+    const { plugin, text } = await run(h, { policySkill: async () => SKILL });
+    expect(plugin.state()).toBe("ENABLED");
+    expect(plugin.skillRegistered()).toBe(false);
+    expect(text).toContain(DELEGATION_MARKER);
+    expect(text).not.toContain(SKILL_LINE_TEXT);
+  });
+  it("omits the skill line when the policy skill is unavailable", async () => {
+    const { h, calls } = skillHarness();
+    const { plugin, text } = await run(h, { policySkill: async () => undefined });
+    expect(calls()).toBe(0);
+    expect(plugin.skillRegistered()).toBe(false);
+    expect(text).toContain(DELEGATION_MARKER);
+    expect(text).not.toContain(SKILL_LINE_TEXT);
+  });
+  it("omits the skill line when the policy skill loader throws", async () => {
+    const { h } = skillHarness();
+    const { plugin, text } = await run(h, {
+      policySkill: async () => {
+        throw new Error("boom");
+      },
+    });
+    expect(plugin.state()).toBe("ENABLED");
+    expect(text).not.toContain(SKILL_LINE_TEXT);
+  });
+  it("a throwing draft.add is contained", async () => {
+    const { h } = skillHarness({}, () => {
+      throw new Error("schema mismatch");
+    });
+    const { plugin, text } = await run(h, { policySkill: async () => SKILL });
+    expect(plugin.state()).toBe("ENABLED");
+    expect(plugin.skillRegistered()).toBe(false);
+    expect(text).not.toContain(SKILL_LINE_TEXT);
+  });
+  it("without a skill domain no skill is registered", async () => {
+    const { h } = await setup();
+    expect(h.context.skill).toBeUndefined();
+    const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
+    expect(plugin.skillRegistered()).toBe(false);
   });
 });
