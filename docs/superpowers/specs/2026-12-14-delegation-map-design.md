@@ -435,3 +435,20 @@ Mock・単体テストで経路の成立を確認する。実 LLM の自律的�
 ### ゲート
 
 全経路が PASS のため、D1 の Runtime 実装と D2 の Skill 登録は HOLD にしない。ただし、これは 1 つの隔離環境と Mock Provider での観測であり、製品実装後の受入確認は Task 7 で行う。
+
+### 製品実装後の隔離 Host 受入結果
+
+ビルド済みの製品（`dist/`、`skills/`、`jsonc-parser`）を隔離 Host（2.5.1、Mock Provider、隔離 HOME / XDG）に配置し、`delegation.enabled: true` と `roles: { "task-reviewer": "reviewer" }`、`justice.jsonc`（`explorer` → `probe-explorer`、`implementer` → `probe-implementer`、`reviewer` → 未登録の `freedom/andrew`）で観測した。
+
+| 観測 | 結果 |
+| --- | --- |
+| Root の各 Request で Map が 1 回だけ注入される | 合格（4 Request すべてで 1 回） |
+| Map の登録状態表示 | 合格（Probe は `[registered, subagent-eligible]`、`freedom/andrew` は `[NOT registered]`、`final-reviewer` は `(no mapping)`） |
+| Child の Request に Map が入らない | 合格 |
+| Title Request に Map が入らない | 合格 |
+| `justice-delegation-policy` が Skill 一覧に現れ、`skill` 呼び出しで本文が返る | 合格（返却本文に `Owner instructions come first` を確認） |
+| `delegation` なしでは Map も Skill も現れない（AC-01） | 合格 |
+
+- `agent.list` の戻り値の形（`{ location, data }`）の解釈と、`skill.transform` に渡す Skill 情報の形は、この観測で実機に受理された。
+- 観測は 1 つの隔離環境と Mock Provider によるもので、実 LLM の振る舞いは確認していない。`model` を省略したときの実効モデルも未検証のままである。
+- Compaction / Generate 経路は、製品実装後の再観測はしていない（§15 の実機確認結果を維持）。
