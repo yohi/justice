@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [6.7.1](https://github.com/yohi/justice/compare/v6.7.0...v6.7.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* OpenCode 2.5.1の部分互換性を記録 ([83a50a8](https://github.com/yohi/justice/commit/83a50a866685e3c3a74372453cea1e96e8445e4e))
+* OpenCode 2.5.1部分互換性の依存と記録を整備 ([bed1db2](https://github.com/yohi/justice/commit/bed1db2a37bf53463b177ae910b7b021cc2113f1))
+
 ## [6.7.0](https://github.com/yohi/justice/compare/v6.6.0...v6.7.0) (2026-12-08)
 
 
