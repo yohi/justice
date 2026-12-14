@@ -5,6 +5,7 @@ import { resolveConfig, type ParseConcrete } from "../core/s4-model-config/resol
 import { loadPolicySkill, type PolicySkillSource } from "./delegation-policy-skill";
 import { loadConfig, type ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
+import { defaultObservationIdentity, type ObservationIdentity } from "./observation-identity";
 import { createNodeConfigReadPort } from "./s4-model-config/service";
 import { safeHome } from "./s4-plugin";
 
@@ -34,7 +35,83 @@ export type DelegationPluginOptions = Readonly<{
   parseConcrete?: ParseConcrete;
   policySkill?: () => Promise<PolicySkillSource | undefined>;
   maxSessions?: number;
+  identity?: ObservationIdentity;
 }>;
+
+export type DelegationConfigState = "ENABLED" | "DISABLED" | "CONFIG_INVALID" | "UNKNOWN";
+export type DelegationRegistrationState = "REGISTERED" | "NOT_ATTEMPTED" | "UNSUPPORTED_PATH" | "CONTEXT_UNAVAILABLE" | "ERROR";
+export type PolicySkillAdd =
+  | "NOT_ATTEMPTED"
+  | "UNSUPPORTED"
+  | "SOURCE_UNAVAILABLE"
+  | "CALLBACK_NOT_OBSERVED"
+  | "ADDED"
+  | "ADD_FAILED";
+export type PolicySkillTransform = "NOT_CALLED" | "COMPLETED" | "FAILED";
+export type MapSuppression =
+  | "CONFIG_UNAVAILABLE"
+  | "MODEL_CONFIG_INVALID"
+  | "AGENT_LIST_UNAVAILABLE"
+  | "MAP_BUILD_FAILED"
+  | "DISPOSED_BEFORE_ADD"
+  | "MARKER_RACE"
+  | "ERROR";
+export type DelegationMapCounts = Readonly<{
+  since: string;
+  injected: number;
+  suppressed: Readonly<Partial<Record<MapSuppression, number>>>;
+}>;
+export type DelegationDiagnostics = Readonly<{
+  config: DelegationConfigState;
+  registration: DelegationRegistrationState;
+  skillAdd: PolicySkillAdd;
+  skillTransform: PolicySkillTransform;
+  aggregation: "OK" | "NOT_VERIFIABLE";
+  map: DelegationMapCounts | null;
+  evictedSessions: number;
+}>;
+
+const SUPPRESSION_ORDER: readonly MapSuppression[] = [
+  "CONFIG_UNAVAILABLE",
+  "MODEL_CONFIG_INVALID",
+  "AGENT_LIST_UNAVAILABLE",
+  "MAP_BUILD_FAILED",
+  "DISPOSED_BEFORE_ADD",
+  "MARKER_RACE",
+  "ERROR",
+];
+const CONFIG_STATES: readonly string[] = ["ENABLED", "DISABLED", "CONFIG_INVALID", "UNKNOWN"];
+const REGISTRATION_STATES: readonly string[] = ["REGISTERED", "NOT_ATTEMPTED", "UNSUPPORTED_PATH", "CONTEXT_UNAVAILABLE", "ERROR"];
+const SKILL_ADD_STATES: readonly string[] = [
+  "NOT_ATTEMPTED",
+  "UNSUPPORTED",
+  "SOURCE_UNAVAILABLE",
+  "CALLBACK_NOT_OBSERVED",
+  "ADDED",
+  "ADD_FAILED",
+];
+const SKILL_TRANSFORM_STATES: readonly string[] = ["NOT_CALLED", "COMPLETED", "FAILED"];
+const DEFAULT_MAX_SESSIONS = 64;
+const HARD_MAX_SESSIONS = 1024;
+const ISO_OR_UNKNOWN = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ|UNKNOWN)$/;
+const NOTE_LINE =
+  "delegation.note=Counts cover only verified root requests while this session's record is retained; not cumulative since instance start; a context addition is not provider delivery.";
+const PROVIDER_LINE = "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED";
+
+const SUPPRESSED_PATTERN = `(?:NONE|(?:${SUPPRESSION_ORDER.join("|")}):\\d+(?:,(?:${SUPPRESSION_ORDER.join("|")}):\\d+)*)`;
+
+/** Allowed shapes of every Delegation diagnostics line (spec 6.1). */
+export const DELEGATION_LINE_PATTERNS: readonly RegExp[] = Object.freeze([
+  new RegExp(`^delegation: config=(?:${CONFIG_STATES.join("|")}) registration=(?:${REGISTRATION_STATES.join("|")})$`),
+  new RegExp(
+    `^delegation\\.policySkill: add=(?:${SKILL_ADD_STATES.join("|")}) transform=(?:${SKILL_TRANSFORM_STATES.join("|")}) load=NOT_OBSERVED$`,
+  ),
+  new RegExp(
+    `^delegation\\.map: (?:aggregation=NOT_VERIFIABLE|map=NOT_OBSERVED_IN_THIS_INSTANCE|since=(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ|UNKNOWN) injected=\\d+ suppressed=${SUPPRESSED_PATTERN}) evictedSessions=\\d+$`,
+  ),
+  new RegExp(`^${NOTE_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
+  new RegExp(`^${PROVIDER_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
+]);
 
 export type DelegationPluginState =
   | "DISABLED"
@@ -47,6 +124,7 @@ export type DelegationPluginState =
 export type DelegationMapPlugin = Readonly<{
   state(): DelegationPluginState;
   skillRegistered(): boolean;
+  diagnostics(sessionId: string): DelegationDiagnostics;
   dispose(): Promise<void>;
 }>;
 
@@ -73,29 +151,101 @@ function exposesSubagent(tools: unknown): boolean {
 
 type SkillDraft = { add(skill: unknown): unknown };
 
+type SkillRecorder = {
+  onAdded(): void;
+  add(state: PolicySkillAdd): void;
+  transform(state: PolicySkillTransform): void;
+};
+
 /** Registers the policy skill via `skill.transform`. Every failure is contained; `onAdded` runs only after a successful add. */
 async function registerPolicySkill(
   context: DelegationPluginContext,
   load: () => Promise<PolicySkillSource | undefined>,
-  onAdded: () => void,
+  recorder: SkillRecorder,
 ): Promise<void> {
   try {
     const transform = context.skill?.transform;
-    if (typeof transform !== "function") return;
-    const skill = await load();
-    if (skill === undefined) return;
+    if (typeof transform !== "function") {
+      recorder.add("UNSUPPORTED");
+      return;
+    }
+    let skill: PolicySkillSource | undefined;
+    try {
+      skill = await load();
+    } catch {
+      recorder.add("SOURCE_UNAVAILABLE");
+      return;
+    }
+    if (skill === undefined) {
+      recorder.add("SOURCE_UNAVAILABLE");
+      return;
+    }
     const info = { id: skill.id, name: skill.name, description: skill.description, path: skill.path, content: skill.content };
-    // A throw escaping the callback makes the Host disable the whole plugin; contain it here.
-    await (transform as (cb: (draft: SkillDraft) => void) => Promise<unknown>).call(context.skill, (draft: SkillDraft) => {
-      try {
-        draft.add(info);
-        onAdded();
-      } catch {
-        // fail-open: the Map is injected without the skill line
-      }
-    });
+    recorder.add("CALLBACK_NOT_OBSERVED");
+    try {
+      // A throw escaping the callback makes the Host disable the whole plugin; contain it here.
+      await (transform as (cb: (draft: SkillDraft) => void) => Promise<unknown>).call(context.skill, (draft: SkillDraft) => {
+        try {
+          draft.add(info);
+          recorder.onAdded();
+        } catch {
+          // fail-open: the Map is injected without the skill line
+          recorder.add("ADD_FAILED");
+          return;
+        }
+        recorder.add("ADDED");
+      });
+      recorder.transform("COMPLETED");
+    } catch {
+      recorder.transform("FAILED");
+    }
   } catch {
     // fail-open
+  }
+}
+
+const isSafeCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const bump = (value: number): number => (value >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : value + 1);
+
+/** Returns the five Delegation lines, or `["delegation: UNKNOWN"]` for an undefined or invalid value. Never throws. */
+export function formatDelegationDiagnostics(d: DelegationDiagnostics | undefined): readonly string[] {
+  const unknown = ["delegation: UNKNOWN"] as const;
+  try {
+    if (!isRecord(d) || !Object.isFrozen(d)) return unknown;
+    if (!CONFIG_STATES.includes(d.config) || !REGISTRATION_STATES.includes(d.registration)) return unknown;
+    if (!SKILL_ADD_STATES.includes(d.skillAdd) || !SKILL_TRANSFORM_STATES.includes(d.skillTransform)) return unknown;
+    if (d.aggregation !== "OK" && d.aggregation !== "NOT_VERIFIABLE") return unknown;
+    if (!isSafeCount(d.evictedSessions)) return unknown;
+    let mapText: string;
+    if (d.aggregation === "NOT_VERIFIABLE") {
+      mapText = "aggregation=NOT_VERIFIABLE";
+    } else if (d.map === null) {
+      mapText = "map=NOT_OBSERVED_IN_THIS_INSTANCE";
+    } else {
+      const map = d.map as unknown;
+      if (!isRecord(map) || typeof map.since !== "string" || !ISO_OR_UNKNOWN.test(map.since)) return unknown;
+      if (!isSafeCount(map.injected) || !isRecord(map.suppressed)) return unknown;
+      const suppressed = map.suppressed;
+      for (const key of Object.keys(suppressed)) {
+        if (!SUPPRESSION_ORDER.includes(key as MapSuppression) || !isSafeCount(suppressed[key])) return unknown;
+      }
+      const parts = SUPPRESSION_ORDER.flatMap((key) => {
+        const n = suppressed[key];
+        return typeof n === "number" && n > 0 ? [`${key}:${n}`] : [];
+      });
+      mapText = `since=${map.since} injected=${map.injected} suppressed=${parts.length === 0 ? "NONE" : parts.join(",")}`;
+    }
+    const lines = [
+      `delegation: config=${d.config} registration=${d.registration}`,
+      `delegation.policySkill: add=${d.skillAdd} transform=${d.skillTransform} load=NOT_OBSERVED`,
+      `delegation.map: ${mapText} evictedSessions=${d.evictedSessions}`,
+      NOTE_LINE,
+      PROVIDER_LINE,
+    ];
+    if (lines.some((line, i) => line.length > 320 || !DELEGATION_LINE_PATTERNS[i]!.test(line))) return unknown;
+    return Object.freeze(lines);
+  } catch {
+    return unknown;
   }
 }
 
@@ -108,9 +258,73 @@ export async function registerDelegationMapPlugin(
   let registration: { dispose(): Promise<void> | void } | undefined;
   let skillAdded = false;
 
+  let configState: DelegationConfigState = "UNKNOWN";
+  let registrationState: DelegationRegistrationState = "NOT_ATTEMPTED";
+  let skillAddState: PolicySkillAdd = "NOT_ATTEMPTED";
+  let skillTransformState: PolicySkillTransform = "NOT_CALLED";
+  let aggregation: "OK" | "NOT_VERIFIABLE" = "OK";
+  let evictedSessions = 0;
+  type MutableCounts = { since: string; injected: number; suppressed: Partial<Record<MapSuppression, number>> };
+  const counts = new Map<string, MutableCounts>();
+  const identity = options?.identity ?? defaultObservationIdentity;
+  const maxSessions =
+    typeof options?.maxSessions === "number" && Number.isSafeInteger(options.maxSessions) && options.maxSessions > 0
+      ? Math.min(options.maxSessions, HARD_MAX_SESSIONS)
+      : DEFAULT_MAX_SESSIONS;
+
+  /** Own try boundary: a failure clears the aggregation and makes it permanently NOT_VERIFIABLE; never throws. */
+  const record = (sessionID: string, outcome: "injected" | MapSuppression): void => {
+    try {
+      if (aggregation !== "OK") return;
+      const key = identity.internalKey(sessionID);
+      if (key === null) return;
+      let entry = counts.get(key);
+      if (entry === undefined) {
+        const since = identity.nowIso();
+        if (counts.size >= maxSessions) {
+          const oldest = counts.keys().next();
+          if (oldest.done !== true) {
+            counts.delete(oldest.value);
+            evictedSessions = bump(evictedSessions);
+          }
+        }
+        entry = { since, injected: 0, suppressed: {} };
+        counts.set(key, entry);
+      }
+      if (outcome === "injected") entry.injected = bump(entry.injected);
+      else entry.suppressed[outcome] = bump(entry.suppressed[outcome] ?? 0);
+    } catch {
+      counts.clear();
+      aggregation = "NOT_VERIFIABLE";
+    }
+  };
+
   const plugin: DelegationMapPlugin = {
     state: () => pluginState,
     skillRegistered: () => skillAdded,
+    diagnostics(sessionId: string): DelegationDiagnostics {
+      let map: DelegationMapCounts | null = null;
+      try {
+        if (aggregation === "OK") {
+          const key = identity.internalKey(sessionId);
+          const entry = key === null ? undefined : counts.get(key);
+          if (entry !== undefined) {
+            map = Object.freeze({ since: entry.since, injected: entry.injected, suppressed: Object.freeze({ ...entry.suppressed }) });
+          }
+        }
+      } catch {
+        map = null;
+      }
+      return Object.freeze({
+        config: configState,
+        registration: registrationState,
+        skillAdd: skillAddState,
+        skillTransform: skillTransformState,
+        aggregation,
+        map,
+        evictedSessions,
+      });
+    },
     async dispose(): Promise<void> {
       disposed = true;
       const current = registration;
@@ -125,6 +339,7 @@ export async function registerDelegationMapPlugin(
 
   try {
     const parsed = parseDelegationOptions(context.options?.delegation);
+    configState = parsed.state;
     if (parsed.state !== "ENABLED") {
       pluginState = parsed.state;
       return plugin;
@@ -132,12 +347,14 @@ export async function registerDelegationMapPlugin(
     const location = context.location;
     if (location.workspaceID !== undefined) {
       pluginState = "UNSUPPORTED_PATH";
+      registrationState = "UNSUPPORTED_PATH";
       return plugin;
     }
     const directory = location.directory;
     const projectID = location.project?.id;
     if (!nonEmpty(directory) || !nonEmpty(projectID)) {
       pluginState = "CONTEXT_UNAVAILABLE";
+      registrationState = "CONTEXT_UNAVAILABLE";
       return plugin;
     }
     const roles = parsed.roles;
@@ -161,6 +378,48 @@ export async function registerDelegationMapPlugin(
       return session.parentID === undefined;
     };
 
+    /** Everything after a verified root; each early return records its suppression reason. */
+    const injectVerified = async (sessionID: string, system: unknown[]): Promise<void> => {
+      const loaded = await loadConfig(port, legacySpecified);
+      if (!loaded.ok) {
+        record(sessionID, "CONFIG_UNAVAILABLE");
+        return;
+      }
+      let requests: ReadonlyMap<string, MapRequest> = new Map();
+      let categoryAgents: ReadonlyMap<string, string | undefined> = new Map();
+      if (loaded.value.kind === "modern") {
+        const effective = resolveConfig(loaded.value, await getParse());
+        if (!effective.ok) {
+          record(sessionID, "MODEL_CONFIG_INVALID");
+          return;
+        }
+        requests = effective.value.requests;
+        categoryAgents = new Map([...effective.value.categories].map(([id, c]) => [id, c.agent] as const));
+      }
+      // Decision (b): agent.list is re-read on every injected request; no snapshot is reused.
+      const agents = agentListingFromList(await context.agent.list(), directory);
+      if (agents === undefined) {
+        record(sessionID, "AGENT_LIST_UNAVAILABLE");
+        return;
+      }
+      const built = buildDelegationEntries({ roles, requests, categoryAgents, agents });
+      if (!built.ok) {
+        record(sessionID, "MAP_BUILD_FAILED");
+        return;
+      }
+      const text = renderDelegationMap(built.entries, { skillAvailable: skillAdded });
+      if (disposed) {
+        record(sessionID, "DISPOSED_BEFORE_ADD");
+        return;
+      }
+      if (hasDelegationMarker(system)) {
+        record(sessionID, "MARKER_RACE");
+        return;
+      }
+      system.push({ type: "text", text });
+      record(sessionID, "injected");
+    };
+
     const handle = async (event: DelegationContextEvent): Promise<void> => {
       if (disposed) return;
       const system = event.system;
@@ -168,29 +427,25 @@ export async function registerDelegationMapPlugin(
       if (!exposesSubagent(event.tools)) return;
       if (hasDelegationMarker(system)) return;
       if (!(await isVerifiedRoot(event.sessionID))) return;
-
-      const loaded = await loadConfig(port, legacySpecified);
-      if (!loaded.ok) return;
-      let requests: ReadonlyMap<string, MapRequest> = new Map();
-      let categoryAgents: ReadonlyMap<string, string | undefined> = new Map();
-      if (loaded.value.kind === "modern") {
-        const effective = resolveConfig(loaded.value, await getParse());
-        if (!effective.ok) return;
-        requests = effective.value.requests;
-        categoryAgents = new Map([...effective.value.categories].map(([id, c]) => [id, c.agent] as const));
+      const sessionID = event.sessionID;
+      try {
+        await injectVerified(sessionID, system);
+      } catch (error) {
+        record(sessionID, "ERROR");
+        throw error;
       }
-      // Decision (b): agent.list is re-read on every injected request; no snapshot is reused.
-      const agents = agentListingFromList(await context.agent.list(), directory);
-      if (agents === undefined) return;
-      const built = buildDelegationEntries({ roles, requests, categoryAgents, agents });
-      if (!built.ok) return;
-      const text = renderDelegationMap(built.entries, { skillAvailable: skillAdded });
-      if (disposed || hasDelegationMarker(system)) return;
-      system.push({ type: "text", text });
     };
 
-    await registerPolicySkill(context, options?.policySkill ?? (() => loadPolicySkill()), () => {
-      skillAdded = true;
+    await registerPolicySkill(context, options?.policySkill ?? (() => loadPolicySkill()), {
+      onAdded: () => {
+        skillAdded = true;
+      },
+      add: (state) => {
+        skillAddState = state;
+      },
+      transform: (state) => {
+        skillTransformState = state;
+      },
     });
 
     registration = await context.session.hook("context", async (event: DelegationContextEvent): Promise<void> => {
@@ -201,8 +456,10 @@ export async function registerDelegationMapPlugin(
       }
     });
     pluginState = "ENABLED";
+    registrationState = "REGISTERED";
   } catch {
     pluginState = "ERROR";
+    registrationState = "ERROR";
   }
   return plugin;
 }
