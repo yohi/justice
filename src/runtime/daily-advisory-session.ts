@@ -25,6 +25,7 @@ import {
   type DeclaredTask,
   type DeliveryOutcome,
 } from "../core/daily-advisory/review";
+import { defaultObservationIdentity, type ObservationIdentity } from "./observation-identity";
 import { isGitUnavailableReason, type GitUnavailableReason } from "./daily-advisory-report";
 
 export const ADVISORY_BUFFER_CAP = 512;
@@ -70,6 +71,23 @@ export type EpochSnapshot = Readonly<{
   reviews: ReviewEvidence;
 }>;
 
+/** Diagnostic-only transition record (design §4.2); never read by product decisions. */
+export type TransitionRecord = Readonly<{
+  kind: "ON" | "OFF_EXPLICIT";
+  epoch: number | null;
+  at: string;
+}>;
+
+export type ContinuitySnapshot = Readonly<{
+  active: Readonly<{ epoch: number; baselineReady: boolean }> | null;
+  lastEpoch: number | null;
+  last: TransitionRecord | null;
+  evictions: number;
+  recordFailures: number;
+}>;
+
+export const TRANSITION_CAP = 256;
+
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
   turnOn(sessionId: string, baseline: unknown): void;
@@ -81,6 +99,8 @@ export interface AdvisorySessions {
     diagnostics?: unknown,
   ): void;
   turnOff(sessionId: string): void;
+  /** Diagnostic view of ON/OFF continuity. Never throws; returns a frozen snapshot. */
+  continuity(sessionId: string): ContinuitySnapshot;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
   /** Lifecycle transition; only DISABLED->ACTIVE and ACTIVE->STOPPED apply (others ignored). Never throws. */
@@ -533,12 +553,68 @@ function resolveOutcome(
   return deriveExecutionOutcome(runner, evidence, summarizeRunnerOutput(runner, scannable));
 }
 
+/** Same predicate as the STATUS READY check: a well-formed OK git snapshot. */
+function isReadyBaseline(value: unknown): boolean {
+  if (!isRecord(value) || value["state"] !== "OK") return false;
+  const files = value["files"];
+  return (
+    typeof value["head"] === "string" &&
+    typeof value["unsafeDropped"] === "number" &&
+    isRecord(files) &&
+    typeof files["get"] === "function" &&
+    typeof files["has"] === "function" &&
+    typeof files["forEach"] === "function" &&
+    typeof files["size"] === "number"
+  );
+}
+
+function clampTransitionCap(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return TRANSITION_CAP;
+  return Math.min(TRANSITION_CAP, Math.max(1, Math.floor(value)));
+}
+
 export function createAdvisorySessions(
-  options: Readonly<{ directory?: string }> = {},
+  options: Readonly<{ directory?: string; identity?: ObservationIdentity; transitionCap?: number }> = {},
 ): AdvisorySessions {
   const directory = options.directory;
+  const identity = options.identity ?? defaultObservationIdentity;
+  const transitionCap = clampTransitionCap(options.transitionCap);
   const states = new Map<string, SessionState>();
   const epochCounters = new Map<string, number>();
+  /** Diagnostic-only, independent of `states`; keyed by the full-length internal key. */
+  const transitions = new Map<string, TransitionRecord>();
+  let evictions = 0;
+  let recordFailures = 0;
+
+  /** Runs AFTER the real state operation; never throws and never rolls state back (design §4.2). */
+  function recordTransition(sessionId: string, kind: TransitionRecord["kind"], epoch: number | null): void {
+    try {
+      const key = identity.internalKey(sessionId);
+      if (typeof key !== "string" || key.length === 0) throw new Error("no key");
+      let at = "UNKNOWN";
+      try {
+        const now = identity.nowIso();
+        if (typeof now === "string") at = now;
+      } catch {
+        // time only: keep UNKNOWN
+      }
+      transitions.delete(key);
+      transitions.set(key, Object.freeze({ kind, epoch, at }));
+      while (transitions.size > transitionCap) {
+        const oldest = transitions.keys().next();
+        if (oldest.done === true) break;
+        transitions.delete(oldest.value);
+        evictions += 1;
+      }
+    } catch {
+      try {
+        transitions.clear();
+      } catch {
+        // nothing more can be done
+      }
+      recordFailures += 1;
+    }
+  }
   let reviewMode: ReviewObservationMode = "DISABLED";
 
   /**
@@ -600,6 +676,7 @@ export function createAdvisorySessions(
         planObservationIncomplete: false,
         review,
       });
+      recordTransition(sessionId, "ON", epoch);
     },
 
     invalidateBaseline(
@@ -614,7 +691,34 @@ export function createAdvisorySessions(
     },
 
     turnOff(sessionId: string): void {
+      const epoch = states.get(sessionId)?.epoch ?? epochCounters.get(sessionId) ?? null;
       states.delete(sessionId);
+      recordTransition(sessionId, "OFF_EXPLICIT", epoch);
+    },
+
+    continuity(sessionId: string): ContinuitySnapshot {
+      try {
+        const state = states.get(sessionId);
+        let last: TransitionRecord | null = null;
+        try {
+          const key = identity.internalKey(sessionId);
+          if (typeof key === "string" && key.length > 0) last = transitions.get(key) ?? null;
+        } catch {
+          last = null;
+        }
+        return Object.freeze({
+          active:
+            state === undefined
+              ? null
+              : Object.freeze({ epoch: state.epoch, baselineReady: isReadyBaseline(state.baseline) }),
+          lastEpoch: epochCounters.get(sessionId) ?? null,
+          last,
+          evictions,
+          recordFailures,
+        });
+      } catch {
+        return Object.freeze({ active: null, lastEpoch: null, last: null, evictions: 0, recordFailures: 0 });
+      }
     },
 
     observe(input: unknown, phase: "BEFORE" | "AFTER"): void {

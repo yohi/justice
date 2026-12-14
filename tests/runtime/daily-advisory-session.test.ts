@@ -6,9 +6,11 @@ import {
   REVIEW_CALL_CAP,
   REVIEW_INBOX_SEEN_CAP,
   REVIEW_PENDING_CAP,
+  TRANSITION_CAP,
   createAdvisorySessions,
   type AdvisorySessions,
 } from "../../src/runtime/daily-advisory-session";
+import { createObservationIdentity, type ObservationIdentity } from "../../src/runtime/observation-identity";
 
 function hook(
   sessionID: string,
@@ -1426,5 +1428,165 @@ describe("GAP-05 reviewer delivery observation", () => {
     const json = JSON.stringify(s.snapshot("a"));
     expect(json).not.toContain("Issues found");
     expect(json).not.toContain("Part 1");
+  });
+});
+
+describe("continuity", () => {
+  const CLOCK = "2026-01-02T03:04:05Z";
+  const okBaseline = { state: "OK", head: "h1", files: new Map(), unsafeDropped: 0 };
+
+  function fakeIdentity(over: { internalKey?: (id: string) => string | null; nowIso?: () => string } = {}): ObservationIdentity {
+    const base = createObservationIdentity({ hmacKey: Buffer.alloc(32, 7), now: () => Date.parse(CLOCK) });
+    return Object.freeze({
+      instanceToken: () => base.instanceToken(),
+      displayToken: (d: "location" | "session", v: string) => base.displayToken(d, v),
+      internalKey: over.internalKey ?? ((id: string) => base.internalKey(id)),
+      nowIso: over.nowIso ?? (() => CLOCK),
+    });
+  }
+
+  it("exports the cap", () => {
+    expect(TRANSITION_CAP).toBe(256);
+  });
+
+  it("continuity of unknown session", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity() });
+    const c = s.continuity("nope");
+    expect(c).toEqual({ active: null, lastEpoch: null, last: null, evictions: 0, recordFailures: 0 });
+    expect(Object.isFrozen(c)).toBe(true);
+  });
+
+  it("records ON", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity() });
+    s.turnOn("s", okBaseline);
+    const c = s.continuity("s");
+    expect(c.active).toEqual({ epoch: 1, baselineReady: true });
+    expect(c.last).toEqual({ kind: "ON", epoch: 1, at: CLOCK });
+    expect(Object.isFrozen(c)).toBe(true);
+    expect(Object.isFrozen(c.active)).toBe(true);
+    expect(Object.isFrozen(c.last)).toBe(true);
+  });
+
+  it("baselineReady is false for unavailable baseline", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity() });
+    s.turnOn("s", { state: "UNAVAILABLE", reason: "GIT_TIMEOUT" });
+    expect(s.continuity("s").active).toEqual({ epoch: 1, baselineReady: false });
+  });
+
+  it("records latest transition across repeated on/off", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity() });
+    s.turnOn("s", okBaseline);
+    s.turnOff("s");
+    s.turnOn("s", okBaseline);
+    s.turnOff("s");
+    const c = s.continuity("s");
+    expect(c.active).toBeNull();
+    expect(c.lastEpoch).toBe(2);
+    expect(c.last).toMatchObject({ kind: "OFF_EXPLICIT", epoch: 2 });
+  });
+
+  it("off without prior on", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity() });
+    s.turnOff("x");
+    const c = s.continuity("x");
+    expect(c.lastEpoch).toBeNull();
+    expect(c.last).toMatchObject({ kind: "OFF_EXPLICIT", epoch: null });
+  });
+
+  it("cap evicts oldest", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity(), transitionCap: 2 });
+    s.turnOn("s1", okBaseline);
+    s.turnOn("s2", okBaseline);
+    s.turnOn("s3", okBaseline);
+    const c = s.continuity("s1");
+    expect(c.last).toBeNull();
+    expect(c.lastEpoch).toBe(1);
+    expect(c.evictions).toBe(1);
+    expect(s.continuity("s3").last).not.toBeNull();
+  });
+
+  it("update refreshes insertion order", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity(), transitionCap: 2 });
+    s.turnOn("s1", okBaseline);
+    s.turnOn("s2", okBaseline);
+    s.turnOff("s1");
+    s.turnOn("s3", okBaseline);
+    expect(s.continuity("s1").last).not.toBeNull();
+    expect(s.continuity("s2").last).toBeNull();
+    expect(s.continuity("s1").evictions).toBe(1);
+  });
+
+  it("clamps injected cap to 256", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity(), transitionCap: 9999 });
+    for (let i = 0; i < 257; i += 1) s.turnOn(`s${i}`, okBaseline);
+    expect(s.continuity("s0").evictions).toBe(1);
+    expect(s.continuity("s0").last).toBeNull();
+    expect(s.continuity("s1").last).not.toBeNull();
+  });
+
+  it("record failure clears stale records", () => {
+    let broken = false;
+    const base = fakeIdentity();
+    const s = createAdvisorySessions({
+      identity: fakeIdentity({
+        internalKey: (id) => {
+          if (broken) throw new Error("boom");
+          return base.internalKey(id);
+        },
+      }),
+    });
+    s.turnOn("s1", okBaseline);
+    broken = true;
+    expect(() => s.turnOn("s2", okBaseline)).not.toThrow();
+    const c = s.continuity("s2");
+    expect(c.active).toEqual({ epoch: 1, baselineReady: true });
+    expect(c.last).toBeNull();
+    expect(c.recordFailures).toBe(1);
+    broken = false;
+    expect(s.continuity("s1").last).toBeNull();
+  });
+
+  it("null internal key counts as a record failure", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity({ internalKey: () => null }) });
+    s.turnOn("s", okBaseline);
+    expect(s.continuity("s").recordFailures).toBe(1);
+    expect(s.continuity("s").last).toBeNull();
+  });
+
+  it("clock failure keeps the record with UNKNOWN time", () => {
+    const s = createAdvisorySessions({ identity: fakeIdentity({ nowIso: () => "UNKNOWN" }) });
+    s.turnOn("s", okBaseline);
+    expect(s.continuity("s").last).toEqual({ kind: "ON", epoch: 1, at: "UNKNOWN" });
+    expect(s.continuity("s").recordFailures).toBe(0);
+  });
+
+  it("throwing clock keeps the record with UNKNOWN time", () => {
+    const s = createAdvisorySessions({
+      identity: fakeIdentity({
+        nowIso: () => {
+          throw new Error("clock");
+        },
+      }),
+    });
+    s.turnOn("s", okBaseline);
+    expect(s.continuity("s").last?.at).toBe("UNKNOWN");
+  });
+
+  it("lifecycle unchanged during record failure", () => {
+    const s = createAdvisorySessions({
+      identity: fakeIdentity({
+        internalKey: () => {
+          throw new Error("boom");
+        },
+      }),
+    });
+    expect(() => s.turnOn("a", okBaseline)).not.toThrow();
+    expect(s.isOn("a")).toBe(true);
+    expect(() => s.turnOff("a")).not.toThrow();
+    expect(s.isOn("a")).toBe(false);
+    expect(s.snapshot("a")).toBeNull();
+    s.turnOn("a", okBaseline);
+    expect(s.snapshot("a")?.epoch).toBe(2);
+    expect(s.continuity("a").recordFailures).toBe(3);
   });
 });
