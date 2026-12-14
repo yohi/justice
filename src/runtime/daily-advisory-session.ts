@@ -73,8 +73,13 @@ export type EpochSnapshot = Readonly<{
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
   turnOn(sessionId: string, baseline: unknown): void;
-  /** `reason` is a fixed git reason code; omit it when the cause is unclassified. */
-  invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void;
+  /** `reason` is a fixed git reason code; diagnostics describe a failed confirmation, never the ON baseline. */
+  invalidateBaseline(
+    sessionId: string,
+    epoch: number,
+    reason?: GitUnavailableReason,
+    diagnostics?: unknown,
+  ): void;
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
@@ -597,10 +602,15 @@ export function createAdvisorySessions(
       });
     },
 
-    invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void {
+    invalidateBaseline(
+      sessionId: string,
+      epoch: number,
+      reason?: GitUnavailableReason,
+      diagnostics?: unknown,
+    ): void {
       const state = states.get(sessionId);
       if (state === undefined || state.epoch !== epoch) return;
-      state.baseline = Object.freeze(unavailableBaseline(reason));
+      state.baseline = Object.freeze(unavailableBaseline(reason, diagnostics));
     },
 
     turnOff(sessionId: string): void {

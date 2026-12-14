@@ -289,6 +289,7 @@ export async function registerAdvisoryService(
             sessionId,
             activated.epoch,
             confirmation.state === "UNAVAILABLE" ? confirmation.reason : "SNAPSHOT_UNSTABLE",
+            confirmation.state === "UNAVAILABLE" ? confirmation.diagnostics : undefined,
           );
         }
       }

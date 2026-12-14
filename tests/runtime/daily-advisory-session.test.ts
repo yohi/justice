@@ -63,6 +63,47 @@ describe("createAdvisorySessions", () => {
     expect(s.snapshot("a")?.baseline).toEqual({ state: "UNAVAILABLE" });
   });
 
+  it("preserves validated baseline invalidation diagnostics and rejects stale epochs", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", { state: "OK" });
+
+    s.invalidateBaseline("a", 1, "TOO_MANY_CHANGES", {
+      pathCount: 2_001,
+      pathCountKind: "EXACT",
+      maxFiles: 2_000,
+    });
+    expect(s.snapshot("a")?.baseline).toEqual({
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    });
+
+    s.turnOff("a");
+    s.turnOn("a", { state: "OK" });
+    s.invalidateBaseline("a", 1, "TOO_MANY_CHANGES", {
+      pathCount: 2_002,
+      pathCountKind: "EXACT",
+      maxFiles: 2_000,
+    });
+    expect(s.snapshot("a")?.baseline).toEqual({ state: "OK" });
+  });
+
+  it("drops malformed diagnostics during baseline invalidation", () => {
+    const s = createAdvisorySessions();
+    s.turnOn("a", { state: "OK" });
+
+    s.invalidateBaseline("a", 1, "TOO_MANY_CHANGES", {
+      pathCount: "sensitive",
+      pathCountKind: "EXACT",
+      maxFiles: 2_000,
+    });
+
+    expect(s.snapshot("a")?.baseline).toEqual({
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+    });
+  });
+
   it("omits an invalid initial baseline reason that is not allowlisted", () => {
     const s = createAdvisorySessions();
 

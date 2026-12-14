@@ -316,6 +316,65 @@ describe("buildAdvisoryReport", () => {
     expect(mixedReasons.changeSet.attribution).toBe("UNKNOWN");
   });
 
+  it("distinguishes unknown unhashable counts from observed zero and nonzero counts", () => {
+    const overflow: GitSnapshot = {
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    };
+    const unhashable = git("h1", { "private/data.bin": "UNREADABLE" }, 0, "/repo");
+    const empty = git("h1", {}, 0, "/repo");
+
+    const baselineOverflow = buildAdvisoryReport(snap({ baseline: overflow }), empty, null);
+    expect(baselineOverflow.partialObservation?.baseline.unhashableReasons).toBeNull();
+    expect(baselineOverflow.partialObservation?.now.unhashableReasons).toEqual({
+      TOO_LARGE: 0,
+      UNREADABLE: 0,
+      NONFILE: 0,
+    });
+    expect(formatAdvisoryReport(baselineOverflow)).toContain("baseline.unhashable=UNKNOWN");
+    expect(formatAdvisoryReport(baselineOverflow)).toContain(
+      "now.unhashable=TOO_LARGE:0,UNREADABLE:0,NONFILE:0",
+    );
+
+    const currentOverflow = buildAdvisoryReport(snap({ baseline: empty }), overflow, null);
+    expect(currentOverflow.partialObservation?.baseline.unhashableReasons).toEqual({
+      TOO_LARGE: 0,
+      UNREADABLE: 0,
+      NONFILE: 0,
+    });
+    expect(currentOverflow.partialObservation?.now.unhashableReasons).toBeNull();
+    expect(formatAdvisoryReport(currentOverflow)).toContain("now.unhashable=UNKNOWN");
+
+    const bothOverflow = buildAdvisoryReport(
+      snap({ baseline: overflow }),
+      overflow,
+      null,
+    );
+    expect(bothOverflow.partialObservation?.baseline.unhashableReasons).toBeNull();
+    expect(bothOverflow.partialObservation?.now.unhashableReasons).toBeNull();
+    expect(formatAdvisoryReport(bothOverflow)).toContain("baseline.gitPathCount=2001");
+    expect(formatAdvisoryReport(bothOverflow)).toContain("now.gitPathCount=2001");
+
+    const unavailableVsUnhashable = buildAdvisoryReport(
+      snap({ baseline: overflow }),
+      unhashable,
+      null,
+    );
+    expect(unavailableVsUnhashable.partialObservation?.baseline.unhashableReasons).toBeNull();
+    expect(unavailableVsUnhashable.partialObservation?.now.unhashableReasons).toEqual({
+      TOO_LARGE: 0,
+      UNREADABLE: 1,
+      NONFILE: 0,
+    });
+    expect(unavailableVsUnhashable.changeSet.attribution).toBe("UNKNOWN");
+    expect(unavailableVsUnhashable.scope).toBe("UNKNOWN");
+    expect(unavailableVsUnhashable.reasons).not.toContain("NO_CHANGES_OBSERVED");
+    const formatted = formatAdvisoryReport(unavailableVsUnhashable);
+    expect(formatted).not.toContain("private/data.bin");
+    expect(formatted).not.toContain("/repo");
+  });
+
   it("preserves independent reasons when partial comparison is blocked by a changed HEAD", () => {
     const report = buildAdvisoryReport(
       snap({

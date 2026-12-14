@@ -453,6 +453,50 @@ describe("registerAdvisoryService", () => {
     expect(t.last()).toContain("reason=GIT_UNAVAILABLE");
   });
 
+  it("preserves diagnostics from an unavailable ON confirmation snapshot", async () => {
+    const confirmation: GitSnapshot = {
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    };
+    const t = setup();
+    t.gitSnapshot.mockResolvedValueOnce(okGit()).mockResolvedValueOnce(confirmation);
+    await registerAdvisoryService(t.context, t.deps);
+
+    await t.run("justice-on", "A");
+    expect(t.sessions.snapshot("A")?.baseline).toEqual(confirmation);
+
+    await t.run("justice-status", "A");
+    expect(t.last()).toContain("reason=TOO_MANY_CHANGES");
+    expect(t.last()).toContain("gitPathCount=2001");
+    expect(t.last()).toContain("pathCountKind=EXACT");
+    expect(t.last()).toContain("maxFiles=2000");
+
+    await t.run("justice-report", "A");
+    expect(t.last()).toContain("TOO_MANY_CHANGES");
+    expect(t.last()).toContain("baseline.gitPathCount=2001");
+    expect(t.last()).toContain("baseline.unhashable=UNKNOWN");
+    expect(t.last()).toContain("formalVerdict=UNKNOWN");
+  });
+
+  it("discards malformed diagnostics from an unavailable ON confirmation snapshot", async () => {
+    const invalid = {
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: "sensitive", pathCountKind: "EXACT", maxFiles: 2_000 },
+    } as unknown as GitSnapshot;
+    const t = setup();
+    t.gitSnapshot.mockResolvedValueOnce(okGit()).mockResolvedValueOnce(invalid);
+    await registerAdvisoryService(t.context, t.deps);
+
+    await t.run("justice-on", "A");
+    await t.run("justice-status", "A");
+
+    expect(t.last()).toContain("reason=TOO_MANY_CHANGES");
+    expect(t.last()).not.toContain("gitPathCount");
+    expect(t.last()).not.toContain("sensitive");
+  });
+
   it("OFF stops recording hook events and a later ON starts a clean epoch", async () => {
     const t = setup();
     await registerAdvisoryService(t.context, t.deps);

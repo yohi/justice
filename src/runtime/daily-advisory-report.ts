@@ -140,11 +140,11 @@ export type AdvisoryReport = Readonly<{
     comparablePaths?: number;
     observedChangedPaths?: number;
     baseline: Readonly<{
-      unhashableReasons: GitUnhashableCounts;
+      unhashableReasons: GitUnhashableCounts | null;
       pathCount?: GitPathCountDiagnostic;
     }>;
     now: Readonly<{
-      unhashableReasons: GitUnhashableCounts;
+      unhashableReasons: GitUnhashableCounts | null;
       pathCount?: GitPathCountDiagnostic;
     }>;
   }>;
@@ -236,9 +236,10 @@ function hasUnreadable(files: ReadonlyMap<string, string>): boolean {
   );
 }
 
-function unhashableCounts(files: ReadonlyMap<string, string> | undefined): GitUnhashableCounts {
+function unhashableCounts(files: ReadonlyMap<string, string> | undefined): GitUnhashableCounts | null {
+  if (files === undefined) return null;
   const counts = { TOO_LARGE: 0, UNREADABLE: 0, NONFILE: 0 };
-  files?.forEach((hash) => {
+  files.forEach((hash) => {
     if (hash === "UNREADABLE") counts.UNREADABLE += 1;
     else if (hash.startsWith("TOO_LARGE:")) counts.TOO_LARGE += 1;
     else if (hash.startsWith("NONFILE:")) counts.NONFILE += 1;
@@ -270,8 +271,13 @@ function pathCountDiagnostic(git: GitSnapshot | null): GitPathCountDiagnostic | 
   });
 }
 
-function formatUnhashableCounts(counts: GitUnhashableCounts): string {
+function formatUnhashableCounts(counts: GitUnhashableCounts | null): string {
+  if (counts === null) return "UNKNOWN";
   return `TOO_LARGE:${counts.TOO_LARGE},UNREADABLE:${counts.UNREADABLE},NONFILE:${counts.NONFILE}`;
+}
+
+function hasUnhashablePaths(counts: GitUnhashableCounts | null): boolean {
+  return counts !== null && Object.values(counts).some((count) => count > 0);
 }
 
 /** Safe aggregate-only diagnostics for a snapshot; never returns paths or content. */
@@ -283,7 +289,7 @@ export function formatGitSnapshotDiagnostics(snapshot: GitSnapshot): readonly st
       `gitPathCount=${pathCount.count} pathCountKind=${pathCount.countKind} maxFiles=${pathCount.maxFiles}`,
     );
   const counts = unhashableCounts(snapshot.state === "OK" ? snapshot.files : undefined);
-  if (Object.values(counts).some((count) => count > 0))
+  if (hasUnhashablePaths(counts))
     lines.push(`unhashablePaths=${formatUnhashableCounts(counts)}`);
   return lines;
 }
@@ -301,8 +307,8 @@ function partialObservation(
   const hasPartialData =
     baselinePathCount !== undefined ||
     nowPathCount !== undefined ||
-    Object.values(baselineCounts).some((count) => count > 0) ||
-    Object.values(nowCounts).some((count) => count > 0);
+    hasUnhashablePaths(baselineCounts) ||
+    hasUnhashablePaths(nowCounts);
   if (!hasPartialData) return undefined;
 
   const safeToCompare =
