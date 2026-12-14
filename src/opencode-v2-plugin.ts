@@ -20,7 +20,7 @@ import {
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
 import { registerModelPresetPlugin, type ModelPresetPlugin } from "./runtime/model-preset-plugin";
-import { registerDelegationMapPlugin, type DelegationMapPlugin } from "./runtime/delegation-map-plugin";
+import { registerDelegationMapPlugin, type DelegationDiagnostics, type DelegationMapPlugin } from "./runtime/delegation-map-plugin";
 import { registerS4Plugin } from "./runtime/s4-plugin";
 import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
 
@@ -261,6 +261,7 @@ async function registerDailyAdvisory(
   context: Plugin.Context,
   adapter: JusticeV2AdapterPort,
   strictState: AdvisoryStrictState,
+  delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined,
 ): Promise<{ readonly dispose: () => Promise<void> } | undefined> {
   const advisory = advisoryContextOf(context);
   if (advisory === undefined) return undefined;
@@ -271,6 +272,7 @@ async function registerDailyAdvisory(
     git: createAdvisoryGitPort(root),
     version: JUSTICE_PLUGIN_VERSION,
     strictState,
+    ...(delegationDiagnostics === undefined ? {} : { delegationDiagnostics }),
     directory: root,
     sessionExists: async (sessionId: string): Promise<boolean> => {
       try {
@@ -349,9 +351,11 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           strictState = "UNAVAILABLE";
           // fail-open: Daily stays OFF; the existing justice_review registration is kept.
         }
+        // Declared before Advisory so STATUS can read Delegation diagnostics once the plugin is assigned below.
+        let delegation: DelegationMapPlugin | undefined;
         let advisory: { readonly dispose: () => Promise<void> } | undefined;
         try {
-          advisory = await registerDailyAdvisory(context, adapter, strictState);
+          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id));
         } catch {
           // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
         }
@@ -374,7 +378,6 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           // S4 is independent and fail-open.
         }
         // Delegation Map is an independent context hook (default OFF, fail-open); registered after S4.
-        let delegation: DelegationMapPlugin | undefined;
         try {
           delegation = await registerDelegationMapPlugin(
             context as unknown as Parameters<typeof registerDelegationMapPlugin>[0],

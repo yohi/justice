@@ -158,6 +158,26 @@ GAP-05 is an observation of the reviewer's report, not a Justice judgement. Know
 - If the event stream ends, observation stops and the Report marks it incomplete.
 - It has not been verified in real operation.
 
+### Read observation context and continuity
+
+`/justice-on`, `/justice-status` and `/justice-report` print the same `observation:` line. `/justice-status` appends a `continuity=` block and a `delegation` block after the existing lines.
+
+| Line | How to read it |
+| --- | --- |
+| `observation: instance= location= session= epoch=` | Short correlation tokens, not paths or session IDs. Compare them across ON, STATUS and Report. `epoch=NONE` means no active epoch |
+| `continuity=ACTIVE` | This instance holds an active epoch and its baseline is READY |
+| `continuity=ACTIVE_BASELINE_UNAVAILABLE` | Active epoch, but the baseline is not READY; the existing `reason=` line explains why |
+| `continuity=OFF_EXPLICIT_IN_THIS_INSTANCE` | This instance recorded an explicit `/justice-off` (`offAt=`) |
+| `continuity=OFF_HISTORY_UNAVAILABLE` | This instance issued an epoch (`lastEpoch=`) but its transition record is unavailable (evicted or not recorded). Whether it was turned off is UNKNOWN |
+| `continuity=NO_EPOCH_IN_THIS_INSTANCE` | This instance never issued an epoch for the session. This is not evidence that ON never happened, nor of a restart or location change |
+| `continuity=UNKNOWN` | The diagnostic itself failed; the existing STATUS lines remain valid |
+
+- A missing record is never proof that the session was not turned on or off.
+- `lastEpoch` means an epoch was issued, not that a baseline was confirmed.
+- After moving to another worktree, compare `location=` with the earlier output and run `/justice-on` at the new location. That starts a new epoch; earlier observations are not restored.
+- Tokens are comparable only within the same process and module instance (they use a temporary in-memory key). Nothing is persisted or shared across instances.
+- `delegation:` lines separate configuration, registration, Policy Skill addition and Map injection counts. Counts cover only verified root requests while the session record is retained, not a cumulative total. `delegation.provider=NOT_VERIFIABLE` and `subagent=NOT_OBSERVED` mean Justice does not observe provider delivery, Policy Skill loading or native subagent use; a context addition is not provider delivery.
+
 The independent Git worktree comparison describes worktree changes, not agent authorship. UNKNOWN, NOT_EVALUATED and EVIDENCE_MISSING are limitations, not proof of failure; observed consistency does not establish formal PASS. See [technical semantics](../SPEC.md#daily-advisory) and [operations](operations.md).
 
 ## S4 guidance

@@ -2056,3 +2056,16 @@ describe("advisory report GAP-05 reviews wiring", () => {
     expect(formatAdvisoryReport(r)).toContain("[GAP-05] NOT_EVALUATED");
   });
 });
+
+describe("formatAdvisoryReport observation line", () => {
+  it("inserts the observation line after the state line and is unchanged without it", () => {
+    const report = buildAdvisoryReport(null, git("h1", {}), null);
+    const plain = formatAdvisoryReport(report);
+    const withLine = formatAdvisoryReport(report, "observation: x");
+    expect(withLine.split("\n")[2]).toBe("observation: x");
+    const without = withLine.split("\n");
+    without.splice(2, 1);
+    expect(without.join("\n")).toBe(plain);
+    expect(formatAdvisoryReport(report, undefined)).toBe(plain);
+  });
+});

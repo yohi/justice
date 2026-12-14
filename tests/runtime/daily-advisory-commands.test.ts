@@ -9,6 +9,33 @@ import {
 } from "../../src/runtime/daily-advisory-commands";
 import type { AdvisoryGitPort, GitSnapshot } from "../../src/runtime/daily-advisory-report";
 import { createAdvisorySessions } from "../../src/runtime/daily-advisory-session";
+import {
+  createObservationIdentity,
+  OBSERVATION_LINE_PATTERN,
+  type ObservationIdentity,
+} from "../../src/runtime/observation-identity";
+import { CONTINUITY_LINE_PATTERN } from "../../src/runtime/daily-advisory-commands";
+import {
+  DELEGATION_LINE_PATTERNS,
+  formatDelegationDiagnostics,
+  type DelegationDiagnostics,
+} from "../../src/runtime/delegation-map-plugin";
+
+const CLOCK = "2026-01-02T03:04:05Z";
+function fakeIdentity(
+  over: Partial<{ internalKey: (id: string) => string | null; nowIso: () => string }> & {
+    base?: ObservationIdentity;
+  } = {},
+): ObservationIdentity {
+  const base =
+    over.base ?? createObservationIdentity({ hmacKey: Buffer.alloc(32, 7), now: () => Date.parse(CLOCK) });
+  return Object.freeze({
+    instanceToken: () => base.instanceToken(),
+    displayToken: (d: "location" | "session", v: string) => base.displayToken(d, v),
+    internalKey: over.internalKey ?? ((id: string) => base.internalKey(id)),
+    nowIso: over.nowIso ?? (() => CLOCK),
+  });
+}
 
 type RpcExecute = (input: unknown) => Promise<{ outcome: string; text: string }>;
 const DIR = "/repo";
@@ -52,6 +79,8 @@ function setup(
     /** Git worktree root reported by the git port; `null` = unavailable. Defaults to `DIR`. */
     root?: string | null;
     event?: AdvisoryServiceContext["event"];
+    identity?: ObservationIdentity;
+    delegationDiagnostics?: AdvisoryCommandDeps["delegationDiagnostics"];
   } = {},
 ): Harness {
   const rpc: { execute?: RpcExecute } = {};
@@ -59,7 +88,8 @@ function setup(
   const hooks = new Map<string, (i: unknown) => void | Promise<void>>();
   const shown: Array<{ sessionId: string; text: string }> = [];
   const disposals: string[] = [];
-  const sessions = createAdvisorySessions({ directory: opts.directory ?? DIR });
+  const identity = opts.identity ?? fakeIdentity();
+  const sessions = createAdvisorySessions({ directory: opts.directory ?? DIR, identity });
   const spies = {
     turnOn: vi.spyOn(sessions, "turnOn"),
     turnOff: vi.spyOn(sessions, "turnOff"),
@@ -115,6 +145,8 @@ function setup(
     version: "9.9.9",
     reviewSummary: async () => "REVIEW SUMMARY",
     strictState: opts.strictState ?? "OFF",
+    identity,
+    ...(opts.delegationDiagnostics === undefined ? {} : { delegationDiagnostics: opts.delegationDiagnostics }),
   };
   const run = async (name: string, sessionID: string, _prompt: unknown = ""): Promise<void> => {
     const response = await rpc.execute?.({ command: name, sessionID, directory: location });
@@ -1344,5 +1376,408 @@ describe("GAP-05 inbox subscription lifecycle", () => {
     await tick();
     expect(t.sessions.snapshot("A")?.reviews.adopted).toEqual([]);
     await expect(reg.dispose()).resolves.toBeUndefined();
+  });
+});
+
+describe("Daily continuity diagnostics", () => {
+  const NO_EPOCH_NOTE =
+    "No epoch was issued for this session in this instance. Earlier ON or OFF in another instance or location, or a lost OFF record, cannot be seen here; this is not evidence that ON never happened, nor of a restart or location change.";
+  const NEXT_TEXT =
+    "Run /justice-on in this session at this location to start a new epoch. It does not restore earlier observations.";
+  const lineOf = (text: string, prefix: string): string =>
+    text.split("\n").find((l) => l.startsWith(prefix)) ?? "";
+  const STRICT_LINE = "strictAssurance=OFF (Strict Assurance=OFF; separate from Daily Advisory)";
+  const after = (text: string): string[] => text.split("\n").slice(text.split("\n").indexOf(STRICT_LINE) + 1);
+
+  async function boot(opts: Parameters<typeof setup>[0] = {}): Promise<Harness> {
+    const t = setup(opts);
+    await registerAdvisoryService(t.context, t.deps);
+    return t;
+  }
+
+  it("on/status/report share observation line", async () => {
+    const t = await boot();
+    await t.run("justice-on", "s1");
+    const on = lineOf(t.last(), "observation:");
+    await t.run("justice-status", "s1");
+    const st = lineOf(t.last(), "observation:");
+    await t.run("justice-report", "s1");
+    const rp = lineOf(t.last(), "observation:");
+    expect(on).toMatch(OBSERVATION_LINE_PATTERN);
+    expect(on).toContain("epoch=1");
+    expect(st).toBe(on);
+    expect(rp).toBe(on);
+    expect(t.last().split("\n")[2]).toBe(on);
+  });
+
+  it("re-on starts new epoch", async () => {
+    const t = await boot();
+    await t.run("justice-on", "s1");
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    expect(t.last()).toContain("epoch=2");
+    expect(lineOf(t.last(), "continuity=")).toContain("lastEpoch=2");
+  });
+
+  it("status after explicit off", async () => {
+    const t = await boot();
+    await t.run("justice-on", "s1");
+    await t.run("justice-off", "s1");
+    await t.run("justice-status", "s1");
+    const c = lineOf(t.last(), "continuity=");
+    expect(c).toBe(
+      `continuity=OFF_EXPLICIT_IN_THIS_INSTANCE instanceStartedAt=${CLOCK} offAt=${CLOCK} lastEpoch=1 transitionEvictions=0 recordFailures=0`,
+    );
+    expect(lineOf(t.last(), "observation:")).toContain("epoch=NONE");
+    expect(after(t.last()).some((l) => l.startsWith("note="))).toBe(false);
+  });
+
+  it("status with no epoch", async () => {
+    const t = await boot();
+    await t.run("justice-status", "s1");
+    const a = after(t.last());
+    expect(a[1]).toBe(
+      `continuity=NO_EPOCH_IN_THIS_INSTANCE instanceStartedAt=${CLOCK} lastEpoch=NONE priorState=UNKNOWN transitionEvictions=0 recordFailures=0`,
+    );
+    expect(a[2]).toBe(`note=${NO_EPOCH_NOTE}`);
+    expect(a[3]).toBe(`next=${NEXT_TEXT}`);
+  });
+
+  it("status after record failure", async () => {
+    let broken = false;
+    const base = fakeIdentity();
+    const t = await boot({
+      identity: fakeIdentity({
+        internalKey: (id) => {
+          if (broken) throw new Error("boom");
+          return base.internalKey(id);
+        },
+      }),
+    });
+    await t.run("justice-on", "s1");
+    broken = true;
+    await t.run("justice-off", "s1");
+    broken = false;
+    await t.run("justice-status", "s1");
+    const a = after(t.last());
+    expect(a[1]).toBe(
+      `continuity=OFF_HISTORY_UNAVAILABLE instanceStartedAt=${CLOCK} lastEpoch=1 priorState=UNKNOWN transitionEvictions=0 recordFailures=1`,
+    );
+    expect(a[2]).toBe(
+      "note=This instance issued epoch 1 for this session, but its transition record is unavailable (evicted or not recorded). Whether it was turned off explicitly is UNKNOWN.",
+    );
+    expect(a[3]).toBe(
+      "next=Run /justice-on in this session at this location to start a new epoch. It does not restore earlier observations.",
+    );
+  });
+
+  it("status after off without on", async () => {
+    const t = await boot();
+    await t.run("justice-off", "s1");
+    await t.run("justice-status", "s1");
+    expect(lineOf(t.last(), "continuity=")).toContain(
+      "continuity=OFF_EXPLICIT_IN_THIS_INSTANCE",
+    );
+    expect(lineOf(t.last(), "continuity=")).toContain("lastEpoch=NONE");
+  });
+
+  it("active with missing history", async () => {
+    let broken = false;
+    const base = fakeIdentity();
+    const t = await boot({
+      identity: fakeIdentity({
+        internalKey: (id) => {
+          if (broken) throw new Error("boom");
+          return base.internalKey(id);
+        },
+      }),
+    });
+    await t.run("justice-on", "s1");
+    broken = true;
+    await t.run("justice-on", "s2");
+    broken = false;
+    await t.run("justice-status", "s1");
+    expect(lineOf(t.last(), "continuity=")).toBe(
+      `continuity=ACTIVE instanceStartedAt=${CLOCK} onAt=UNKNOWN lastEpoch=1 transitionEvictions=0 recordFailures=1`,
+    );
+  });
+
+  it("active shows onAt", async () => {
+    const t = await boot();
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    expect(lineOf(t.last(), "continuity=")).toBe(
+      `continuity=ACTIVE instanceStartedAt=${CLOCK} onAt=${CLOCK} lastEpoch=1 transitionEvictions=0 recordFailures=0`,
+    );
+  });
+
+  it("baseline unavailable", async () => {
+    const t = await boot({ git: async () => ({ state: "UNAVAILABLE" }) });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    expect(lineOf(t.last(), "continuity=")).toContain("continuity=ACTIVE_BASELINE_UNAVAILABLE");
+    expect(t.last()).toContain("reason=GIT_UNAVAILABLE");
+  });
+
+  it("different directory instance", async () => {
+    const a = await boot();
+    const b = await boot({ directory: "/other" });
+    await a.run("justice-on", "s1");
+    await a.run("justice-status", "s1");
+    await b.run("justice-status", "s1");
+    const loc = (x: string): string => /location=(\S+)/.exec(lineOf(x, "observation:"))?.[1] ?? "";
+    expect(loc(a.last())).not.toBe(loc(b.last()));
+    expect(lineOf(b.last(), "continuity=")).toContain("NO_EPOCH_IN_THIS_INSTANCE");
+  });
+
+  it("F-001: independent registrations on the production default identity get distinct instance tokens", async () => {
+    const bootDefault = async (): Promise<Harness> => {
+      const t = setup();
+      const deps: AdvisoryCommandDeps = { ...t.deps, identity: undefined };
+      await registerAdvisoryService(t.context, deps);
+      return t;
+    };
+    const field = (x: string, k: string): string =>
+      new RegExp(`${k}=(\\S+)`).exec(lineOf(x, "observation:"))?.[1] ?? "";
+    const a = await bootDefault();
+    const b = await bootDefault();
+    await a.run("justice-on", "s1");
+    const onA = a.last();
+    await a.run("justice-status", "s1");
+    const stA = a.last();
+    await a.run("justice-report", "s1");
+    const rpA = a.last();
+    await b.run("justice-on", "s1");
+    const onB = b.last();
+    // R-01: stable within one service
+    expect(field(stA, "instance")).toBe(field(onA, "instance"));
+    expect(field(rpA, "instance")).toBe(field(onA, "instance"));
+    expect(field(onA, "instance")).toMatch(/^[0-9a-f]{16}$/);
+    // R-02: distinct across registrations
+    expect(field(onB, "instance")).toMatch(/^[0-9a-f]{16}$/);
+    expect(field(onB, "instance")).not.toBe(field(onA, "instance"));
+    // R-03/R-04: shared module key keeps session/location comparable
+    expect(field(onB, "session")).toBe(field(onA, "session"));
+    expect(field(onB, "location")).toBe(field(onA, "location"));
+    // R-05/R-06: epoch independent, no inherited state
+    expect(field(onB, "epoch")).toBe("1");
+    const c = await bootDefault();
+    await c.run("justice-status", "s1");
+    expect(field(c.last(), "epoch")).toBe("NONE");
+  });
+
+  it("existing lines unchanged", async () => {
+    const t = await boot();
+    await t.run("justice-on", "s1");
+    expect(t.last().split("\n").slice(0, 3)).toEqual([
+      "Justice Daily Advisory: ON for this session. Advisory only; not Strict Assurance.",
+      "Changes made before ON are not attributed.",
+      "baseline=OK",
+    ]);
+    await t.run("justice-off", "s2");
+    await t.run("justice-status", "s2");
+    expect(t.last().split("\n").slice(0, 9)).toEqual([
+      "Daily Advisory: OFF (reason=NOT_ENABLED_OR_NO_EPOCH)",
+      "Justice Daily Advisory status (Advisory only; not Strict Assurance)",
+      "advisoryState=OFF",
+      "reason=NOT_ENABLED_OR_NO_EPOCH",
+      "version=9.9.9",
+      "features=status,on,off,review,report",
+      "note=git baseline is confirmed at ON; /justice-review shows the existing V1 review log summary",
+      STRICT_LINE,
+      expect.stringMatching(/^observation: /),
+    ]);
+  });
+
+  it("identity failure keeps rpc", async () => {
+    const failing = createObservationIdentity({
+      randomBytes: () => {
+        throw new Error("no entropy");
+      },
+      hmacKey: null,
+    });
+    const t = await boot({ identity: failing });
+    expect(t.rpc.execute).toBeDefined();
+    await t.run("justice-on", "s1");
+    expect(t.outcomes.at(-1)).toBe("OK");
+    expect(lineOf(t.last(), "observation:")).toBe(
+      "observation: instance=UNKNOWN location=UNKNOWN session=UNKNOWN epoch=1",
+    );
+  });
+
+  it("diagnostic formatter failure", async () => {
+    const t = await boot();
+    await t.run("justice-on", "s1");
+    vi.spyOn(t.sessions, "continuity").mockReturnValue({ bogus: true } as never);
+    await t.run("justice-status", "s1");
+    expect(t.outcomes.at(-1)).toBe("OK");
+    expect(lineOf(t.last(), "continuity=")).toBe("continuity=UNKNOWN");
+    expect(t.last()).toContain(STRICT_LINE);
+  });
+
+  it("continuity throwing keeps outcome OK", async () => {
+    const t = await boot();
+    vi.spyOn(t.sessions, "continuity").mockImplementation(() => {
+      throw new Error("sk-live boom");
+    });
+    await t.run("justice-status", "s1");
+    expect(t.outcomes.at(-1)).toBe("OK");
+    expect(lineOf(t.last(), "continuity=")).toBe("continuity=UNKNOWN");
+    expect(lineOf(t.last(), "observation:")).toBe(
+      "observation: instance=UNKNOWN location=UNKNOWN session=UNKNOWN epoch=NONE",
+    );
+    expect(t.last()).not.toContain("boom");
+  });
+
+  it("never echoes raw session id or directory", async () => {
+    const t = await boot({ directory: "/home/user/secret" });
+    for (const cmd of ["justice-on", "justice-status", "justice-report", "justice-off", "justice-status"]) {
+      await t.run(cmd, "ses_sk-live-XYZ");
+      expect(t.last()).not.toContain("sk-live");
+      expect(t.last()).not.toContain("/home/user");
+    }
+  });
+
+  it("output allowlist and size", async () => {
+    const t = await boot();
+    const checkBlock = (lines: string[]): void => {
+      for (const l of lines) {
+        expect(l.length).toBeLessThanOrEqual(320);
+        const ok =
+          OBSERVATION_LINE_PATTERN.test(l) ||
+          CONTINUITY_LINE_PATTERN.test(l) ||
+          l === `note=${NO_EPOCH_NOTE}` ||
+          l === `next=${NEXT_TEXT}`;
+        expect(ok).toBe(true);
+      }
+    };
+    await t.run("justice-status", "s1");
+    const block = after(t.last()).filter((l) => !l.startsWith("delegation"));
+    expect(block.length).toBeLessThanOrEqual(4);
+    checkBlock(block);
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const b2 = after(t.last()).filter((l) => !l.startsWith("delegation"));
+    expect(b2.length).toBeLessThanOrEqual(4);
+    checkBlock(b2);
+  });
+});
+
+describe("STATUS Delegation block", () => {
+  const STRICT_LINE = "strictAssurance=OFF (Strict Assurance=OFF; separate from Daily Advisory)";
+  const diag = (over: Partial<DelegationDiagnostics> = {}): DelegationDiagnostics =>
+    Object.freeze({
+      config: "ENABLED",
+      registration: "REGISTERED",
+      skillAdd: "ADDED",
+      skillTransform: "COMPLETED",
+      aggregation: "OK",
+      map: null,
+      evictedSessions: 0,
+      ...over,
+    }) as DelegationDiagnostics;
+  const tail = (text: string): string[] => text.split("\n").slice(text.split("\n").indexOf(STRICT_LINE) + 1);
+  async function boot(opts: Parameters<typeof setup>[0] = {}): Promise<Harness> {
+    const t = setup(opts);
+    await registerAdvisoryService(t.context, t.deps);
+    return t;
+  }
+
+  it("appends the five Delegation lines after the Daily block", async () => {
+    const d = diag();
+    const t = await boot({ delegationDiagnostics: () => d });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const lines = t.last().split("\n");
+    const expected = formatDelegationDiagnostics(d);
+    expect(expected).toHaveLength(5);
+    expect(lines.slice(-5)).toEqual([...expected]);
+    const continuityIdx = lines.findIndex((l) => l.startsWith("continuity="));
+    expect(continuityIdx).toBeGreaterThan(-1);
+    expect(continuityIdx).toBeLessThan(lines.length - 5);
+    for (const l of lines.slice(-5)) expect(DELEGATION_LINE_PATTERNS.some((p) => p.test(l))).toBe(true);
+  });
+
+  it("prints delegation: UNKNOWN when no getter is supplied", async () => {
+    const t = await boot();
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-1)).toEqual(["delegation: UNKNOWN"]);
+    expect(t.last().split("\n").filter((l) => l.startsWith("delegation"))).toHaveLength(1);
+  });
+
+  it("status survives delegation getter failure", async () => {
+    let fail = false;
+    const t = await boot({
+      delegationDiagnostics: () => {
+        if (fail) throw new Error("boom /home/secret");
+        return diag();
+      },
+    });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const baseline = t.last().split("\n").slice(0, -5);
+    fail = true;
+    await t.run("justice-status", "s1");
+    const lines = t.last().split("\n");
+    expect(t.outcomes[t.outcomes.length - 1]).toBe("OK");
+    expect(lines.slice(-1)).toEqual(["delegation: UNKNOWN"]);
+    expect(lines.filter((l) => l.startsWith("delegation"))).toHaveLength(1);
+    expect(lines.slice(0, -1)).toEqual(baseline);
+    expect(t.last()).not.toContain("/home/secret");
+  });
+
+  it("treats an undefined result as UNKNOWN", async () => {
+    const t = await boot({ delegationDiagnostics: () => undefined });
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-1)).toEqual(["delegation: UNKNOWN"]);
+  });
+
+  it("is independent of Daily state", async () => {
+    const d = diag();
+    const t = await boot({ delegationDiagnostics: () => d });
+    await t.run("justice-status", "s1");
+    const off = t.last().split("\n").slice(-5);
+    expect(off).toEqual([...formatDelegationDiagnostics(d)]);
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-5)).toEqual(off);
+    await t.run("justice-off", "s1");
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-5)).toEqual(off);
+  });
+
+  it("a getter failure does not change the Daily continuity line", async () => {
+    const good = await boot({ delegationDiagnostics: () => diag() });
+    const bad = await boot({
+      delegationDiagnostics: () => {
+        throw new Error("x");
+      },
+    });
+    for (const t of [good, bad]) {
+      await t.run("justice-on", "s1");
+      await t.run("justice-status", "s1");
+    }
+    const c = (t: Harness): string => t.last().split("\n").find((l) => l.startsWith("continuity=")) ?? "";
+    expect(c(bad)).toBe(c(good));
+    expect(c(bad)).toMatch(/^continuity=ACTIVE/);
+  });
+
+  it("keeps the total additional output within 9 lines and 2000 chars", async () => {
+    const t = await boot({
+      delegationDiagnostics: () =>
+        diag({
+          map: {
+            since: "2026-01-02T03:04:05Z",
+            injected: 123456,
+            suppressed: { CONFIG_UNAVAILABLE: 9, MODEL_CONFIG_INVALID: 9, AGENT_LIST_UNAVAILABLE: 9, MAP_BUILD_FAILED: 9, DISPOSED_BEFORE_ADD: 9, MARKER_RACE: 9, ERROR: 9 },
+          } as DelegationDiagnostics["map"],
+          evictedSessions: 4096,
+        }),
+    });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const extra = tail(t.last());
+    expect(extra.length).toBeLessThanOrEqual(9);
+    expect(extra.join("\n").length).toBeLessThanOrEqual(2000);
   });
 });

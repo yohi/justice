@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { DELEGATION_MARKER } from "../../src/core/delegation-map/map";
 import {
   agentListingFromList,
+  DELEGATION_LINE_PATTERNS,
+  formatDelegationDiagnostics,
   registerDelegationMapPlugin,
   type DelegationContextEvent,
   type DelegationPluginContext,
@@ -9,6 +11,7 @@ import {
 } from "../../src/runtime/delegation-map-plugin";
 import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-config/loader";
 import type { PolicySkillSource } from "../../src/runtime/delegation-policy-skill";
+import type { ObservationIdentity } from "../../src/runtime/observation-identity";
 
 const GLOBAL = `{
   "schemaVersion": 1,
@@ -457,5 +460,312 @@ describe("policy skill registration", () => {
     expect(h.context.skill).toBeUndefined();
     const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
     expect(plugin.skillRegistered()).toBe(false);
+  });
+});
+
+describe("delegation diagnostics", () => {
+  const SKILL: PolicySkillSource = {
+    id: "justice-delegation-policy",
+    name: "justice-delegation-policy",
+    description: "d",
+    path: "/skills/justice-delegation-policy/SKILL.md",
+    content: "body",
+  };
+  type Draft = { add(skill: unknown): void };
+  const fakeIdentity = (over: Partial<ObservationIdentity> = {}): ObservationIdentity => {
+    let tick = 0;
+    return {
+      instanceToken: () => "0123456789abcdef",
+      displayToken: () => "0123456789abcdef",
+      internalKey: (id: string) => `k:${id}`,
+      nowIso: () => `2026-01-01T00:00:${String(tick++ % 60).padStart(2, "0")}Z`,
+      ...over,
+    };
+  };
+  async function diag(over: Parameters<typeof harness>[0] = {}, opts: DelegationPluginOptions = {}) {
+    const h = harness(over);
+    const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, identity: fakeIdentity(), ...opts });
+    return { h, plugin };
+  }
+  const withSkill = (h: Harness, transform: unknown): void => {
+    (h.context as { skill?: unknown }).skill = { transform };
+  };
+
+  it("registration states", async () => {
+    const off = (await diag({ options: {} })).plugin.diagnostics("s1");
+    expect([off.config, off.registration, off.skillAdd, off.skillTransform]).toEqual(["DISABLED", "NOT_ATTEMPTED", "NOT_ATTEMPTED", "NOT_CALLED"]);
+    expect((await diag({ options: { delegation: { enabled: "yes" } } })).plugin.diagnostics("s1").config).toBe("CONFIG_INVALID");
+    const ws = (await diag({ location: { directory: "/fixture", workspaceID: "w", project: { id: "project" } } })).plugin.diagnostics("s1");
+    expect([ws.config, ws.registration]).toEqual(["ENABLED", "UNSUPPORTED_PATH"]);
+    const ctx = (await diag({ location: { directory: "/fixture" } })).plugin.diagnostics("s1");
+    expect(ctx.registration).toBe("CONTEXT_UNAVAILABLE");
+    const ok = (await diag()).plugin.diagnostics("s1");
+    expect([ok.config, ok.registration]).toEqual(["ENABLED", "REGISTERED"]);
+    expect(Object.isFrozen(ok)).toBe(true);
+  });
+
+  it("registration ERROR when hook registration throws", async () => {
+    const h = harness();
+    (h.context.session as { hook: unknown }).hook = async () => {
+      throw new Error("boom");
+    };
+    const plugin = await registerDelegationMapPlugin(h.context, h.options);
+    expect(plugin.diagnostics("s1").registration).toBe("ERROR");
+  });
+
+  describe("policy skill states", () => {
+    it("no skill.transform -> UNSUPPORTED", async () => {
+      const { plugin } = await diag({}, { policySkill: async () => SKILL });
+      const d = plugin.diagnostics("s1");
+      expect([d.skillAdd, d.skillTransform]).toEqual(["UNSUPPORTED", "NOT_CALLED"]);
+      expect(plugin.skillRegistered()).toBe(false);
+    });
+    it.each([
+      ["undefined", async () => undefined],
+      [
+        "throw",
+        async () => {
+          throw new Error("x");
+        },
+      ],
+    ])("source %s -> SOURCE_UNAVAILABLE", async (_n, policySkill) => {
+      const h = harness();
+      withSkill(h, async () => undefined);
+      const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill });
+      const d = plugin.diagnostics("s1");
+      expect([d.skillAdd, d.skillTransform]).toEqual(["SOURCE_UNAVAILABLE", "NOT_CALLED"]);
+      expect(plugin.skillRegistered()).toBe(false);
+    });
+    it("callback never called -> CALLBACK_NOT_OBSERVED / COMPLETED", async () => {
+      const h = harness();
+      withSkill(h, async () => undefined);
+      const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
+      const d = plugin.diagnostics("s1");
+      expect([d.skillAdd, d.skillTransform]).toEqual(["CALLBACK_NOT_OBSERVED", "COMPLETED"]);
+      expect(plugin.skillRegistered()).toBe(false);
+    });
+    it("add throws -> ADD_FAILED", async () => {
+      const h = harness();
+      withSkill(h, async (cb: (d: Draft) => void) =>
+        cb({
+          add: () => {
+            throw new Error("x");
+          },
+        }),
+      );
+      const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
+      const d = plugin.diagnostics("s1");
+      expect([d.skillAdd, d.skillTransform]).toEqual(["ADD_FAILED", "COMPLETED"]);
+      expect(plugin.skillRegistered()).toBe(false);
+    });
+    it("success -> ADDED / COMPLETED", async () => {
+      const h = harness();
+      withSkill(h, async (cb: (d: Draft) => void) => cb({ add: () => undefined }));
+      const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
+      const d = plugin.diagnostics("s1");
+      expect([d.skillAdd, d.skillTransform]).toEqual(["ADDED", "COMPLETED"]);
+      expect(plugin.skillRegistered()).toBe(true);
+    });
+    it("add succeeds then transform rejects -> ADDED / FAILED", async () => {
+      const h = harness();
+      withSkill(h, async (cb: (d: Draft) => void) => {
+        cb({ add: () => undefined });
+        throw new Error("late");
+      });
+      const plugin = await registerDelegationMapPlugin(h.context, { ...h.options, policySkill: async () => SKILL });
+      const d = plugin.diagnostics("s1");
+      expect([d.skillAdd, d.skillTransform]).toEqual(["ADDED", "FAILED"]);
+      expect(plugin.skillRegistered()).toBe(true);
+    });
+  });
+
+  describe("aggregation", () => {
+    it("counts injections of a verified root", async () => {
+      const { h, plugin } = await diag();
+      await h.hooks[0]!(ev([]));
+      await h.hooks[0]!(ev([]));
+      const d = plugin.diagnostics("s1");
+      expect(d.map?.injected).toBe(2);
+      expect(d.map?.suppressed).toEqual({});
+      expect(d.aggregation).toBe("OK");
+      expect(Object.isFrozen(d.map)).toBe(true);
+    });
+    it("invalid config -> CONFIG_UNAVAILABLE", async () => {
+      const { h, plugin } = await diag({ port: new MemPort("{ not json") });
+      await h.hooks[0]!(ev([]));
+      expect(plugin.diagnostics("s1").map?.suppressed).toEqual({ CONFIG_UNAVAILABLE: 1 });
+    });
+    it("model config invalid -> MODEL_CONFIG_INVALID", async () => {
+      const bad = GLOBAL.replace('"model": "@fast", "categories": ["search"]', '"model": "@missing", "categories": ["search"]');
+      const { h, plugin } = await diag({ port: new MemPort(bad) });
+      await h.hooks[0]!(ev([]));
+      expect(plugin.diagnostics("s1").map?.suppressed).toEqual({ MODEL_CONFIG_INVALID: 1 });
+    });
+    it("agent.list location mismatch -> AGENT_LIST_UNAVAILABLE", async () => {
+      const { h, plugin } = await diag();
+      h.state.agents = listOf(AGENTS, "/elsewhere");
+      await h.hooks[0]!(ev([]));
+      expect(plugin.diagnostics("s1").map?.suppressed).toEqual({ AGENT_LIST_UNAVAILABLE: 1 });
+    });
+    it("agent.list throws -> ERROR with unchanged call count", async () => {
+      const { h, plugin } = await diag();
+      h.state.agentThrows = true;
+      await h.hooks[0]!(ev([]));
+      expect(plugin.diagnostics("s1").map?.suppressed).toEqual({ ERROR: 1 });
+      expect(h.state.agentListCalls).toBe(1);
+    });
+    it("marker race -> MARKER_RACE", async () => {
+      const { h, plugin } = await diag();
+      const system: unknown[] = [];
+      const orig = h.context.agent.list;
+      (h.context.agent as { list: unknown }).list = async () => {
+        system.push({ type: "text", text: `${DELEGATION_MARKER}\nx` });
+        return orig();
+      };
+      await h.hooks[0]!(ev(system));
+      expect(plugin.diagnostics("s1").map?.suppressed).toEqual({ MARKER_RACE: 1 });
+    });
+    it("disposed during build -> DISPOSED_BEFORE_ADD", async () => {
+      const { h, plugin } = await diag();
+      const orig = h.context.agent.list;
+      (h.context.agent as { list: unknown }).list = async () => {
+        await plugin.dispose();
+        return orig();
+      };
+      const system: unknown[] = [];
+      await h.hooks[0]!(ev(system));
+      expect(system).toEqual([]);
+      expect(plugin.diagnostics("s1").map?.suppressed).toEqual({ DISPOSED_BEFORE_ADD: 1 });
+    });
+    it("pre-validation not counted", async () => {
+      const { h, plugin } = await diag();
+      await h.hooks[0]!(ev([], { tools: {} }));
+      await h.hooks[0]!(ev([{ type: "text", text: DELEGATION_MARKER }]));
+      h.state.session = okSession({ parentID: "root" });
+      await h.hooks[0]!(ev([]));
+      h.state.sessionThrows = true;
+      await h.hooks[0]!(ev([]));
+      expect(plugin.diagnostics("s1").map).toBeNull();
+    });
+    it("evicted session reports not observed; re-observation restarts", async () => {
+      const { h, plugin } = await diag({}, { maxSessions: 2 });
+      for (const id of ["s1", "s2", "s3"]) {
+        h.state.session = okSession({ id });
+        await h.hooks[0]!(ev([], { sessionID: id }));
+      }
+      expect(plugin.diagnostics("s1").map).toBeNull();
+      expect(plugin.diagnostics("s3").map?.injected).toBe(1);
+      expect(plugin.diagnostics("s1").evictedSessions).toBe(1);
+      h.state.session = okSession({ id: "s1" });
+      await h.hooks[0]!(ev([], { sessionID: "s1" }));
+      const d = plugin.diagnostics("s1");
+      expect(d.map?.injected).toBe(1);
+      expect(d.evictedSessions).toBe(2);
+    });
+    it("maxSessions is clamped to 1024 and invalid values default", async () => {
+      const { h, plugin } = await diag({}, { maxSessions: 5000 });
+      for (let i = 0; i < 1025; i += 1) {
+        const id = `s${i}`;
+        h.state.session = okSession({ id });
+        await h.hooks[0]!(ev([], { sessionID: id }));
+      }
+      expect(plugin.diagnostics("s0").evictedSessions).toBe(1);
+      const small = await diag({}, { maxSessions: -3 });
+      for (let i = 0; i < 65; i += 1) {
+        const id = `s${i}`;
+        small.h.state.session = okSession({ id });
+        await small.h.hooks[0]!(ev([], { sessionID: id }));
+      }
+      expect(small.plugin.diagnostics("s0").evictedSessions).toBe(1);
+    });
+    it("aggregation failure does not block injection", async () => {
+      const { h, plugin } = await diag(
+        {},
+        {
+          identity: fakeIdentity({
+            internalKey: () => {
+              throw new Error("x");
+            },
+          }),
+        },
+      );
+      const system: unknown[] = [];
+      await h.hooks[0]!(ev(system));
+      expect(injected(system)).toHaveLength(1);
+      const d = plugin.diagnostics("s1");
+      expect(d.aggregation).toBe("NOT_VERIFIABLE");
+      expect(d.map).toBeNull();
+    });
+    it("a session whose key is unavailable is not aggregated", async () => {
+      const { h, plugin } = await diag({}, { identity: fakeIdentity({ internalKey: () => null }) });
+      const system: unknown[] = [];
+      await h.hooks[0]!(ev(system));
+      expect(injected(system)).toHaveLength(1);
+      expect(plugin.diagnostics("s1")).toMatchObject({ aggregation: "OK", map: null });
+    });
+    it("diagnostics never throws", async () => {
+      const { plugin } = await diag(
+        {},
+        {
+          identity: fakeIdentity({
+            internalKey: () => {
+              throw new Error("x");
+            },
+          }),
+        },
+      );
+      expect(() => plugin.diagnostics("s1")).not.toThrow();
+    });
+  });
+
+  describe("formatDelegationDiagnostics", () => {
+    it("undefined, unfrozen and unknown enum -> UNKNOWN", async () => {
+      const { plugin } = await diag();
+      const good = plugin.diagnostics("s1");
+      expect(formatDelegationDiagnostics(undefined)).toEqual(["delegation: UNKNOWN"]);
+      expect(formatDelegationDiagnostics({ ...good })).toEqual(["delegation: UNKNOWN"]);
+      expect(formatDelegationDiagnostics(Object.freeze({ ...good, config: "WEIRD" as never }))).toEqual(["delegation: UNKNOWN"]);
+      expect(formatDelegationDiagnostics(Object.freeze({ ...good, evictedSessions: -1 }))).toEqual(["delegation: UNKNOWN"]);
+    });
+    it("map=null -> NOT_OBSERVED_IN_THIS_INSTANCE; zero counts -> NONE; suppressed in declared order", async () => {
+      const { h, plugin } = await diag();
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))[2]).toBe(
+        "delegation.map: map=NOT_OBSERVED_IN_THIS_INSTANCE evictedSessions=0",
+      );
+      const good = plugin.diagnostics("s1");
+      const zero = Object.freeze({ ...good, map: Object.freeze({ since: "2026-01-01T00:00:00Z", injected: 0, suppressed: Object.freeze({}) }) });
+      expect(formatDelegationDiagnostics(zero)[2]).toBe(
+        "delegation.map: since=2026-01-01T00:00:00Z injected=0 suppressed=NONE evictedSessions=0",
+      );
+      h.state.agentThrows = true;
+      await h.hooks[0]!(ev([]));
+      h.state.agentThrows = false;
+      h.state.agents = listOf(AGENTS, "/elsewhere");
+      await h.hooks[0]!(ev([]));
+      await h.hooks[0]!(ev([]));
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))[2]).toMatch(
+        / suppressed=AGENT_LIST_UNAVAILABLE:2,ERROR:1 /,
+      );
+    });
+    it("aggregation NOT_VERIFIABLE is shown", async () => {
+      const { plugin } = await diag();
+      const good = plugin.diagnostics("s1");
+      const lines = formatDelegationDiagnostics(Object.freeze({ ...good, aggregation: "NOT_VERIFIABLE" as const }));
+      expect(lines[2]).toBe("delegation.map: aggregation=NOT_VERIFIABLE evictedSessions=0");
+    });
+    it("every line matches the allow-list, <=5 lines, <=320 chars, and never echoes raw values", async () => {
+      const { h, plugin } = await diag();
+      await h.hooks[0]!(ev([]));
+      const lines = formatDelegationDiagnostics(plugin.diagnostics("s1"));
+      expect(lines).toHaveLength(5);
+      lines.forEach((line, i) => {
+        expect(line.length).toBeLessThanOrEqual(320);
+        expect(line).toMatch(DELEGATION_LINE_PATTERNS[i]!);
+      });
+      const text = JSON.stringify(plugin.diagnostics("s1")) + lines.join("\n");
+      expect(text).not.toContain("/fixture");
+      expect(text).not.toContain("project");
+      expect(text).not.toContain("s1");
+    });
   });
 });
