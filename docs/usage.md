@@ -137,6 +137,8 @@ At home only Daily ON may create an empty session and navigate to it before acti
 
 Work normally during the epoch. Reports compare Git snapshots, recognize supported test commands and inspect a uniquely identifiable candidate plan. Candidates are changed plans or completed native read observations of `docs/superpowers/plans/<file>.md` during the epoch. Missing/ambiguous candidates remain unavailable, not an invitation to select the latest file.
 
+Git collection uses `--untracked-files=all`, so an untracked directory expands into its individual paths. A snapshot is capped at 2,000 paths and hashes at most 8 MiB per file. When a limit or unreadable/non-file path prevents a complete snapshot, STATUS/Report may show bounded path counts and partial changes; these are not complete coverage. An exact count is shown only when the status list was fully parsed. Truncated output or timeout is not treated as a complete list. Partial observations never establish zero total changes, attribution, Scope agreement, or acceptance; those remain UNKNOWN/UNAVAILABLE when evidence is incomplete. Do not raise limits, move or delete files, add exclusions, or change `.gitignore` to obtain a favorable report.
+
 | Diagnostic | Meaning |
 | --- | --- |
 | GAP-01 | Candidate scope deviation |

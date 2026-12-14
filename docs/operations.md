@@ -17,10 +17,10 @@ In an existing session use /justice-status, /justice-s4-status or /justice-model
 | STAGED_CHANGES_PRESENT | Index changes are outside supported baseline; preserve them and resolve intentionally |
 | GIT_TIMEOUT | Git observation timed out |
 | SNAPSHOT_UNSTABLE | Concurrent changes prevented stable snapshot |
-| TOO_MANY_CHANGES | Bounded snapshot limit exceeded |
+| TOO_MANY_CHANGES | 2,000-path snapshot cap exceeded; STATUS/Report show a count only when it is trustworthy |
 | GIT_UNAVAILABLE | Cause not classified; do not invent one |
 
-Justice does not stage, reset, clean, commit or change Git settings. Do not run destructive Git commands just to make advisory green. Use a stable worktree and a fresh epoch if appropriate. Ignored files are not covered; untracked generated files may appear outside scope. Concurrent sessions, changed HEAD or missing observation can make attribution unknown even when worktree comparison remains possible.
+Git status uses `--untracked-files=all`, so untracked directories expand to individual paths. The snapshot cap is 2,000 paths and the content-hash cap is 8 MiB per file. Partial counts do not prove complete coverage or a complete zero-change result; truncated output/timeouts are not exact counts. Justice does not stage, reset, clean, commit or change Git settings. Do not raise limits, add exclusions, or change `.gitignore` to obtain a favorable report. Use a stable worktree and a fresh epoch if appropriate. Ignored files are not covered; untracked generated files may appear outside scope. Concurrent sessions, changed HEAD or missing observation can make attribution unknown even when worktree comparison remains possible.
 
 Test counts are command invocations, not individual tests. Python unittest/pytest have result-line classifiers; other recognized runners may remain UNKNOWN. Exit code alone is insufficient. Cancel, command execution error and unfinished background tests are distinct from completed RED. A red-green sequence does not prove TDD causality.
 

@@ -140,6 +140,8 @@ HomeではDaily ONのみ空Sessionの作成と遷移を行ってから有効化�
 
 Epoch中は通常どおり作業します。レポートはGitスナップショットを比較し、対応するテストコマンドを識別し、一意なPlan候補を診断します。候補はEpoch中に変更された、またはNative readが完了した`docs/superpowers/plans/<file>.md`です。候補なし・曖昧な場合は利用不能であり、最新ファイルを勝手に選びません。
 
+Git取得では`--untracked-files=all`を使うため、未追跡Directoryは個々のPathに展開されます。Snapshotは最大2,000 Path、Hash計算は1 Fileあたり最大8 MiBです。上限や読取不能・通常File以外のPathにより完全なSnapshotを取得できない場合、STATUS/Reportは上限付きの件数や部分変更を表示することがありますが、全体を網羅した観測ではありません。件数を正確値として示すのは、Status一覧を最後まで解析できた場合だけです。出力の打切りやTimeoutを完全な一覧とは扱いません。部分観測から全体の変更ゼロ、帰属、Scope一致、受入判定を確立することはなく、証拠が不完全ならUNKNOWN/UNAVAILABLEのままです。都合のよいReportを得るために上限を引き上げたり、Fileを移動・削除したり、除外や`.gitignore`変更を加えたりしないでください。
+
 | 診断 | 意味 |
 | --- | --- |
 | GAP-01 | 候補Scopeからの逸脱 |

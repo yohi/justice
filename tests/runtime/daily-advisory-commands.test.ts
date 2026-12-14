@@ -271,6 +271,49 @@ describe("registerAdvisoryService", () => {
     expect(t.last()).toContain("changeSet=UNKNOWN");
   });
 
+  it("shows a safe cap and exact count in STATUS and Report without exposing paths", async () => {
+    const tooMany: GitSnapshot = {
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    };
+    const t = setup({ git: async () => tooMany });
+    await registerAdvisoryService(t.context, t.deps);
+    await t.run("justice-on", "A");
+
+    await t.run("justice-status", "A");
+    expect(t.last()).toContain("gitPathCount=2001");
+    expect(t.last()).toContain("pathCountKind=EXACT");
+    expect(t.last()).toContain("maxFiles=2000");
+
+    await t.run("justice-report", "A");
+    expect(t.last()).toContain("TOO_MANY_CHANGES");
+    expect(t.last()).toContain("gitPathCount=2001");
+    expect(t.last()).toContain("pathCountKind=EXACT");
+    expect(t.last()).toContain("maxFiles=2000");
+    expect(t.last()).not.toContain("f2000.txt");
+    expect(t.last()).not.toContain("/repo/");
+  });
+
+  it("ignores malformed baseline diagnostics instead of rendering untrusted values", async () => {
+    const t = setup();
+    t.sessions.turnOn(
+      "A",
+      {
+        state: "UNAVAILABLE",
+        reason: "TOO_MANY_CHANGES",
+        diagnostics: { pathCount: "secret-path", pathCountKind: "EXACT", maxFiles: 2_000 },
+      } as unknown as GitSnapshot,
+    );
+    await registerAdvisoryService(t.context, t.deps);
+
+    await t.run("justice-status", "A");
+
+    expect(t.last()).toContain("reason=TOO_MANY_CHANGES");
+    expect(t.last()).not.toContain("gitPathCount");
+    expect(t.last()).not.toContain("secret-path");
+  });
+
   it.each([
     "NOT_GIT_REPOSITORY",
     "UNBORN_HEAD",

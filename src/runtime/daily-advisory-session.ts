@@ -326,13 +326,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function unavailableBaseline(reason: unknown): Readonly<{
+function unavailableBaseline(reason: unknown, diagnostics?: unknown): Readonly<{
   state: "UNAVAILABLE";
   reason?: GitUnavailableReason;
+  diagnostics?: Readonly<{
+    pathCount: number;
+    pathCountKind: "EXACT" | "LOWER_BOUND" | "UNKNOWN";
+    maxFiles: number;
+  }>;
 }> {
-  return isGitUnavailableReason(reason)
-    ? { state: "UNAVAILABLE", reason }
-    : { state: "UNAVAILABLE" };
+  const pathCount = isRecord(diagnostics) ? diagnostics["pathCount"] : undefined;
+  const pathCountKind = isRecord(diagnostics) ? diagnostics["pathCountKind"] : undefined;
+  const maxFiles = isRecord(diagnostics) ? diagnostics["maxFiles"] : undefined;
+  const safeDiagnostics =
+    Number.isSafeInteger(pathCount) &&
+    (pathCount as number) >= 0 &&
+    Number.isSafeInteger(maxFiles) &&
+    (maxFiles as number) > 0 &&
+    (pathCountKind === "EXACT" || pathCountKind === "LOWER_BOUND" || pathCountKind === "UNKNOWN")
+      ? {
+          pathCount: pathCount as number,
+          pathCountKind: pathCountKind as "EXACT" | "LOWER_BOUND" | "UNKNOWN",
+          maxFiles: maxFiles as number,
+        }
+      : undefined;
+  return {
+    state: "UNAVAILABLE",
+    ...(isGitUnavailableReason(reason) ? { reason } : {}),
+    ...(safeDiagnostics === undefined ? {} : { diagnostics: safeDiagnostics }),
+  };
 }
 
 function readonlyMapView(source: Map<unknown, unknown>): ReadonlyMap<unknown, unknown> {
@@ -550,7 +572,7 @@ export function createAdvisorySessions(
       epochCounters.set(sessionId, epoch);
       const safeBaseline =
         isRecord(baseline) && baseline["state"] === "UNAVAILABLE"
-          ? unavailableBaseline(baseline["reason"])
+          ? unavailableBaseline(baseline["reason"], baseline["diagnostics"])
           : baseline;
       const overlapsAnotherSession = [...states.keys()].some((id) => id !== sessionId);
       if (overlapsAnotherSession) {
