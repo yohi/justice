@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## [6.9.0](https://github.com/yohi/justice/compare/v6.8.0...v6.9.0) (2026-12-14)
+
+
+### Features
+
+* add safe partial Git observation diagnostics ([85b2335](https://github.com/yohi/justice/commit/85b2335a10e5454eca8ce740e4575bbdf82be20f))
+* Daily ON/STATUS/Reportに継続性診断を追加 ([0c000f2](https://github.com/yohi/justice/commit/0c000f25a123449cb942adb4f9d1d9049bd0ef58))
+* Daily Sessionの有界な状態遷移記録を追加 ([3871482](https://github.com/yohi/justice/commit/3871482a9969045fb98c7e2500cdf1f0a6c56620))
+* Daily継続性診断とDelegation最小診断を追加 ([#467](https://github.com/yohi/justice/issues/467)) ([4e2145f](https://github.com/yohi/justice/commit/4e2145f62e42a1823218e4812ed470bfd242715c))
+* Delegation Mapの最小診断を追加 ([dbe8683](https://github.com/yohi/justice/commit/dbe8683758a4fd4819ef90843a9c80cdb33863b3))
+* Git部分観測の診断集計を追加 ([b0cdd9a](https://github.com/yohi/justice/commit/b0cdd9a1b3a2393a0a47fe5480b593c9ce68f189))
+* STATUSにDelegation診断を結線 ([526d3b9](https://github.com/yohi/justice/commit/526d3b9b526de7844a5c4f78129a21275fcebfc4))
+* 観測識別子とkeyed digestを追加 ([ff4fb7e](https://github.com/yohi/justice/commit/ff4fb7eb976a79ebc7f948f1b8e2ce10a5c70e3c))
+
+
+### Bug Fixes
+
+* isolate observation instance identity per advisory registration ([3f254c4](https://github.com/yohi/justice/commit/3f254c4f4b435b2c7cac44969386438a8248a374))
+* 部分Git観測の診断を保持 ([c93a35c](https://github.com/yohi/justice/commit/c93a35c714fc361218f20abb54274cd90fd9d588))
+
 ## [6.8.0](https://github.com/yohi/justice/compare/v6.7.2...v6.8.0) (2026-12-13)
 
 
