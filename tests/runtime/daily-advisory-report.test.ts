@@ -147,6 +147,254 @@ describe("buildAdvisoryReport", () => {
     }
   });
 
+  it("reports bounded partial changes without promoting whole-snapshot attribution", () => {
+    const comparable = Object.fromEntries(
+      Array.from({ length: 1_349 }, (_value, index) => [
+        `src/file-${index}.ts`,
+        index.toString(16).padStart(64, "0"),
+      ]),
+    );
+    const baseline = { ...comparable, "backup/db.sqlite": "TOO_LARGE:27140096:42" };
+    const now = {
+      ...comparable,
+      "backup/db.sqlite": "TOO_LARGE:27140096:42",
+      "src/file-0.ts": "b".repeat(64),
+    };
+
+    const report = buildAdvisoryReport(
+      snap({ baseline: git("h1", baseline, 0, "/repo") }),
+      git("h1", now, 0, "/repo"),
+      null,
+    );
+
+    expect(report.partialObservation).toEqual({
+      comparisonState: "OBSERVED",
+      comparablePaths: 1_349,
+      observedChangedPaths: 1,
+      baseline: {
+        unhashableReasons: { TOO_LARGE: 1, UNREADABLE: 0, NONFILE: 0 },
+      },
+      now: {
+        unhashableReasons: { TOO_LARGE: 1, UNREADABLE: 0, NONFILE: 0 },
+      },
+    });
+    expect(report.changeSet.attribution).toBe("UNKNOWN");
+    expect(report.scope).toBe("UNKNOWN");
+    expect(report.reasons).not.toContain("NO_CHANGES_OBSERVED");
+  });
+
+  it("does not treat matching unhashable sentinels or sentinel transitions as unchanged content", () => {
+    const matching = buildAdvisoryReport(
+      snap({ baseline: git("h1", { "secret.bin": "TOO_LARGE:9000000:42" }, 0, "/repo") }),
+      git("h1", { "secret.bin": "TOO_LARGE:9000000:42" }, 0, "/repo"),
+      null,
+    );
+    const transitioned = buildAdvisoryReport(
+      snap({ baseline: git("h1", { "secret.bin": "UNREADABLE" }, 0, "/repo") }),
+      git("h1", { "secret.bin": "a".repeat(64) }, 0, "/repo"),
+      null,
+    );
+
+    expect(matching.partialObservation?.comparablePaths).toBe(0);
+    expect(matching.partialObservation?.observedChangedPaths).toBe(0);
+    expect(matching.partialObservation?.baseline.unhashableReasons.TOO_LARGE).toBe(1);
+    expect(transitioned.partialObservation?.comparablePaths).toBe(0);
+    expect(transitioned.partialObservation?.observedChangedPaths).toBe(0);
+    expect(transitioned.partialObservation?.baseline.unhashableReasons.UNREADABLE).toBe(1);
+    expect(transitioned.partialObservation?.now.unhashableReasons.UNREADABLE).toBe(0);
+    expect(transitioned.changeSet.attribution).toBe("UNKNOWN");
+    expect(transitioned.scope).toBe("UNKNOWN");
+  });
+
+  it("formats partial counts and cap diagnostics without path identities", () => {
+    const report = buildAdvisoryReport(
+      snap({
+        baseline: git("h1", {
+          "private/db.sqlite": "TOO_LARGE:27140096:42",
+          "src/change.ts": "a".repeat(64),
+        }, 0, "/repo"),
+      }),
+      git("h1", {
+        "private/db.sqlite": "TOO_LARGE:27140096:42",
+        "src/change.ts": "b".repeat(64),
+      }, 0, "/repo"),
+      null,
+    );
+    const text = formatAdvisoryReport(report);
+
+    expect(text).toContain("[PARTIAL-GIT-OBSERVATION] comparison=OBSERVED");
+    expect(text).toContain("comparablePaths=1 observedChangedPaths=1");
+    expect(text).toContain("baseline.unhashable=TOO_LARGE:1,UNREADABLE:0,NONFILE:0");
+    expect(text).toContain("now.unhashable=TOO_LARGE:1,UNREADABLE:0,NONFILE:0");
+    expect(text).not.toContain("private/db.sqlite");
+    expect(text).not.toContain("src/change.ts");
+    expect(text).not.toContain("/repo");
+  });
+
+  it("counts additions and removals while keeping changing non-file reasons uncomparable", () => {
+    const baseline = git(
+      "h1",
+      {
+        "src/changed.ts": "a".repeat(64),
+        "src/removed.ts": "a".repeat(64),
+        "backup/db.sqlite": "TOO_LARGE:27140096:42",
+        "odd/item": "NONFILE:DIRECTORY:42",
+      },
+      0,
+      "/repo",
+    );
+    const now = git(
+      "h1",
+      {
+        "src/changed.ts": "b".repeat(64),
+        "src/added.ts": "a".repeat(64),
+        "backup/db.sqlite": "UNREADABLE",
+        "odd/item": "NONFILE:OTHER:99",
+      },
+      0,
+      "/repo",
+    );
+
+    const report = buildAdvisoryReport(
+      snap({ truncated: true, baseline }),
+      now,
+      null,
+    );
+
+    expect(report.partialObservation).toMatchObject({
+      comparisonState: "OBSERVED",
+      comparablePaths: 3,
+      observedChangedPaths: 3,
+      baseline: {
+        unhashableReasons: { TOO_LARGE: 1, UNREADABLE: 0, NONFILE: 1 },
+      },
+      now: {
+        unhashableReasons: { TOO_LARGE: 0, UNREADABLE: 1, NONFILE: 1 },
+      },
+    });
+    expect(report.reasons).toContain("UNHASHABLE_PATH");
+    expect(report.reasons).toContain("BUFFER_TRUNCATED");
+    expect(report.changeSet.attribution).toBe("UNKNOWN");
+    expect(report.scope).toBe("UNKNOWN");
+  });
+
+  it("reports unavailable partial comparison when either snapshot exceeds the path cap", () => {
+    const tooMany = {
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    } as const satisfies GitSnapshot;
+    const baselineOverflow = buildAdvisoryReport(snap({ baseline: tooMany }), git("h1", {}), null);
+    const currentOverflow = buildAdvisoryReport(snap(), tooMany, null);
+
+    for (const report of [baselineOverflow, currentOverflow]) {
+      expect(report.partialObservation?.comparisonState).toBe("UNAVAILABLE");
+      expect(report.partialObservation?.comparablePaths).toBeUndefined();
+      expect(report.partialObservation?.observedChangedPaths).toBeUndefined();
+      expect(report.changeSet.attribution).toBe("UNKNOWN");
+      expect(report.scope).toBe("UNKNOWN");
+      expect(report.reasons).not.toContain("NO_CHANGES_OBSERVED");
+    }
+    expect(baselineOverflow.partialObservation?.baseline.pathCount).toEqual({
+      count: 2_001,
+      countKind: "EXACT",
+      maxFiles: 2_000,
+    });
+    expect(currentOverflow.partialObservation?.now.pathCount).toEqual({
+      count: 2_001,
+      countKind: "EXACT",
+      maxFiles: 2_000,
+    });
+
+    const mixedReasons = buildAdvisoryReport(
+      snap({ baseline: git("h1", { "db.sqlite": "UNREADABLE" }, 0, "/repo") }),
+      tooMany,
+      null,
+    );
+    expect(mixedReasons.reasons).toContain("UNHASHABLE_PATH");
+    expect(mixedReasons.reasons).toContain("TOO_MANY_CHANGES");
+    expect(mixedReasons.changeSet.attribution).toBe("UNKNOWN");
+  });
+
+  it("distinguishes unknown unhashable counts from observed zero and nonzero counts", () => {
+    const overflow: GitSnapshot = {
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    };
+    const unhashable = git("h1", { "private/data.bin": "UNREADABLE" }, 0, "/repo");
+    const empty = git("h1", {}, 0, "/repo");
+
+    const baselineOverflow = buildAdvisoryReport(snap({ baseline: overflow }), empty, null);
+    expect(baselineOverflow.partialObservation?.baseline.unhashableReasons).toBeNull();
+    expect(baselineOverflow.partialObservation?.now.unhashableReasons).toEqual({
+      TOO_LARGE: 0,
+      UNREADABLE: 0,
+      NONFILE: 0,
+    });
+    expect(formatAdvisoryReport(baselineOverflow)).toContain("baseline.unhashable=UNKNOWN");
+    expect(formatAdvisoryReport(baselineOverflow)).toContain(
+      "now.unhashable=TOO_LARGE:0,UNREADABLE:0,NONFILE:0",
+    );
+
+    const currentOverflow = buildAdvisoryReport(snap({ baseline: empty }), overflow, null);
+    expect(currentOverflow.partialObservation?.baseline.unhashableReasons).toEqual({
+      TOO_LARGE: 0,
+      UNREADABLE: 0,
+      NONFILE: 0,
+    });
+    expect(currentOverflow.partialObservation?.now.unhashableReasons).toBeNull();
+    expect(formatAdvisoryReport(currentOverflow)).toContain("now.unhashable=UNKNOWN");
+
+    const bothOverflow = buildAdvisoryReport(
+      snap({ baseline: overflow }),
+      overflow,
+      null,
+    );
+    expect(bothOverflow.partialObservation?.baseline.unhashableReasons).toBeNull();
+    expect(bothOverflow.partialObservation?.now.unhashableReasons).toBeNull();
+    expect(formatAdvisoryReport(bothOverflow)).toContain("baseline.gitPathCount=2001");
+    expect(formatAdvisoryReport(bothOverflow)).toContain("now.gitPathCount=2001");
+
+    const unavailableVsUnhashable = buildAdvisoryReport(
+      snap({ baseline: overflow }),
+      unhashable,
+      null,
+    );
+    expect(unavailableVsUnhashable.partialObservation?.baseline.unhashableReasons).toBeNull();
+    expect(unavailableVsUnhashable.partialObservation?.now.unhashableReasons).toEqual({
+      TOO_LARGE: 0,
+      UNREADABLE: 1,
+      NONFILE: 0,
+    });
+    expect(unavailableVsUnhashable.changeSet.attribution).toBe("UNKNOWN");
+    expect(unavailableVsUnhashable.scope).toBe("UNKNOWN");
+    expect(unavailableVsUnhashable.reasons).not.toContain("NO_CHANGES_OBSERVED");
+    const formatted = formatAdvisoryReport(unavailableVsUnhashable);
+    expect(formatted).not.toContain("private/data.bin");
+    expect(formatted).not.toContain("/repo");
+  });
+
+  it("preserves independent reasons when partial comparison is blocked by a changed HEAD", () => {
+    const report = buildAdvisoryReport(
+      snap({
+        truncated: true,
+        baseline: git("h1", { "db.sqlite": "UNREADABLE" }, 0, "/repo"),
+      }),
+      git("h2", { "db.sqlite": "UNREADABLE" }, 0, "/repo"),
+      ["src/a.ts"],
+    );
+
+    expect(report.partialObservation?.comparisonState).toBe("UNAVAILABLE");
+    expect(report.partialObservation?.comparablePaths).toBeUndefined();
+    expect(report.reasons).toContain("BUFFER_TRUNCATED");
+    expect(report.reasons).toContain("HEAD_CHANGED");
+    expect(report.reasons).toContain("UNHASHABLE_PATH");
+    expect(report.changeSet.attribution).toBe("UNKNOWN");
+    expect(report.scope).toBe("UNKNOWN");
+    expect(report.reasons).not.toContain("NO_CHANGES_OBSERVED");
+  });
+
   it("foreign activity / other sessions -> UNKNOWN attribution and scope", () => {
     for (const over of [{ foreignActivity: true }, { otherOnSessions: true }]) {
       const r = buildAdvisoryReport(snap(over), git("h1", { "a.ts": "x" }), ["a.ts"]);
@@ -1366,17 +1614,59 @@ describe("createAdvisoryGitPort", () => {
     expect(env["GIT_OPTIONAL_LOCKS"]).toBe("0");
   });
 
-  it("too many changes -> UNAVAILABLE with TOO_MANY_CHANGES reason, surfaced in report", async () => {
-    const many = porcelain(...Array.from({ length: 2001 }, (_v, i) => `?? f${i}.txt`));
+  it.each([
+    [1_999, "OK"],
+    [2_000, "OK"],
+    [2_001, "UNAVAILABLE"],
+  ] as const)("bounds snapshots at %i changed paths", async (pathCount, expectedState) => {
+    const many = porcelain(...Array.from({ length: pathCount }, (_v, i) => `?? f${i}.txt`));
+    let statCalls = 0;
+    const bulkReader: AdvisoryFileReader = {
+      stat: () => {
+        statCalls += 1;
+        return Promise.resolve({
+          kind: "FILE",
+          size: 1,
+          mtimeMs: 1,
+          ctimeMs: 1,
+          ino: 1,
+          dev: 1,
+          mode: 0o644,
+        });
+      },
+      readlink: () => Promise.resolve(""),
+      read: () => Promise.resolve(Buffer.from("x")),
+    };
     const s = await createAdvisoryGitPort("/repo", {
       runner: runnerFor(many),
-      reader: reader({}),
+      reader: bulkReader,
     }).snapshot(signal);
-    expect(s).toEqual({ state: "UNAVAILABLE", reason: "TOO_MANY_CHANGES" });
+    expect(s.state).toBe(expectedState);
+    if (pathCount <= 2_000) {
+      if (s.state !== "OK") throw new Error("within-limit snapshot should be OK");
+      expect(s.files.size).toBe(pathCount);
+      return;
+    }
+    expect(s).toEqual({
+      state: "UNAVAILABLE",
+      reason: "TOO_MANY_CHANGES",
+      diagnostics: { pathCount: 2_001, pathCountKind: "EXACT", maxFiles: 2_000 },
+    });
+    expect(statCalls).toBe(0);
     const r = buildAdvisoryReport(snap(), s, ["a.ts"]);
     expect(r.changeSet.attribution).toBe("UNKNOWN");
     expect(r.reasons).toContain("TOO_MANY_CHANGES");
     expect(r.reasons).toContain("GIT_UNAVAILABLE");
+  });
+
+  it("does not report a truncated Git status stream as an exact count", async () => {
+    const truncated = "?? first.txt\0?? partial";
+    const result = await createAdvisoryGitPort("/repo", {
+      runner: runnerFor(truncated),
+      reader: reader({}),
+    }).snapshot(signal);
+
+    expect(result).toEqual({ state: "UNAVAILABLE" });
   });
 
   // The paths below are confined to a fresh mkdtemp fixture and removed in finally.

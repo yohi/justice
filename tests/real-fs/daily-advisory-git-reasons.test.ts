@@ -56,6 +56,19 @@ describe("Daily Advisory git reason codes (real git)", () => {
     expect([...s.files.keys()].sort()).toEqual(["a.txt", "sub/new.txt"]);
   });
 
+  it("hashes an 8 MiB file and reports the next byte as TOO_LARGE", async () => {
+    const dir = await committedRepo();
+    const limitBytes = 8 * 1024 * 1024;
+    await writeFile(join(dir, "at-limit.bin"), Buffer.alloc(limitBytes));
+    await writeFile(join(dir, "over-limit.bin"), Buffer.alloc(limitBytes + 1));
+
+    const snapshot = await createAdvisoryGitPort(dir).snapshot(signal());
+
+    if (snapshot.state !== "OK") throw new Error(`expected OK, got ${JSON.stringify(snapshot)}`);
+    expect(snapshot.files.get("at-limit.bin")).toMatch(/^[0-9a-f]{64}$/);
+    expect(snapshot.files.get("over-limit.bin")).toMatch(/^TOO_LARGE:/u);
+  });
+
   it("not a git repository -> NOT_GIT_REPOSITORY", async () => {
     const dir = await temp();
     expect(await createAdvisoryGitPort(dir).snapshot(signal())).toEqual({

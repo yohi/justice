@@ -21,6 +21,8 @@ import type { PlanTasks } from "../core/daily-advisory/plan-tasks";
 import type { PlanStructure } from "../core/daily-advisory/classify";
 import type { EpochSnapshot } from "./daily-advisory-session";
 
+type GitPathCountKind = "EXACT" | "LOWER_BOUND" | "UNKNOWN";
+
 export type GitSnapshot =
   | Readonly<{
       state: "OK";
@@ -30,7 +32,15 @@ export type GitSnapshot =
       /** Internal identity for comparing snapshots from the same Git worktree. Never report it. */
       worktreeRoot?: string;
     }>
-  | Readonly<{ state: "UNAVAILABLE"; reason?: GitUnavailableReason }>;
+  | Readonly<{
+      state: "UNAVAILABLE";
+      reason?: GitUnavailableReason;
+      diagnostics?: Readonly<{
+        pathCount: number;
+        pathCountKind: GitPathCountKind;
+        maxFiles: number;
+      }>;
+    }>;
 
 /**
  * Fixed, user-actionable causes of an unavailable git snapshot. A snapshot without a `reason`
@@ -124,11 +134,32 @@ export type AdvisoryReport = Readonly<{
     touchedCount: number;
     preOnDirtyCount: number;
   }>;
+  /** Bounded partial Git observations; never a complete verdict or Scope input. */
+  partialObservation?: Readonly<{
+    comparisonState: "OBSERVED" | "UNAVAILABLE";
+    comparablePaths?: number;
+    observedChangedPaths?: number;
+    baseline: Readonly<{
+      unhashableReasons: GitUnhashableCounts | null;
+      pathCount?: GitPathCountDiagnostic;
+    }>;
+    now: Readonly<{
+      unhashableReasons: GitUnhashableCounts | null;
+      pathCount?: GitPathCountDiagnostic;
+    }>;
+  }>;
   /** Independent Git worktree comparison; absent when there is no active epoch. */
   gitWorktreeScope?: GitWorktreeScopeObservation;
   reasons: ReadonlyArray<AdvisoryReason>;
   /** Advisory GAP diagnostics (always five entries); observation-only, never a verdict. */
   gap: ReadonlyArray<GapEntry>;
+}>;
+
+type GitUnhashableCounts = Readonly<{ TOO_LARGE: number; UNREADABLE: number; NONFILE: number }>;
+type GitPathCountDiagnostic = Readonly<{
+  count: number;
+  countKind: GitPathCountKind;
+  maxFiles: number;
 }>;
 
 // ---------------------------------------------------------------------------
@@ -145,9 +176,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function narrowBaseline(value: unknown): GitSnapshot | null {
   if (!isRecord(value)) return null;
   if (value["state"] === "UNAVAILABLE") {
-    return isGitUnavailableReason(value["reason"])
-      ? { state: "UNAVAILABLE", reason: value["reason"] }
-      : { state: "UNAVAILABLE" };
+    const reason = isGitUnavailableReason(value["reason"]) ? value["reason"] : undefined;
+    const diagnostics = value["diagnostics"];
+    const safeDiagnostics =
+      isRecord(diagnostics) &&
+      Number.isSafeInteger(diagnostics["pathCount"]) &&
+      Number.isSafeInteger(diagnostics["maxFiles"]) &&
+      (diagnostics["pathCountKind"] === "EXACT" ||
+        diagnostics["pathCountKind"] === "LOWER_BOUND" ||
+        diagnostics["pathCountKind"] === "UNKNOWN")
+        ? {
+            pathCount: diagnostics["pathCount"] as number,
+            pathCountKind: diagnostics["pathCountKind"] as GitPathCountKind,
+            maxFiles: diagnostics["maxFiles"] as number,
+          }
+        : undefined;
+    return {
+      state: "UNAVAILABLE",
+      ...(reason === undefined ? {} : { reason }),
+      ...(safeDiagnostics === undefined ? {} : { diagnostics: safeDiagnostics }),
+    };
   }
   if (value["state"] !== "OK") return null;
   const { head, files, unsafeDropped } = value;
@@ -186,6 +234,123 @@ function hasUnreadable(files: ReadonlyMap<string, string>): boolean {
   return hashes.some(
     (hash) => hash === "UNREADABLE" || hash.startsWith("TOO_LARGE:") || hash.startsWith("NONFILE:"),
   );
+}
+
+function unhashableCounts(files: ReadonlyMap<string, string> | undefined): GitUnhashableCounts | null {
+  if (files === undefined) return null;
+  const counts = { TOO_LARGE: 0, UNREADABLE: 0, NONFILE: 0 };
+  files.forEach((hash) => {
+    if (hash === "UNREADABLE") counts.UNREADABLE += 1;
+    else if (hash.startsWith("TOO_LARGE:")) counts.TOO_LARGE += 1;
+    else if (hash.startsWith("NONFILE:")) counts.NONFILE += 1;
+  });
+  return Object.freeze(counts);
+}
+
+function isComparableHash(hash: string): boolean {
+  return hash === "ABSENT" || /^[0-9a-f]{64}$/u.test(hash);
+}
+
+function pathCountDiagnostic(git: GitSnapshot | null): GitPathCountDiagnostic | undefined {
+  if (
+    git?.state !== "UNAVAILABLE" ||
+    git.diagnostics === undefined ||
+    !Number.isSafeInteger(git.diagnostics.pathCount) ||
+    git.diagnostics.pathCount < 0 ||
+    !Number.isSafeInteger(git.diagnostics.maxFiles) ||
+    git.diagnostics.maxFiles <= 0 ||
+    (git.diagnostics.pathCountKind !== "EXACT" &&
+      git.diagnostics.pathCountKind !== "LOWER_BOUND" &&
+      git.diagnostics.pathCountKind !== "UNKNOWN")
+  )
+    return undefined;
+  return Object.freeze({
+    count: git.diagnostics.pathCount,
+    countKind: git.diagnostics.pathCountKind,
+    maxFiles: git.diagnostics.maxFiles,
+  });
+}
+
+function formatUnhashableCounts(counts: GitUnhashableCounts | null): string {
+  if (counts === null) return "UNKNOWN";
+  return `TOO_LARGE:${counts.TOO_LARGE},UNREADABLE:${counts.UNREADABLE},NONFILE:${counts.NONFILE}`;
+}
+
+function hasUnhashablePaths(counts: GitUnhashableCounts | null): boolean {
+  return counts !== null && Object.values(counts).some((count) => count > 0);
+}
+
+/** Safe aggregate-only diagnostics for a snapshot; never returns paths or content. */
+export function formatGitSnapshotDiagnostics(snapshot: GitSnapshot): readonly string[] {
+  const lines: string[] = [];
+  const pathCount = pathCountDiagnostic(snapshot);
+  if (pathCount !== undefined)
+    lines.push(
+      `gitPathCount=${pathCount.count} pathCountKind=${pathCount.countKind} maxFiles=${pathCount.maxFiles}`,
+    );
+  const counts = unhashableCounts(snapshot.state === "OK" ? snapshot.files : undefined);
+  if (hasUnhashablePaths(counts))
+    lines.push(`unhashablePaths=${formatUnhashableCounts(counts)}`);
+  return lines;
+}
+
+function partialObservation(
+  baseline: GitSnapshot | null,
+  now: GitSnapshot,
+): AdvisoryReport["partialObservation"] {
+  const baselineFiles = baseline?.state === "OK" ? baseline.files : undefined;
+  const nowFiles = now.state === "OK" ? now.files : undefined;
+  const baselineCounts = unhashableCounts(baselineFiles);
+  const nowCounts = unhashableCounts(nowFiles);
+  const baselinePathCount = pathCountDiagnostic(baseline);
+  const nowPathCount = pathCountDiagnostic(now);
+  const hasPartialData =
+    baselinePathCount !== undefined ||
+    nowPathCount !== undefined ||
+    hasUnhashablePaths(baselineCounts) ||
+    hasUnhashablePaths(nowCounts);
+  if (!hasPartialData) return undefined;
+
+  const safeToCompare =
+    baseline?.state === "OK" &&
+    now.state === "OK" &&
+    baseline.head === now.head &&
+    typeof baseline.worktreeRoot === "string" &&
+    isAbsolute(baseline.worktreeRoot) &&
+    !baseline.worktreeRoot.includes("\0") &&
+    baseline.worktreeRoot === now.worktreeRoot &&
+    baseline.unsafeDropped === 0 &&
+    now.unsafeDropped === 0;
+  let comparablePaths: number | undefined;
+  let observedChangedPaths: number | undefined;
+  if (safeToCompare) {
+    const allPaths = new Set([...baseline.files.keys(), ...now.files.keys()]);
+    let comparable = 0;
+    let changed = 0;
+    for (const path of allPaths) {
+      const before = baseline.files.get(path);
+      const after = now.files.get(path);
+      if ((before !== undefined && !isComparableHash(before)) ||
+          (after !== undefined && !isComparableHash(after))) continue;
+      comparable += 1;
+      if (before !== after) changed += 1;
+    }
+    comparablePaths = comparable;
+    observedChangedPaths = changed;
+  }
+
+  return Object.freeze({
+    comparisonState: safeToCompare ? "OBSERVED" : "UNAVAILABLE",
+    ...(comparablePaths === undefined ? {} : { comparablePaths, observedChangedPaths }),
+    baseline: Object.freeze({
+      unhashableReasons: baselineCounts,
+      ...(baselinePathCount === undefined ? {} : { pathCount: baselinePathCount }),
+    }),
+    now: Object.freeze({
+      unhashableReasons: nowCounts,
+      ...(nowPathCount === undefined ? {} : { pathCount: nowPathCount }),
+    }),
+  });
 }
 
 function touchedPathsForOk(baseline: OkGit, now: OkGit): string[] {
@@ -357,6 +522,10 @@ export function buildAdvisoryReport(
   }
 
   const baseline = narrowBaseline(snapshot.baseline);
+  const hasUnhashableSnapshot =
+    (baseline?.state === "OK" && hasUnreadable(baseline.files)) ||
+    (nowGit.state === "OK" && hasUnreadable(nowGit.files));
+  if (hasUnhashableSnapshot) add("UNHASHABLE_PATH");
   let touchedCount = 0;
   let preOnDirtyCount = 0;
   let touched: ReadonlyArray<string> = [];
@@ -380,10 +549,7 @@ export function buildAdvisoryReport(
       add("UNSAFE_PATH_DROPPED");
       attributable = false;
     }
-    if (hasUnreadable(baseline.files) || hasUnreadable(nowGit.files)) {
-      add("UNHASHABLE_PATH");
-      attributable = false;
-    }
+    if (hasUnreadable(baseline.files) || hasUnreadable(nowGit.files)) attributable = false;
     const computed = computeTouched(baseline, nowGit);
     const inspected = inspectChangeSet({
       availability: "PRESENT",
@@ -456,6 +622,7 @@ export function buildAdvisoryReport(
     testObservation: tests.length === 0 ? "NOT_OBSERVED" : "OBSERVED",
     reviews: snapshot.reviews,
   });
+  const partial = partialObservation(baseline, nowGit);
 
   return Object.freeze({
     ...fixed,
@@ -475,6 +642,7 @@ export function buildAdvisoryReport(
       touchedCount,
       preOnDirtyCount,
     }),
+    ...(partial === undefined ? {} : { partialObservation: partial }),
     gitWorktreeScope,
     reasons: Object.freeze(reasons),
     gap,
@@ -598,6 +766,27 @@ export function formatAdvisoryReport(report: AdvisoryReport): string {
     `scope=${report.scope} changeSet=${report.changeSet.attribution} (touched=${report.changeSet.touchedCount}, preOnDirty=${report.changeSet.preOnDirtyCount})`,
     `reasons=${report.reasons.length === 0 ? "NONE" : report.reasons.join(",")}`,
   ];
+  if (report.partialObservation !== undefined) {
+    const partial = report.partialObservation;
+    lines.push(
+      `[PARTIAL-GIT-OBSERVATION] comparison=${partial.comparisonState}` +
+        (partial.comparablePaths === undefined
+          ? " comparablePaths=UNKNOWN observedChangedPaths=UNKNOWN"
+          : ` comparablePaths=${partial.comparablePaths} observedChangedPaths=${partial.observedChangedPaths ?? "UNKNOWN"}`),
+      `baseline.unhashable=${formatUnhashableCounts(partial.baseline.unhashableReasons)}`,
+      `now.unhashable=${formatUnhashableCounts(partial.now.unhashableReasons)}`,
+    );
+    for (const [side, diagnostic] of [
+      ["baseline", partial.baseline.pathCount],
+      ["now", partial.now.pathCount],
+    ] as const) {
+      if (diagnostic !== undefined)
+        lines.push(
+          `${side}.gitPathCount=${diagnostic.count} pathCountKind=${diagnostic.countKind} maxFiles=${diagnostic.maxFiles}`,
+        );
+    }
+    lines.push("  partial observation is not complete coverage, attribution, Scope, or a verdict.");
+  }
   if (report.gitWorktreeScope !== undefined) lines.push(...formatWorktreeScope(report.gitWorktreeScope));
   return lines.join("\n");
 }
@@ -984,7 +1173,16 @@ export function createAdvisoryGitPort(
         if (parsedStatus === null) return unavailable();
         if (parsedStatus.staged) return unavailable("STAGED_CHANGES_PRESENT");
         const rawPaths = parsedStatus.paths;
-        if (rawPaths.length > MAX_FILES) return unavailable("TOO_MANY_CHANGES");
+        if (rawPaths.length > MAX_FILES)
+          return {
+            state: "UNAVAILABLE",
+            reason: "TOO_MANY_CHANGES",
+            diagnostics: {
+              pathCount: rawPaths.length,
+              pathCountKind: "EXACT",
+              maxFiles: MAX_FILES,
+            },
+          };
 
         const files = new Map<string, string>();
         let unsafeDropped = 0;

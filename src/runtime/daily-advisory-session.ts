@@ -73,8 +73,13 @@ export type EpochSnapshot = Readonly<{
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
   turnOn(sessionId: string, baseline: unknown): void;
-  /** `reason` is a fixed git reason code; omit it when the cause is unclassified. */
-  invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void;
+  /** `reason` is a fixed git reason code; diagnostics describe a failed confirmation, never the ON baseline. */
+  invalidateBaseline(
+    sessionId: string,
+    epoch: number,
+    reason?: GitUnavailableReason,
+    diagnostics?: unknown,
+  ): void;
   turnOff(sessionId: string): void;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
   snapshot(sessionId: string): EpochSnapshot | null;
@@ -326,13 +331,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function unavailableBaseline(reason: unknown): Readonly<{
+function unavailableBaseline(reason: unknown, diagnostics?: unknown): Readonly<{
   state: "UNAVAILABLE";
   reason?: GitUnavailableReason;
+  diagnostics?: Readonly<{
+    pathCount: number;
+    pathCountKind: "EXACT" | "LOWER_BOUND" | "UNKNOWN";
+    maxFiles: number;
+  }>;
 }> {
-  return isGitUnavailableReason(reason)
-    ? { state: "UNAVAILABLE", reason }
-    : { state: "UNAVAILABLE" };
+  const pathCount = isRecord(diagnostics) ? diagnostics["pathCount"] : undefined;
+  const pathCountKind = isRecord(diagnostics) ? diagnostics["pathCountKind"] : undefined;
+  const maxFiles = isRecord(diagnostics) ? diagnostics["maxFiles"] : undefined;
+  const safeDiagnostics =
+    Number.isSafeInteger(pathCount) &&
+    (pathCount as number) >= 0 &&
+    Number.isSafeInteger(maxFiles) &&
+    (maxFiles as number) > 0 &&
+    (pathCountKind === "EXACT" || pathCountKind === "LOWER_BOUND" || pathCountKind === "UNKNOWN")
+      ? {
+          pathCount: pathCount as number,
+          pathCountKind: pathCountKind as "EXACT" | "LOWER_BOUND" | "UNKNOWN",
+          maxFiles: maxFiles as number,
+        }
+      : undefined;
+  return {
+    state: "UNAVAILABLE",
+    ...(isGitUnavailableReason(reason) ? { reason } : {}),
+    ...(safeDiagnostics === undefined ? {} : { diagnostics: safeDiagnostics }),
+  };
 }
 
 function readonlyMapView(source: Map<unknown, unknown>): ReadonlyMap<unknown, unknown> {
@@ -550,7 +577,7 @@ export function createAdvisorySessions(
       epochCounters.set(sessionId, epoch);
       const safeBaseline =
         isRecord(baseline) && baseline["state"] === "UNAVAILABLE"
-          ? unavailableBaseline(baseline["reason"])
+          ? unavailableBaseline(baseline["reason"], baseline["diagnostics"])
           : baseline;
       const overlapsAnotherSession = [...states.keys()].some((id) => id !== sessionId);
       if (overlapsAnotherSession) {
@@ -575,10 +602,15 @@ export function createAdvisorySessions(
       });
     },
 
-    invalidateBaseline(sessionId: string, epoch: number, reason?: GitUnavailableReason): void {
+    invalidateBaseline(
+      sessionId: string,
+      epoch: number,
+      reason?: GitUnavailableReason,
+      diagnostics?: unknown,
+    ): void {
       const state = states.get(sessionId);
       if (state === undefined || state.epoch !== epoch) return;
-      state.baseline = Object.freeze(unavailableBaseline(reason));
+      state.baseline = Object.freeze(unavailableBaseline(reason, diagnostics));
     },
 
     turnOff(sessionId: string): void {

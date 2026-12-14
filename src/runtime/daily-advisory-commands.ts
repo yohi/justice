@@ -15,6 +15,7 @@ import {
   buildAdvisoryReport,
   computeTouchedPaths,
   formatAdvisoryReport,
+  formatGitSnapshotDiagnostics,
   isGitUnavailableReason,
   PLAN_PATH_REGEX,
   type AdvisoryGitPort,
@@ -288,6 +289,7 @@ export async function registerAdvisoryService(
             sessionId,
             activated.epoch,
             confirmation.state === "UNAVAILABLE" ? confirmation.reason : "SNAPSHOT_UNSTABLE",
+            confirmation.state === "UNAVAILABLE" ? confirmation.diagnostics : undefined,
           );
         }
       }
@@ -306,6 +308,7 @@ export async function registerAdvisoryService(
     "justice-status": async (sessionId) => {
       let state: "OFF" | "READY" | "UNAVAILABLE" = "OFF";
       let reason = "NOT_ENABLED_OR_NO_EPOCH";
+      let gitDiagnostics: readonly string[] = [];
       if (sessions.isOn(sessionId)) {
         const snap = sessions.snapshot(sessionId);
         const baseline = snap?.baseline;
@@ -315,9 +318,11 @@ export async function registerAdvisoryService(
         } else if (baseline.state === "UNAVAILABLE") {
           state = "UNAVAILABLE";
           reason = isGitUnavailableReason(baseline.reason) ? baseline.reason : "GIT_UNAVAILABLE";
+          gitDiagnostics = formatGitSnapshotDiagnostics(baseline);
         } else {
           state = "READY";
           reason = "NONE";
+          gitDiagnostics = formatGitSnapshotDiagnostics(baseline);
         }
       }
       return [
@@ -325,6 +330,7 @@ export async function registerAdvisoryService(
         "Justice Daily Advisory status (Advisory only; not Strict Assurance)",
         `advisoryState=${state}`,
         `reason=${reason}`,
+        ...gitDiagnostics,
         `version=${deps.version}`,
         "features=status,on,off,review,report",
         "note=git baseline is confirmed at ON; /justice-review shows the existing V1 review log summary",
