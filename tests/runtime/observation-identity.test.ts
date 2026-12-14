@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   OBSERVATION_LINE_PATTERN,
   createObservationIdentity,
+  createRegistrationIdentity,
   defaultObservationIdentity,
   describeInstance,
   formatObservationLine,
@@ -42,6 +43,18 @@ describe("observation-identity", () => {
     const y = describeInstance(defaultObservationIdentity, "/d").location;
     expect(x).toMatch(/^[0-9a-f]{16}$/);
     expect(x).toBe(y);
+  });
+
+  it("registration identities share the module key but not the instance token", () => {
+    const a = createRegistrationIdentity();
+    const b = createRegistrationIdentity();
+    expect(a.instanceToken()).toMatch(/^[0-9a-f]{16}$/);
+    expect(a.instanceToken()).toBe(a.instanceToken());
+    expect(b.instanceToken()).not.toBe(a.instanceToken());
+    expect(b.displayToken("session", "s")).toBe(a.displayToken("session", "s"));
+    expect(b.displayToken("location", "/d")).toBe(defaultObservationIdentity.displayToken("location", "/d"));
+    expect(b.internalKey("s")).toBe(a.internalKey("s"));
+    expect(a.internalKey("s")).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("length caps", () => {

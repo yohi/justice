@@ -1530,6 +1530,42 @@ describe("Daily continuity diagnostics", () => {
     expect(lineOf(b.last(), "continuity=")).toContain("NO_EPOCH_IN_THIS_INSTANCE");
   });
 
+  it("F-001: independent registrations on the production default identity get distinct instance tokens", async () => {
+    const bootDefault = async (): Promise<Harness> => {
+      const t = setup();
+      const deps: AdvisoryCommandDeps = { ...t.deps, identity: undefined };
+      await registerAdvisoryService(t.context, deps);
+      return t;
+    };
+    const field = (x: string, k: string): string =>
+      new RegExp(`${k}=(\\S+)`).exec(lineOf(x, "observation:"))?.[1] ?? "";
+    const a = await bootDefault();
+    const b = await bootDefault();
+    await a.run("justice-on", "s1");
+    const onA = a.last();
+    await a.run("justice-status", "s1");
+    const stA = a.last();
+    await a.run("justice-report", "s1");
+    const rpA = a.last();
+    await b.run("justice-on", "s1");
+    const onB = b.last();
+    // R-01: stable within one service
+    expect(field(stA, "instance")).toBe(field(onA, "instance"));
+    expect(field(rpA, "instance")).toBe(field(onA, "instance"));
+    expect(field(onA, "instance")).toMatch(/^[0-9a-f]{16}$/);
+    // R-02: distinct across registrations
+    expect(field(onB, "instance")).toMatch(/^[0-9a-f]{16}$/);
+    expect(field(onB, "instance")).not.toBe(field(onA, "instance"));
+    // R-03/R-04: shared module key keeps session/location comparable
+    expect(field(onB, "session")).toBe(field(onA, "session"));
+    expect(field(onB, "location")).toBe(field(onA, "location"));
+    // R-05/R-06: epoch independent, no inherited state
+    expect(field(onB, "epoch")).toBe("1");
+    const c = await bootDefault();
+    await c.run("justice-status", "s1");
+    expect(field(c.last(), "epoch")).toBe("NONE");
+  });
+
   it("existing lines unchanged", async () => {
     const t = await boot();
     await t.run("justice-on", "s1");

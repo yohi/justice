@@ -24,6 +24,7 @@ import {
 import { formatDelegationDiagnostics, type DelegationDiagnostics } from "./delegation-map-plugin";
 import type { AdvisorySessions, ContinuitySnapshot, EpochSnapshot } from "./daily-advisory-session";
 import {
+  createRegistrationIdentity,
   defaultObservationIdentity,
   describeInstance,
   formatObservationLine,
@@ -310,7 +311,7 @@ export async function registerAdvisoryService(
   let identity: ObservationIdentity = defaultObservationIdentity;
   let inst: InstanceIdentity = { instance: "UNKNOWN", startedAt: "UNKNOWN", location: "UNKNOWN" };
   try {
-    identity = deps.identity ?? defaultObservationIdentity;
+    identity = deps.identity ?? createRegistrationIdentity();
     inst = describeInstance(identity, deps.directory);
   } catch {
     /* fail-open: UNKNOWN identity */

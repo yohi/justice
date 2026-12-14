@@ -20,6 +20,8 @@ export type InstanceIdentity = Readonly<{
 type Deps = Readonly<{
   randomBytes?: (n: number) => Buffer;
   hmacKey?: Buffer | null;
+  /** Lazily resolves a key shared across identities (module-scoped); takes precedence over generating one. */
+  keyProvider?: () => Buffer | null;
   now?: () => number;
 }>;
 
@@ -39,6 +41,13 @@ export function createObservationIdentity(deps: Deps = {}): ObservationIdentity 
 
   const getKey = (): Buffer | null => {
     if (key !== undefined) return key;
+    if (deps.keyProvider !== undefined) {
+      try {
+        return deps.keyProvider();
+      } catch {
+        return null;
+      }
+    }
     try {
       const generated = random(32);
       key = generated.length === 32 ? generated : null;
@@ -98,7 +107,26 @@ export function createObservationIdentity(deps: Deps = {}): ObservationIdentity 
   });
 }
 
-export const defaultObservationIdentity: ObservationIdentity = createObservationIdentity();
+let moduleKey: Buffer | null | undefined;
+
+// One HMAC key per module so tokens stay comparable across registrations; instance tokens are NOT shared.
+function getModuleKey(): Buffer | null {
+  if (moduleKey !== undefined) return moduleKey;
+  try {
+    const generated = nodeRandomBytes(32);
+    moduleKey = generated.length === 32 ? generated : null;
+  } catch {
+    moduleKey = null;
+  }
+  return moduleKey;
+}
+
+/** Creates an identity sharing the module HMAC key but owning a fresh instance token (one per service registration). */
+export function createRegistrationIdentity(): ObservationIdentity {
+  return createObservationIdentity({ keyProvider: getModuleKey });
+}
+
+export const defaultObservationIdentity: ObservationIdentity = createRegistrationIdentity();
 
 export function describeInstance(identity: ObservationIdentity, directory: string): InstanceIdentity {
   try {
