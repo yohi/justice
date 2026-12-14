@@ -21,7 +21,14 @@ import {
   type AdvisoryGitPort,
   type GitSnapshot,
 } from "./daily-advisory-report";
-import type { AdvisorySessions, EpochSnapshot } from "./daily-advisory-session";
+import type { AdvisorySessions, ContinuitySnapshot, EpochSnapshot } from "./daily-advisory-session";
+import {
+  defaultObservationIdentity,
+  describeInstance,
+  formatObservationLine,
+  type InstanceIdentity,
+  type ObservationIdentity,
+} from "./observation-identity";
 import {
   ADVISORY_REJECTED_TEXT,
   ADVISORY_RPC_DEFINITION,
@@ -45,8 +52,57 @@ export type AdvisoryCommandDeps = Readonly<{
   version: string;
   reviewSummary: (sessionId: string) => Promise<string>;
   strictState: AdvisoryStrictState;
+  /** Observation identity for diagnostics; defaults to the module identity. */
+  identity?: ObservationIdentity;
   log?: (level: "info" | "warn", message: string) => void;
 }>;
+
+/** Allowlist for the `continuity=` diagnostic line (design §6.1). */
+export const CONTINUITY_LINE_PATTERN =
+  /^continuity=(ACTIVE|ACTIVE_BASELINE_UNAVAILABLE|OFF_EXPLICIT_IN_THIS_INSTANCE|OFF_HISTORY_UNAVAILABLE|NO_EPOCH_IN_THIS_INSTANCE|UNKNOWN)( [a-zA-Z]+=(\d+|NONE|UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))*$/;
+
+const NO_EPOCH_NOTE =
+  "No epoch was issued for this session in this instance. Earlier ON or OFF in another instance or location, or a lost OFF record, cannot be seen here; this is not evidence that ON never happened, nor of a restart or location change.";
+const OFF_HISTORY_NEXT =
+  "Run /justice-on in this session at this location to start a new epoch. It does not restore earlier observations.";
+const ISO_OR_UNKNOWN = /^(UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/;
+
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isTime = (v: unknown): v is string => typeof v === "string" && ISO_OR_UNKNOWN.test(v);
+
+/** Throws on an invalid snapshot; callers turn that into `continuity=UNKNOWN`. */
+export function formatContinuityBlock(inst: InstanceIdentity, c: ContinuitySnapshot): readonly string[] {
+  if (typeof c !== "object" || c === null || !isTime(inst.startedAt)) throw new Error("invalid");
+  if (!isCount(c.evictions) || !isCount(c.recordFailures)) throw new Error("invalid");
+  if (c.lastEpoch !== null && !isCount(c.lastEpoch)) throw new Error("invalid");
+  const last = c.last;
+  if (last !== null && (typeof last !== "object" || !isTime(last.at) || (last.epoch !== null && !isCount(last.epoch))))
+    throw new Error("invalid");
+  const lastEpochText = c.lastEpoch === null ? "NONE" : String(c.lastEpoch);
+  const tail = `transitionEvictions=${c.evictions} recordFailures=${c.recordFailures}`;
+  const head = `instanceStartedAt=${inst.startedAt}`;
+  let line: string;
+  let extra: readonly string[] = [];
+  if (c.active !== null) {
+    if (!isCount(c.active.epoch)) throw new Error("invalid");
+    const onAt = last !== null && last.kind === "ON" && last.epoch === c.active.epoch ? last.at : "UNKNOWN";
+    const code = c.active.baselineReady ? "ACTIVE" : "ACTIVE_BASELINE_UNAVAILABLE";
+    line = `continuity=${code} ${head} onAt=${onAt} lastEpoch=${lastEpochText} ${tail}`;
+  } else if (last !== null && last.kind === "OFF_EXPLICIT" && last.epoch === c.lastEpoch) {
+    line = `continuity=OFF_EXPLICIT_IN_THIS_INSTANCE ${head} offAt=${last.at} lastEpoch=${lastEpochText} ${tail}`;
+  } else if (c.lastEpoch !== null) {
+    line = `continuity=OFF_HISTORY_UNAVAILABLE ${head} lastEpoch=${lastEpochText} priorState=UNKNOWN ${tail}`;
+    extra = [
+      `note=This instance issued epoch ${c.lastEpoch} for this session, but its transition record is unavailable (evicted or not recorded). Whether it was turned off explicitly is UNKNOWN.`,
+      `next=${OFF_HISTORY_NEXT}`,
+    ];
+  } else {
+    line = `continuity=NO_EPOCH_IN_THIS_INSTANCE ${head} lastEpoch=NONE priorState=UNKNOWN ${tail}`;
+    extra = [`note=${NO_EPOCH_NOTE}`, `next=${OFF_HISTORY_NEXT}`];
+  }
+  if (!CONTINUITY_LINE_PATTERN.test(line)) throw new Error("invalid");
+  return [line, ...extra];
+}
 
 type Registration = Readonly<{ dispose: () => Promise<void> | void }>;
 
@@ -248,6 +304,23 @@ export async function registerAdvisoryService(
   const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined };
 
   const { sessions, git } = deps;
+  let identity: ObservationIdentity = defaultObservationIdentity;
+  let inst: InstanceIdentity = { instance: "UNKNOWN", startedAt: "UNKNOWN", location: "UNKNOWN" };
+  try {
+    identity = deps.identity ?? defaultObservationIdentity;
+    inst = describeInstance(identity, deps.directory);
+  } catch {
+    /* fail-open: UNKNOWN identity */
+  }
+  const observationLine = (sessionId: string, epoch: number | null): string =>
+    formatObservationLine(identity, inst, sessionId, epoch);
+  const safeObservationLine = (sessionId: string, epoch: number | null): string => {
+    try {
+      return observationLine(sessionId, epoch);
+    } catch {
+      return "observation: instance=UNKNOWN location=UNKNOWN session=UNKNOWN epoch=NONE";
+    }
+  };
   // Request order is recorded at RPC arrival; only session-validated ON/OFF requests become active.
   const requestOrders = new Map<string, number>();
   const generations = new Map<string, number>();
@@ -293,13 +366,15 @@ export async function registerAdvisoryService(
           );
         }
       }
-      return [
+      const onLines = [
         "Justice Daily Advisory: ON for this session. Advisory only; not Strict Assurance.",
         "Changes made before ON are not attributed.",
         baselineConfirmed
           ? "baseline=OK"
           : `baseline=UNAVAILABLE (reason=${baselineFailureReason(sessions.snapshot(sessionId)?.baseline ?? baseline)}; attribution will be UNKNOWN)`,
-      ].join("\n");
+      ];
+      onLines.push(safeObservationLine(sessionId, activated?.epoch ?? null));
+      return onLines.join("\n");
     },
     "justice-off": async (sessionId) => {
       sessions.turnOff(sessionId);
@@ -325,7 +400,7 @@ export async function registerAdvisoryService(
           gitDiagnostics = formatGitSnapshotDiagnostics(baseline);
         }
       }
-      return [
+      const statusLines = [
         `Daily Advisory: ${state} (reason=${reason})`,
         "Justice Daily Advisory status (Advisory only; not Strict Assurance)",
         `advisoryState=${state}`,
@@ -335,7 +410,20 @@ export async function registerAdvisoryService(
         "features=status,on,off,review,report",
         "note=git baseline is confirmed at ON; /justice-review shows the existing V1 review log summary",
         `strictAssurance=${deps.strictState} (Strict Assurance=${deps.strictState}; separate from Daily Advisory)`,
-      ].join("\n");
+      ];
+      let obsLine: string;
+      let block: readonly string[];
+      try {
+        const continuity = sessions.continuity(sessionId);
+        const epoch = continuity.active?.epoch ?? null;
+        const formatted = formatContinuityBlock(inst, continuity);
+        obsLine = observationLine(sessionId, epoch);
+        block = formatted;
+      } catch {
+        obsLine = "observation: instance=UNKNOWN location=UNKNOWN session=UNKNOWN epoch=NONE";
+        block = ["continuity=UNKNOWN"];
+      }
+      return [...statusLines, obsLine, ...block].join("\n");
     },
     "justice-report": async (sessionId) => {
       const initialSnapshot = sessions.snapshot(sessionId);
@@ -350,6 +438,7 @@ export async function registerAdvisoryService(
       const latestSnapshot = sessions.snapshot(sessionId);
       if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
       currentSnapshot = latestSnapshot;
+      const reportObservation = safeObservationLine(sessionId, currentSnapshot?.epoch ?? null);
       return formatAdvisoryReport(
         buildAdvisoryReport(
           currentSnapshot,
@@ -362,6 +451,7 @@ export async function registerAdvisoryService(
             ...(plan.state === "UNRESOLVED" ? { planUnresolved: true } : {}),
           },
         ),
+        reportObservation,
       );
     },
     "justice-review": async (sessionId) => deps.reviewSummary(sessionId),

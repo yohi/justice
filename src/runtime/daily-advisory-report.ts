@@ -749,13 +749,14 @@ function formatWorktreeScope(observation: GitWorktreeScopeObservation): string[]
   return lines;
 }
 
-export function formatAdvisoryReport(report: AdvisoryReport): string {
+export function formatAdvisoryReport(report: AdvisoryReport, observationLine?: string): string {
   const gaps = [...report.gap].sort(
     (left, right) => GAP_DISPLAY_ORDER[left.classification] - GAP_DISPLAY_ORDER[right.classification],
   );
   const lines = [
     "Justice Daily Advisory report (Advisory only; not a formal verdict)",
     `state=${report.state} formalVerdict=${report.formalVerdict} ownerAuthorityStatus=${report.ownerAuthorityStatus}`,
+    ...(observationLine === undefined ? [] : [observationLine]),
     `coverageCompleteness=${report.coverageCompleteness} trustLevel=${report.trustLevel} taskBoundary=${report.taskBoundary}`,
     "GAP Analysis (OBSERVED_CONSISTENT is an observed match, not a pass; no observed gap does not mean conformance; missing evidence is not a defect)",
     ...gaps.flatMap(formatGap),
