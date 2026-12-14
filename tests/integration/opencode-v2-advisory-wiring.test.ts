@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { createJusticeV2Plugin, JUSTICE_PLUGIN_VERSION, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
 import { ADVISORY_UNAVAILABLE_TEXT } from "../../src/runtime/daily-advisory-commands";
+import { ADVISORY_RPC_DEFINITION } from "../../src/runtime/advisory-rpc";
+import type { ConfigReadPort, ReadResult } from "../../src/runtime/s4-model-config/loader";
 
 const mocks = vi.hoisted(() => ({ register: vi.fn() }));
 vi.mock("../../src/runtime/daily-superpowers", async (importOriginal) => {
@@ -13,7 +15,15 @@ type Cmd = { name: string; execute: (i: { sessionID: string }) => Promise<void> 
 type RpcHandler = (input: unknown) => Promise<{ outcome: string; text: string }>;
 const DIR = "/nonexistent/justice-wiring";
 
-function harness(opts: { sessionGetThrows?: boolean; sessionGetError?: unknown } = {}): {
+class MemPort implements ConfigReadPort {
+  constructor(public global: string | "ABSENT" = "ABSENT") {}
+  async read(scope: "global" | "project"): Promise<ReadResult> {
+    if (scope === "project" || this.global === "ABSENT") return { kind: "absent" };
+    return { kind: "present", bytes: new TextEncoder().encode(this.global) };
+  }
+}
+
+function harness(opts: { sessionGetThrows?: boolean; sessionGetError?: unknown; delegationEnabled?: boolean } = {}): {
   context: never;
   order: string[];
   shown: string[];
@@ -23,7 +33,9 @@ function harness(opts: { sessionGetThrows?: boolean; sessionGetError?: unknown }
   const shown: string[] = [];
   const commands = new Map<string, Cmd>();
   const context = {
-    location: { directory: DIR },
+    ...(opts.delegationEnabled === undefined ? {} : { options: { delegation: { enabled: opts.delegationEnabled } } }),
+    location: { directory: DIR, project: { id: "proj-fixture" } },
+    agent: { list: async (): Promise<unknown> => ({ location: { directory: DIR }, data: [] }) },
     tool: {
       transform: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => void order.push("review") }),
       hook: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => void order.push("advisory-hook") }),
@@ -32,11 +44,14 @@ function harness(opts: { sessionGetThrows?: boolean; sessionGetError?: unknown }
       get: async (i: { sessionID: string }): Promise<unknown> => {
         if (opts.sessionGetError !== undefined) throw opts.sessionGetError;
         if (opts.sessionGetThrows) throw new Error("session lookup failure");
-        return { id: i.sessionID };
+        return { id: i.sessionID, projectID: "proj-fixture", location: { directory: DIR } };
       },
+      hook: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => undefined }),
     },
     rpc: {
-      register: async (_d: unknown, handlers: { execute: RpcHandler }): Promise<{ dispose: () => Promise<void> }> => {
+      register: async (d: unknown, handlers: { execute: RpcHandler }): Promise<{ dispose: () => Promise<void> }> => {
+        // Other services (S4 / Model Manager) register their own RPC once session.hook exists; keep only Daily Advisory's.
+        if ((d as { id?: unknown }).id !== ADVISORY_RPC_DEFINITION.id) return { dispose: async (): Promise<void> => undefined };
         for (const name of ["justice-on", "justice-off", "justice-status", "justice-report", "justice-review"]) {
           commands.set(name, {
             name,
@@ -127,5 +142,22 @@ describe("V2 Daily Advisory wiring", () => {
     ["register throws", { state: "READY" }, "THROW", "strictAssurance=UNAVAILABLE"],
   ])("strict state mapping: %s", async (_n, runtime, registered, expected) => {
     expect(await strictStatus(runtime, registered)).toContain(expected);
+  });
+
+  it.each([
+    [true, "delegation: config=ENABLED registration=REGISTERED"],
+    [false, "delegation: config=DISABLED registration=NOT_ATTEMPTED"],
+  ])("STATUS shows Delegation diagnostics (enabled=%s)", async (enabled, expected) => {
+    mocks.register.mockReset().mockResolvedValue(undefined);
+    const h = harness({ delegationEnabled: enabled });
+    await createJusticeV2Plugin({
+      createAdapter: adapter,
+      createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
+      s4ConfigReadPort: new MemPort(),
+    }).setup(h.context);
+    await h.commands.get("justice-status")?.execute({ sessionID: "S" });
+    const lines = h.shown.join("\n").split("\n");
+    expect(lines).toContain(expected);
+    expect(lines.filter((l) => l.startsWith("delegation")).length).toBe(5);
   });
 });

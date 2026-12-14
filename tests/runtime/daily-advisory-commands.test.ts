@@ -15,6 +15,11 @@ import {
   type ObservationIdentity,
 } from "../../src/runtime/observation-identity";
 import { CONTINUITY_LINE_PATTERN } from "../../src/runtime/daily-advisory-commands";
+import {
+  DELEGATION_LINE_PATTERNS,
+  formatDelegationDiagnostics,
+  type DelegationDiagnostics,
+} from "../../src/runtime/delegation-map-plugin";
 
 const CLOCK = "2026-01-02T03:04:05Z";
 function fakeIdentity(
@@ -75,6 +80,7 @@ function setup(
     root?: string | null;
     event?: AdvisoryServiceContext["event"];
     identity?: ObservationIdentity;
+    delegationDiagnostics?: AdvisoryCommandDeps["delegationDiagnostics"];
   } = {},
 ): Harness {
   const rpc: { execute?: RpcExecute } = {};
@@ -140,6 +146,7 @@ function setup(
     reviewSummary: async () => "REVIEW SUMMARY",
     strictState: opts.strictState ?? "OFF",
     identity,
+    ...(opts.delegationDiagnostics === undefined ? {} : { delegationDiagnostics: opts.delegationDiagnostics }),
   };
   const run = async (name: string, sessionID: string, _prompt: unknown = ""): Promise<void> => {
     const response = await rpc.execute?.({ command: name, sessionID, directory: location });
@@ -1609,13 +1616,132 @@ describe("Daily continuity diagnostics", () => {
       }
     };
     await t.run("justice-status", "s1");
-    const block = after(t.last());
+    const block = after(t.last()).filter((l) => !l.startsWith("delegation"));
     expect(block.length).toBeLessThanOrEqual(4);
     checkBlock(block);
     await t.run("justice-on", "s1");
     await t.run("justice-status", "s1");
-    const b2 = after(t.last());
+    const b2 = after(t.last()).filter((l) => !l.startsWith("delegation"));
     expect(b2.length).toBeLessThanOrEqual(4);
     checkBlock(b2);
+  });
+});
+
+describe("STATUS Delegation block", () => {
+  const STRICT_LINE = "strictAssurance=OFF (Strict Assurance=OFF; separate from Daily Advisory)";
+  const diag = (over: Partial<DelegationDiagnostics> = {}): DelegationDiagnostics =>
+    Object.freeze({
+      config: "ENABLED",
+      registration: "REGISTERED",
+      skillAdd: "ADDED",
+      skillTransform: "COMPLETED",
+      aggregation: "OK",
+      map: null,
+      evictedSessions: 0,
+      ...over,
+    }) as DelegationDiagnostics;
+  const tail = (text: string): string[] => text.split("\n").slice(text.split("\n").indexOf(STRICT_LINE) + 1);
+  async function boot(opts: Parameters<typeof setup>[0] = {}): Promise<Harness> {
+    const t = setup(opts);
+    await registerAdvisoryService(t.context, t.deps);
+    return t;
+  }
+
+  it("appends the five Delegation lines after the Daily block", async () => {
+    const d = diag();
+    const t = await boot({ delegationDiagnostics: () => d });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const lines = t.last().split("\n");
+    const expected = formatDelegationDiagnostics(d);
+    expect(expected).toHaveLength(5);
+    expect(lines.slice(-5)).toEqual([...expected]);
+    const continuityIdx = lines.findIndex((l) => l.startsWith("continuity="));
+    expect(continuityIdx).toBeGreaterThan(-1);
+    expect(continuityIdx).toBeLessThan(lines.length - 5);
+    for (const l of lines.slice(-5)) expect(DELEGATION_LINE_PATTERNS.some((p) => p.test(l))).toBe(true);
+  });
+
+  it("prints delegation: UNKNOWN when no getter is supplied", async () => {
+    const t = await boot();
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-1)).toEqual(["delegation: UNKNOWN"]);
+    expect(t.last().split("\n").filter((l) => l.startsWith("delegation"))).toHaveLength(1);
+  });
+
+  it("status survives delegation getter failure", async () => {
+    let fail = false;
+    const t = await boot({
+      delegationDiagnostics: () => {
+        if (fail) throw new Error("boom /home/secret");
+        return diag();
+      },
+    });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const baseline = t.last().split("\n").slice(0, -5);
+    fail = true;
+    await t.run("justice-status", "s1");
+    const lines = t.last().split("\n");
+    expect(t.outcomes[t.outcomes.length - 1]).toBe("OK");
+    expect(lines.slice(-1)).toEqual(["delegation: UNKNOWN"]);
+    expect(lines.filter((l) => l.startsWith("delegation"))).toHaveLength(1);
+    expect(lines.slice(0, -1)).toEqual(baseline);
+    expect(t.last()).not.toContain("/home/secret");
+  });
+
+  it("treats an undefined result as UNKNOWN", async () => {
+    const t = await boot({ delegationDiagnostics: () => undefined });
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-1)).toEqual(["delegation: UNKNOWN"]);
+  });
+
+  it("is independent of Daily state", async () => {
+    const d = diag();
+    const t = await boot({ delegationDiagnostics: () => d });
+    await t.run("justice-status", "s1");
+    const off = t.last().split("\n").slice(-5);
+    expect(off).toEqual([...formatDelegationDiagnostics(d)]);
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-5)).toEqual(off);
+    await t.run("justice-off", "s1");
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-5)).toEqual(off);
+  });
+
+  it("a getter failure does not change the Daily continuity line", async () => {
+    const good = await boot({ delegationDiagnostics: () => diag() });
+    const bad = await boot({
+      delegationDiagnostics: () => {
+        throw new Error("x");
+      },
+    });
+    for (const t of [good, bad]) {
+      await t.run("justice-on", "s1");
+      await t.run("justice-status", "s1");
+    }
+    const c = (t: Harness): string => t.last().split("\n").find((l) => l.startsWith("continuity=")) ?? "";
+    expect(c(bad)).toBe(c(good));
+    expect(c(bad)).toMatch(/^continuity=ACTIVE/);
+  });
+
+  it("keeps the total additional output within 9 lines and 2000 chars", async () => {
+    const t = await boot({
+      delegationDiagnostics: () =>
+        diag({
+          map: {
+            since: "2026-01-02T03:04:05Z",
+            injected: 123456,
+            suppressed: { CONFIG_UNAVAILABLE: 9, MODEL_CONFIG_INVALID: 9, AGENT_LIST_UNAVAILABLE: 9, MAP_BUILD_FAILED: 9, DISPOSED_BEFORE_ADD: 9, MARKER_RACE: 9, ERROR: 9 },
+          } as DelegationDiagnostics["map"],
+          evictedSessions: 4096,
+        }),
+    });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    const extra = tail(t.last());
+    expect(extra.length).toBeLessThanOrEqual(9);
+    expect(extra.join("\n").length).toBeLessThanOrEqual(2000);
   });
 });

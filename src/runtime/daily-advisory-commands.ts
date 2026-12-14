@@ -21,6 +21,7 @@ import {
   type AdvisoryGitPort,
   type GitSnapshot,
 } from "./daily-advisory-report";
+import { formatDelegationDiagnostics, type DelegationDiagnostics } from "./delegation-map-plugin";
 import type { AdvisorySessions, ContinuitySnapshot, EpochSnapshot } from "./daily-advisory-session";
 import {
   defaultObservationIdentity,
@@ -54,6 +55,8 @@ export type AdvisoryCommandDeps = Readonly<{
   strictState: AdvisoryStrictState;
   /** Observation identity for diagnostics; defaults to the module identity. */
   identity?: ObservationIdentity;
+  /** Delegation Map diagnostics getter; absent, throwing or undefined renders `delegation: UNKNOWN`. */
+  delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined;
   log?: (level: "info" | "warn", message: string) => void;
 }>;
 
@@ -423,7 +426,13 @@ export async function registerAdvisoryService(
         obsLine = "observation: instance=UNKNOWN location=UNKNOWN session=UNKNOWN epoch=NONE";
         block = ["continuity=UNKNOWN"];
       }
-      return [...statusLines, obsLine, ...block].join("\n");
+      let delegationBlock: readonly string[];
+      try {
+        delegationBlock = formatDelegationDiagnostics(deps.delegationDiagnostics?.(sessionId));
+      } catch {
+        delegationBlock = ["delegation: UNKNOWN"];
+      }
+      return [...statusLines, obsLine, ...block, ...delegationBlock].join("\n");
     },
     "justice-report": async (sessionId) => {
       const initialSnapshot = sessions.snapshot(sessionId);
