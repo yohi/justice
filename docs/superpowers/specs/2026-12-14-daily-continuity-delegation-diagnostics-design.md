@@ -1,6 +1,6 @@
 # Daily Advisory 継続性診断 / Delegation 最小診断 設計
 
-状態: **Human Owner 採択条件（2026-12-14、方式1: Plugin instance 内で完結）に基づく設計案。実装は別承認。**
+状態: **Human Owner 採択（2026-12-14、方式1: Plugin instance 内で完結）。独立レビュー F-001〜F-006 と Owner 最終判断を反映済み。実装は別承認（NOT_AUTHORIZED）。**
 基準: Justice `v6.8.0` / master `85b2335a`、OpenCode 2.5.1
 関連: Issue #467、#462、#463、#456 / #459、#413 / #438、#357、Delegation Map 設計（2026-12-14）
 
@@ -8,7 +8,7 @@
 
 OpenCode V2 の通常開発で、Daily Advisory の観測継続性と Delegation の利用状態を、内部 DB・設定・生の Prompt を調べずに、既存の `/justice-on`・`/justice-status`・`/justice-report` の出力から安全に判断できるようにする。
 
-主目的は Daily Advisory の継続性診断（§4）。Delegation 診断（§5）は独立した補助目的であり、一部が安全に成立しなくても主目的の進行を妨げない。
+主目的は Daily Advisory の継続性診断（§4）。Delegation 診断（§5）は独立した補助目的であり、その制約や延期によって主目的を HOLD しない。
 
 ## 2. 現状と診断ギャップ
 
@@ -23,176 +23,234 @@ OpenCode V2 の通常開発で、Daily Advisory の観測継続性と Delegation
 **ゴール**
 
 - G1: ON 応答・STATUS・Report の 3 出力で、同じ意味・同じ書式の相関識別子（instance／location／session／epoch）を示す。
-- G2: STATUS で次の状態を区別する: 明示 OFF（当該 instance 内）、当該 instance に ON 記録なし、baseline UNAVAILABLE、READY、記録の上限による破棄。
-- G3: ON 記録がない場合は過去の状態を `UNKNOWN` とし、この Location/Session での明示 ON を案内する。
-- G4: Delegation の設定／登録／Policy Skill 登録結果／Map 追加と抑止を区別し、観測できない項目は `NOT_OBSERVED`／`NOT_VERIFIABLE` と明示する。
+- G2: STATUS で §4.3 の 5 分類を区別する。
+- G3: 履歴がない／失われた場合は過去の状態を `UNKNOWN` とし、この Location での明示 ON（新 Epoch の開始であり、過去の観測の復元ではない）を案内する。
+- G4: Delegation の設定／登録／Policy Skill 登録結果／検証済み Root Session での Map 追加と抑止を区別し、観測できない項目は `NOT_OBSERVED`／`NOT_VERIFIABLE` と明示する。
 
 **非ゴール**
 
-- instance 間の共有台帳、永続化、Epoch の自動継承、別 Location の state 参照。
-- Policy Skill の実読込み、Provider 到達、Native Subagent 呼出し・Child 生成／完了／結果受領の新規観測（今回は「観測しない」ことを明示表示するだけ）。
-- Report の GAP／Scope／帰属判定、Review Tool 契約、#462/#463 の範囲。
+- instance 間の観測状態の共有、永続化、Epoch の自動継承、別 Location の state 参照（§4.1 の一時 HMAC 鍵の共有だけが例外）。
+- Session 検証前の Delegation 抑止の集計、instance 単位の補助集計。
+- Policy Skill の実読込み、Provider 到達、Native Subagent 呼出し・Child 生成／完了／結果受領の新規観測（今回は「観測しない」ことを固定値で表示するだけ）。新規 Hook／Collector は導入しない。
+- Report の GAP／Scope／帰属判定、`schemaVersion`（v3 維持）、Review Tool 契約、#462/#463 の範囲。
 
 **アンチゴール（技術的に動いても失敗とみなすもの）**
 
-- 記録がないことを「一度も ON していない」証明として表示する。
+- 記録がないことを「一度も ON していない」「OFF していない」証明として表示する。
 - Location 変更や instance 再生成を、直接的な証拠なしに原因として断定する。
-- 診断の追加によって、既存 state の寿命（OFF での削除、再 ON での新 Epoch）や帰属判定が変わる。
-- 識別子から絶対パスや raw Session ID が復元・露出する。
+- 診断の追加・失敗によって、既存 state の寿命（OFF での削除、再 ON での新 Epoch）、RPC outcome、帰属・Report 判定、Map 注入が変わる。
+- 識別子から絶対パスや raw Session ID が復元・露出する。表示 token を認可・帰属・内部キーに使う。
+- 診断の更新に失敗した後で、古い記録を最新状態として表示する。
 
 ## 4. Daily Advisory 継続性診断
 
-### 4.1 相関識別子
+### 4.1 識別子と鍵（Owner 確定）
 
-| 識別子 | 生成 | 寿命／意味 |
+新設モジュール `src/runtime/observation-identity.ts` が、鍵・token・digest をすべて扱う。
+
+| 値 | 生成 | 用途と範囲 |
 | --- | --- | --- |
-| `instance` | `registerAdvisoryService()` 時に `crypto.randomBytes(4)` から生成する 8 桁 hex（テスト用に注入可） | Plugin instance ごと。instance が異なれば Epoch は比較不能 |
-| `instanceStartedAt` | 同時点の時刻（ISO 8601 UTC、秒精度、clock 注入可） | instance 生成時刻。再生成の「事実」ではなく「この instance の開始時刻」 |
-| `location` | `sha256("justice-location-v1\0" + directory)` の先頭 8 桁 hex | Location 間の比較用。instance をまたいで安定 |
-| `session` | `sha256("justice-session-v1\0" + sessionId)` の先頭 8 桁 hex | raw Session ID の代替 |
-| `epoch` | 既存 `epochCounters` の値をそのまま使う | `instance` 内でのみ一意。新 instance では 1 から再開する |
+| 一時 HMAC 鍵 | 最初の利用時に `randomBytes(32)` で 1 回だけ生成し、モジュールのスコープに保持する | 同じモジュール instance を共有する Plugin instance 間で、token を比較可能にする。これが instance 間で共有する唯一のもの。別プロセス、再起動後、別のモジュール instance では比較可能性を保証しない |
+| `instance` | `registerAdvisoryService()` で `randomBytes(8)` → 16 hex | Plugin instance の識別。Epoch は instance と Session の組の中でのみ一意 |
+| `instanceStartedAt` | 同時点の時刻（ISO 8601 UTC 秒精度） | この instance の開始時刻。再生成の「証拠」ではない |
+| `location` | `HMAC(key, "justice-location-v1\0" + directory)` の先頭 16 hex | 表示専用 |
+| `session` | `HMAC(key, "justice-session-v1\0" + sessionId)` の先頭 16 hex | 表示専用。raw Session ID の代替 |
+| 内部キー | `HMAC(key, "justice-diag-key-v1\0" + sessionId)` の完全長 64 hex | **新設した**診断 Map（Daily の遷移記録、Delegation 集計）のキー専用。表示 token とは domain を分ける |
+| `epoch` | 既存 `epochCounters` の値 | 変更しない |
 
-- 共通書式: `observation: instance=<8hex> location=<8hex> session=<8hex> epoch=<n|NONE>`。ON 応答・STATUS・Report の 3 出力でこの 1 行を同じ書式で使う（G1）。
-- Location／Session の hash は短縮済みの不可逆 token とする。推測可能なパスに対する辞書照合の余地は残るが、出力範囲（Owner のローカル TUI）と相関の必要性から許容する（設計者判断。より強い保護が必要なら instance 内 salt にできるが、その場合 instance をまたいだ Location 比較を失う）。
+- 表示 token は認可・帰属判定・内部 Map のキーには使わない。既存の `states`／`epochCounters` のキー（raw sessionId）は変更しない。
+- 入力長の上限は sessionId 512 文字、directory 4096 文字。超過した場合と、鍵・乱数・HMAC の生成に失敗した場合は、token を `UNKNOWN`、内部キーを `null`（記録しない）とする。raw 値へのフォールバックはしない。
+- 共通書式（ON 応答・STATUS・Report で完全一致させる）:
+
+```text
+observation: instance=<16hex|UNKNOWN> location=<16hex|UNKNOWN> session=<16hex|UNKNOWN> epoch=<n|NONE>
+```
 
 ### 4.2 状態遷移記録（有界）
 
-`createAdvisorySessions()` に、`states` とは独立した `transitions: Map<sessionId, TransitionRecord>` を追加する。
+`createAdvisorySessions()` に、`states` とは独立した `transitions: Map<internalKey, TransitionRecord>` を追加する。
 
 ```ts
-type TransitionKind = "ON" | "OFF_EXPLICIT";
-type TransitionRecord = Readonly<{ kind: TransitionKind; epoch: number; at: string }>;
+type TransitionRecord = Readonly<{ kind: "ON" | "OFF_EXPLICIT"; epoch: number | null; at: string /* ISO | "UNKNOWN" */ }>;
 ```
 
-- `turnOn()` で `{kind:"ON", epoch, at}`、`turnOff()` で `{kind:"OFF_EXPLICIT", epoch:<最後のepoch>, at}` を記録する。state が存在しない Session への `turnOff()` も `OFF_EXPLICIT` として記録する（観測した操作そのものなので）。
-- 上限は `TRANSITION_CAP = 256` Session。超過時は挿入順で最古を削除し、`evicted` カウンタを加算する。
-- `states` と `epochCounters` の生成・削除・寿命は変えない。`transitions` は表示専用で、帰属・Report 判定には使わない。
-- 公開 API: `AdvisorySessions.continuity(sessionId): ContinuitySnapshot`（凍結済み）。
+- 既存の処理を先に行い、記録は後に回す。`turnOn` は state を set した後、`turnOff` は `states.delete` の後に、独立した try で記録する。診断の失敗で state を rollback しない。
+- `turnOff` の記録の epoch は、削除前に読んだ `states.get(id)?.epoch ?? epochCounters.get(id) ?? null`。ON していない Session の OFF は `epoch: null`。
+- 記録の更新は「既存エントリの delete → set」の順で行い、挿入順を最新にする。内部キーを計算できない、または更新が例外になった場合は、`transitions.clear()` を実行して `recordFailures` を加算する。こうすれば古い記録が最新として残ることはない。時刻の取得だけが失敗した場合は `at: "UNKNOWN"` で記録する。
+- 上限は 256 Session（`TRANSITION_CAP`）。テスト用の注入値は 1〜256 にクランプする。超過したら挿入順で最古を削除し、`evictions` を加算する。`evictions` は instance 全体の件数であり、個別 Session の記録を破棄した証明にはならない。
+- `states`／`epochCounters`／baseline／Report の判定は変えない。`transitions` は表示専用。
+
+`AdvisorySessions.continuity(sessionId): ContinuitySnapshot`（never throws、凍結済み）:
 
 ```ts
 type ContinuitySnapshot = Readonly<{
-  epoch: number | null;            // states にあればその epoch、なければ null
-  lastEpoch: number | null;        // epochCounters の値（instance 内で最後に発行した epoch）
-  last: TransitionRecord | null;   // transitions の記録
-  evicted: number;                 // instance 全体の破棄数
+  active: Readonly<{ epoch: number; baselineReady: boolean }> | null; // states 由来
+  lastEpoch: number | null;          // epochCounters 由来（この instance で最後に「発行」した epoch。baseline 確定とは別）
+  last: TransitionRecord | null;     // 有効な遷移記録（キー計算不能・不整合なら null）
+  evictions: number;                 // instance 全体
+  recordFailures: number;            // instance 全体
 }>;
 ```
 
-`epochCounters` は既に「この instance で ON 操作があったか」を示す。これを活用し、記録が破棄されていても `lastEpoch !== null` であれば「この instance で ON 済み、詳細は UNKNOWN」と表示できる。
+`continuity()` 自体が失敗した場合、呼び出し側は `continuity=UNKNOWN` を表示する（§4.3）。
 
 ### 4.3 STATUS 出力
 
-既存行（`Daily Advisory: <state> (reason=<reason>)`、`advisoryState=`、`reason=`、Git 診断、`version=` など）は**互換のため一切変更しない**。既存行の後ろに次のブロックを追加する。
+既存行（`Daily Advisory: <state> (reason=<reason>)` から `strictAssurance=…` まで）は**互換のため一切変更しない**。既存の最終行の後に、次の Daily ブロックを追加する。
 
 ```text
-observation: instance=1a2b3c4d location=9f8e7d6c session=5a6b7c8d epoch=2
-continuity=ACTIVE instanceStartedAt=2026-12-14T03:00:00Z onAt=2026-12-14T03:05:12Z lastEpoch=2 evicted=0
+observation: instance=… location=… session=… epoch=<n|NONE>
+continuity=<CODE> instanceStartedAt=<iso|UNKNOWN> [onAt=<iso|UNKNOWN>] [offAt=<iso|UNKNOWN>] lastEpoch=<n|NONE> [priorState=UNKNOWN] transitionEvictions=<n> recordFailures=<n>
+[note=<固定文>]
+[next=<固定文>]
 ```
 
-`continuity=` 行の分類（`<CODE>`）:
-
-| 条件 | CODE | 追加表示 |
+| 条件（判定順） | CODE | 追加フィールド |
 | --- | --- | --- |
-| state あり、baseline OK | `ACTIVE` | `onAt=` |
-| state あり、baseline UNAVAILABLE | `ACTIVE_BASELINE_UNAVAILABLE` | `onAt=`（理由は既存 `reason=`） |
-| state なし、`last.kind=OFF_EXPLICIT` | `OFF_EXPLICIT_IN_THIS_INSTANCE` | `offAt=`、`lastEpoch=` |
-| state なし、記録なし、`lastEpoch!==null` | `OFF_HISTORY_EVICTED` | `priorState=UNKNOWN` |
-| state なし、記録なし、`lastEpoch===null` | `NO_EPOCH_IN_THIS_INSTANCE` | `priorState=UNKNOWN` と注記 |
+| `active` あり、baseline READY | `ACTIVE` | `onAt=`（`last` が `ON` で `epoch` が一致する場合はその時刻、それ以外は `UNKNOWN`） |
+| `active` あり、baseline UNAVAILABLE | `ACTIVE_BASELINE_UNAVAILABLE` | 同上。理由は既存の `reason=` で示す |
+| `active` なし、`last.kind = OFF_EXPLICIT` かつ `last.epoch === lastEpoch`（両方 null の場合を含む） | `OFF_EXPLICIT_IN_THIS_INSTANCE` | `offAt=` |
+| `active` なし、`lastEpoch` あり、有効な記録なし | `OFF_HISTORY_UNAVAILABLE` | `priorState=UNKNOWN` |
+| `active` なし、`lastEpoch` なし、有効な記録なし | `NO_EPOCH_IN_THIS_INSTANCE` | `priorState=UNKNOWN` |
+| `continuity()` または整形が失敗 | `UNKNOWN` | 他のフィールドは省略 |
 
-`NO_EPOCH_IN_THIS_INSTANCE` と `OFF_HISTORY_EVICTED` には固定文を付ける。
+固定文（下の 2 分類で別の文を使う）:
 
-```text
-note=No ON record in this instance. Earlier ON in another instance or location cannot be seen here; this is not evidence that ON never happened, nor of a restart or location change.
-next=Run /justice-on in this session at this location to start a new epoch. It does not restore earlier observations.
-```
+- `OFF_HISTORY_UNAVAILABLE`:
+  - `note=This instance issued epoch <lastEpoch> for this session, but its transition record is unavailable (evicted or not recorded). Whether it was turned off explicitly is UNKNOWN.`
+  - `next=Run /justice-on in this session at this location to start a new epoch. It does not restore earlier observations.`
+- `NO_EPOCH_IN_THIS_INSTANCE`:
+  - `note=No epoch was issued for this session in this instance. Earlier ON or OFF in another instance or location, or a lost OFF record, cannot be seen here; this is not evidence that ON never happened, nor of a restart or location change.`
+  - `next=`（上と同じ文）
+
+`lastEpoch` は Epoch を発行した事実を示すだけで、baseline の確定は示さない。baseline の状態は既存の `reason=` で示す。
 
 ### 4.4 ON 応答
 
-既存 3 行の後ろに `observation:` 行を追加する（`epoch` は ON で開始した値）。`ADVISORY_SUPERSEDED_TEXT` を返す分岐は変更しない。
+既存の 3 行の後に、`observation:` 行を追加する（`epoch` は ON で開始した値）。`ADVISORY_SUPERSEDED_TEXT`／`undefined` を返す分岐は変えない。
 
 ### 4.5 Report
 
-`formatAdvisoryReport()` の出力に、2 行目（`state=…`）の直後へ `observation:` 行を追加する。Epoch がない場合は `epoch=NONE`。
-
-- `buildAdvisoryReport()` の判定・`schemaVersion` は変更しない（追加は表示行のみ。設計者判断: 構造化 Report の型に入れず、`formatAdvisoryReport(report, observation?)` の任意引数として渡す）。
-- 識別子は Report 生成時点の値。epoch の再検証（既存の `initialSnapshot` と `latestSnapshot` の一致確認）はそのまま維持する。
+`formatAdvisoryReport(report, observationLine?)` の任意の第 2 引数として渡し、2 行目（`state=…`）の直後に挿入する。`buildAdvisoryReport()`、`schemaVersion`（v3）、epoch の再検証（`initialSnapshot` と `latestSnapshot` の比較）、GAP／Scope の判定は変えない。行の epoch には、再検証を通過した `currentSnapshot?.epoch ?? null` を使う。
 
 ### 4.6 Location 不一致
 
-- RPC の Location 拒否（`REJECTED`）の文言と判定は変更しない。拒否側の instance は要求者の Session と結びつけられず、要求側 directory の情報を返すことも漏えいにつながるため。
-- Worktree 移動後に STATUS を実行した場合は、新 Location の instance が `NO_EPOCH_IN_THIS_INSTANCE` と異なる `location=` token を返す。Owner は移動前の ON 応答や Report の `location=` と見比べて、Location 差を**自分で**確認できる。製品側はこの差を原因として断定しない。
+RPC の Location 拒否（`REJECTED`）の文言と判定は変えない。Worktree を移動した後の STATUS では、新しい Location の instance が `NO_EPOCH_IN_THIS_INSTANCE` と異なる `location=` を返す。Owner は移動前の ON 応答や Report の `location=` と見比べて、差を**自分で**確認できる（ただし比較可能なのは §4.1 の鍵を共有する範囲だけ）。製品はこの差を原因として断定しない。
 
 ## 5. Delegation 最小診断
 
-### 5.1 表示場所
+### 5.1 表示場所と取得経路
 
-`/justice-status` の出力末尾に `delegation:` ブロックを追加する（設計者判断: 新コマンドや TUI 登録を増やさない）。Daily の ON/OFF とは独立に、常に表示する。Daily の state・Epoch・帰属判定には一切影響させない。
+- `/justice-status` の末尾（Daily ブロックの後）に、Delegation ブロックを常に表示する。新しいコマンドは作らない。Daily の state・Epoch・判定には影響させない。
+- `DelegationMapPlugin.diagnostics(sessionId): DelegationDiagnostics`（never throws、凍結済み）を追加する。既存の `state()`・`skillRegistered()`・`skillAdded` の動作は変えない。
+- `opencode-v2-plugin.ts` では Advisory の登録が Delegation より先なので、遅延 getter `delegationDiagnostics?: (sessionId) => DelegationDiagnostics | undefined` を渡す。getter が未設定・例外・undefined の場合は `delegation: UNKNOWN` の 1 行だけを表示する。
 
-### 5.2 取得経路
+### 5.2 設定・登録
 
-- `DelegationMapPlugin` に `diagnostics(sessionId): DelegationDiagnostics` を追加する。既存の `state()`・`skillRegistered()` は互換のため残す。
-- `opencode-v2-plugin.ts` では Advisory の登録が Delegation より先なので、`registerAdvisoryService` の deps に遅延 getter `delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined` を渡す。getter は後から代入される `delegation` 変数を参照する。未登録・例外の場合は `UNKNOWN` を表示する（fail-open）。
+| フィールド | 値 | 由来 |
+| --- | --- | --- |
+| `config` | `ENABLED` / `DISABLED` / `CONFIG_INVALID` / `UNKNOWN` | `parseDelegationOptions` の結果（parse 中の例外は `UNKNOWN`） |
+| `registration` | `REGISTERED` / `NOT_ATTEMPTED` / `UNSUPPORTED_PATH` / `CONTEXT_UNAVAILABLE` / `ERROR` | 既存の分岐（`config` が ENABLED でなければ `NOT_ATTEMPTED`） |
 
-### 5.3 区別する項目
+### 5.3 Policy Skill 登録結果（F-004）
+
+結果を 2 つのフィールドに分ける。
+
+| フィールド | 値 |
+| --- | --- |
+| `skillAdd` | `NOT_ATTEMPTED`（登録処理に到達していない）/ `UNSUPPORTED`（`skill.transform` が関数でない）/ `SOURCE_UNAVAILABLE`（`load()` が undefined または例外）/ `CALLBACK_NOT_OBSERVED`（transform を呼んだが callback が未実行）/ `ADDED`（`draft.add` の成功を直接観測した）/ `ADD_FAILED`（`draft.add` が例外） |
+| `skillTransform` | `NOT_CALLED` / `COMPLETED` / `FAILED`（外側の transform の Promise が reject または例外） |
+
+- `transform` を呼ぶ直前に `skillAdd=CALLBACK_NOT_OBSERVED` にする。callback 内の `draft.add` → `onAdded()` が成功したら、別の try で `ADDED` にする。外側が後から失敗しても `ADDED` は残す（`skillTransform=FAILED` を併記）。
+- `ADDED` は登録の成功だけを示し、Skill を実際に読み込んだ証明にはならない。読込みは常に `policySkillLoad=NOT_OBSERVED` と表示する。
+
+### 5.4 Map 追加・抑止の Session 別集計（F-003）
+
+`isVerifiedRoot()` が true を返した後の観測だけを集計する。検証前の分岐（`DISPOSED`、`system` が配列でない、`subagent` ツールがない、marker あり、Root 検証失敗・例外）は集計しない。Child／別 Project／別 Location／Workspace の Session は `isVerifiedRoot` が false を返すため、集計には入らない。診断のための `session.get`／`agent.list` の追加呼出しはしない。
+
+検証後の `handle()` の分岐と固定 enum の対応（判定順は既存のまま）:
+
+| 既存の分岐 | 集計 |
+| --- | --- |
+| `!loaded.ok` | `CONFIG_UNAVAILABLE` |
+| `!effective.ok` | `MODEL_CONFIG_INVALID` |
+| `agents === undefined` | `AGENT_LIST_UNAVAILABLE` |
+| `!built.ok` | `MAP_BUILD_FAILED` |
+| render 後の `disposed` | `DISPOSED_BEFORE_ADD` |
+| render 後の `hasDelegationMarker(system)` | `MARKER_RACE` |
+| `system.push` が例外なく戻った | `injected` |
+| 検証後の製品処理の例外（`agent.list` の reject 等） | `ERROR`（集計の後、例外は従来どおり外側の catch へ再送出する） |
+
+- 既存の `if (disposed || hasDelegationMarker(system)) return;` は、判定結果を変えずに 2 つの enum へ振り分けるだけにする（`disposed` を先に評価する）。
+- 集計の更新は独立した try で行う。集計に失敗しても注入は妨げず、注入の失敗としても扱わない。失敗した場合は集計 Map を `clear()` し、`aggregation=NOT_VERIFIABLE` に移行する（instance の残りの期間はこの状態を維持する）。
+- キーは §4.1 の内部キー（完全長 HMAC）。キーを計算できない Session は集計しない（表示は `map=NOT_OBSERVED_IN_THIS_INSTANCE`）。
+- 上限: `maxSessions` を正規化する（正の整数以外は既定 64、hard cap 1024）。超過したら挿入順で最古を削除し、`evictedSessions` を加算する。Eviction 後に再観測した Session は新しいエントリとして 0 から数え直し、`since=` を更新する。各カウンタは `Number.MAX_SAFE_INTEGER` で飽和させる。
+- 表示する件数は「保持中のエントリが観測を開始した時点（`since=`）以降」の値であり、instance 開始時からの累計ではない。エントリがない（`map=NOT_OBSERVED_IN_THIS_INSTANCE`）と、観測済みで 0 件（`injected=0`）は区別して表示する。
+
+### 5.5 Delegation ブロックの書式
 
 ```text
-delegation: config=ENABLED registration=REGISTERED
-delegation.policySkill: registration=ADDED load=NOT_OBSERVED
-delegation.map: session injected=3 suppressed=MARKER_PRESENT:1,NOT_VERIFIED_ROOT:0,... (context additions observed in this instance; not provider delivery)
-delegation.provider=NOT_VERIFIABLE
-delegation.subagent=NOT_OBSERVED (no general subagent collector; Daily review observation is review-scoped and is not a delegation ledger)
+delegation: config=<..> registration=<..>
+delegation.policySkill: add=<..> transform=<..> load=NOT_OBSERVED
+delegation.map: <aggregation=NOT_VERIFIABLE | map=NOT_OBSERVED_IN_THIS_INSTANCE | since=<iso|UNKNOWN> injected=<n> suppressed=<KEY:n,...|NONE>> evictedSessions=<n>
+delegation.note=Counts cover only verified root requests while this session's record is retained; not cumulative since instance start; a context addition is not provider delivery.
+delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED
 ```
 
-| 項目 | 値 | 取得元 |
-| --- | --- | --- |
-| 設定上の有効化 `config` | `ENABLED` / `DISABLED` / `CONFIG_INVALID` | `parseDelegationOptions` の結果（既存 `pluginState` を設定と登録に分割） |
-| Plugin/Hook 登録 `registration` | `REGISTERED` / `NOT_ATTEMPTED` / `UNSUPPORTED_PATH` / `CONTEXT_UNAVAILABLE` / `ERROR` | 既存分岐 |
-| Policy Skill 登録処理 | `ADDED` / `UNSUPPORTED` / `SOURCE_UNAVAILABLE` / `FAILED` / `NOT_ATTEMPTED` | `registerPolicySkill` の結果を enum 化 |
-| Policy Skill 実読込み | 常に `NOT_OBSERVED` | 今回は対象外（Daily Hook への相乗りは Daily との独立性を損なうため行わない） |
-| Map の Context 追加 | Session 別 `injected` 件数 | `system.push` の直後に加算 |
-| Map の抑止理由 | 固定 enum 別の件数 | `handle()` の各早期 return 地点 |
-| Provider 到達 | 常に `NOT_VERIFIABLE` | — |
-| Native Subagent／Child | 常に `NOT_OBSERVED` | 今回は対象外 |
+`suppressed` は件数が 1 以上のものだけを §5.4 の表の順に並べ、すべて 0 件なら `NONE` とする。`evictedSessions` は instance 全体の件数である。
 
-抑止理由 enum（`handle()` の早期 return 順）: `DISPOSED`、`SYSTEM_UNAVAILABLE`、`NO_SUBAGENT_TOOL`、`MARKER_PRESENT`、`NOT_VERIFIED_ROOT`、`CONFIG_UNAVAILABLE`、`MODEL_CONFIG_INVALID`、`AGENT_LIST_UNAVAILABLE`、`MAP_BUILD_FAILED`、`MARKER_RACE`、`ERROR`（catch 節）。
+## 6. 安全性とFail-Open（F-002）
 
-### 5.4 Session 別集計の境界
+### 6.1 出力の許可リスト
 
-- キーは `event.sessionID`（文字列の場合のみ）。検証前の抑止にも raw キーを使うが、出力しない。STATUS は RPC で検証済みの sessionId でのみ参照する。
-- 上限は既存 `DelegationPluginOptions.maxSessions`（現在は未使用）を `model-preset-plugin` と同じ方式で正規化して使う（既定 64）。超過時は挿入順で最古を削除し、`evictedSessions` を表示する。件数は `Number.MAX_SAFE_INTEGER` で飽和させる。
-- 記録がない Session は `injected=0` ではなく `map=NOT_OBSERVED_IN_THIS_INSTANCE` と表示する（0 件と未観測を混同しない）。
-- 集計の追加によって注入の判定・順序・回数・`session.get` 呼出しを変えない。
+追加する行は、次の正規表現のいずれかに完全一致しなければならない（テストで検証する）。
 
-## 6. 安全性
+- `observation:` 行: `^observation: instance=([0-9a-f]{16}|UNKNOWN) location=([0-9a-f]{16}|UNKNOWN) session=([0-9a-f]{16}|UNKNOWN) epoch=(\d+|NONE)$`
+- `continuity=` 行: `^continuity=(ACTIVE|ACTIVE_BASELINE_UNAVAILABLE|OFF_EXPLICIT_IN_THIS_INSTANCE|OFF_HISTORY_UNAVAILABLE|NO_EPOCH_IN_THIS_INSTANCE|UNKNOWN)( [a-zA-Z]+=(\d+|NONE|UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))*$`
+- `note=`／`next=`／`delegation.note=` 行: §4.3 と §5.5 の固定文に完全一致すること（`<lastEpoch>` だけは整数）
+- `delegation` 系の行: §5.2〜§5.5 の固定キーと enum、整数、ISO 時刻だけで構成すること
 
-- 出力は許可リスト方式の固定キーと、固定 enum・整数・8 桁 hex・ISO 時刻のみ。自由形式文字列、パス、raw ID、設定値、Prompt、Tool 引数・出力本文は含めない。
-- Hash 対象（directory、sessionId）はメモリ内で処理し、原文を保持・出力しない。
-- 追加メモリは `transitions ≤ 256`、Delegation 集計 ≤ `maxSessions` で上限を設ける。STATUS の追加行数は固定（最大 9 行）。
-- すべての追加処理は既存の try/catch 境界の内側に置く。診断の生成に失敗した場合は該当行を `UNKNOWN` とし、既存出力を必ず返す（fail-open）。
+上限: Daily ブロックは最大 4 行、Delegation ブロックは最大 5 行、1 行は最大 320 文字、追加分の合計は 2,000 文字以下。
+
+### 6.2 no-throw 境界と処理順序
+
+| 箇所 | 順序と境界 |
+| --- | --- |
+| モジュールの鍵 | 遅延生成し、失敗したら `null` を保持して token は `UNKNOWN` にする。モジュール読込み時には例外を出さない |
+| `registerAdvisoryService` | identity の生成は独立した try で行い、失敗時は `UNKNOWN` の identity にする。RPC と Hook の登録は従来どおり続ける |
+| `turnOn`／`turnOff` | 既存の state 操作 → 独立した try で遷移記録（rollback しない） |
+| ON 応答 | 既存の 3 行を確定 → 独立した try で `observation:` 行（失敗時は全フィールド `UNKNOWN`）。RPC outcome は変えない |
+| STATUS | 既存の行を確定 → Daily ブロックの try（失敗時は `observation:` を全フィールド `UNKNOWN`、`continuity=UNKNOWN`） → Delegation の getter と整形の try（失敗時は `delegation: UNKNOWN`） |
+| Report | 既存の epoch 再検証と `buildAdvisoryReport` → `observation:` 行の try → `formatAdvisoryReport` |
+| Delegation 集計 | `system.push` の後、独立した try（§5.4） |
+| Policy Skill の診断 | `draft.add`／`onAdded` の後、独立した try（§5.3） |
+
+例外の message、stack、raw event、raw ID は診断出力に含めない。既存製品処理の Fail-Closed 契約（Location／Session の拒否、Verified Root 検証、epoch の再検証）は緩めない。
+
+### 6.3 例外注入の seam
+
+- `observation-identity.ts`: `createObservationIdentity(deps?: { randomBytes?: (n:number)=>Buffer; hmacKey?: Buffer | null; now?: () => number })`。テストは個別の instance を作り、本番はモジュールの既定 instance（共有鍵）を使う。
+- `createAdvisorySessions({ directory?, identity?, transitionCap? })`、`AdvisoryCommandDeps` の `identity?`、`DelegationPluginOptions` の `identity?`。これらを使って乱数・鍵・時刻・HMAC の例外を注入する。遷移記録と集計の更新失敗は、`identity.internalKey` が throw する fake（キー計算の失敗）と、`nowIso` が throw する fake（記録の途中での失敗）で注入する。getter と formatter の失敗は、throw する getter と、不正な値（凍結されていない／未知の enum）を返す fake diagnostics で注入する。グローバルな prototype の spy は使わない。
 
 ## 7. 検証
 
-- 単体（mock、合成 fixture）:
-  - session: ON→OFF→再 ON の記録と epoch、上限による破棄、`states`／`epochCounters` の寿命不変。
-  - commands: STATUS 5 分類、ON／STATUS／Report の `observation:` 行の一致、別 Session・別 directory、既存行の完全一致（回帰）、機密を含む合成 sessionId／directory が出力に現れないこと。
-  - delegation: 設定／登録／Skill 登録結果、各抑止理由、上限、注入動作の不変（既存テスト全通過）。
-  - plugin wiring: 遅延 getter（Delegation 未登録・例外時は `UNKNOWN`）、Daily／S4／Delegation の独立性。
-- 隔離 Host（OpenCode 2.5.1、合成 Repository）: 同一 Session の ON/STATUS/REPORT、OFF/再 ON、baseline 失敗、別 Session、instance 再生成（Host 再起動ではなく隔離環境での再読込みで成立する範囲）、Host で実際に成立する場合のみ同一 Session の Location 変更。成立しない経路は `NOT_RUN` と記録し、PASS にしない。
-- `bun run test` / `typecheck` / `lint` / `build`（devcontainer 内）、代表的な Native TUI 表示の確認、`docs/usage.md` への最小限の追記（英語。既存の日本語訳があれば追随）。
+- 単体・結合（`bun run test` = `vitest run`、`vitest.config.ts` の `tests/**/*.test.ts`、devcontainer 内）: 5 分類、OFF without ON、記録の欠落と clear、上限、ON/STATUS/Report の行の一致、別 Session・別 directory、既存の行の完全一致、許可リストの regex、行数・文字数の上限、機密風の入力が出力に流入しないこと、§6.3 の各例外注入、Delegation の検証後のみの集計、Skill の 2 フィールド、注入動作の不変（既存テストが全件 PASS）、Daily／S4／Delegation の独立性。
+- `bun run typecheck` / `bun run lint` / `bun run build`。
+- 隔離 Host（OpenCode 2.5.1）: 実装計画 Task 6 の自己完結手順に従う。成立しない経路は `NOT_RUN`、安全な隔離条件が成立しない場合は `BLOCKED` とし、PASS にはしない。
 
 ## 8. 方式の比較（記録）
 
 | 方式 | 内容 | 判断 |
 | --- | --- | --- |
 | 1. instance 内で完結 | 識別 token と有界な遷移記録で、自 instance の状態だけを答える | **採択**（2026-12-14 Owner） |
-| 2. 同一プロセス内の instance 間相関 | モジュール共有の台帳で、別 Location での ON を示す | 不採択（別 instance 間の相関は Owner 判断事項。誤帰属のリスクがある） |
-| 3. 永続化 | 再起動をまたいで履歴を保持する | 不採択（永続化基盤・データ境界の追加） |
+| 2. 同一プロセス内の instance 間相関 | モジュール共有の台帳で、別 Location での ON を示す | 不採択（誤帰属のリスク、Owner 判断事項） |
+| 3. 永続化 | 再起動をまたいで履歴を保持する | 不採択 |
+| token: 固定 domain 付き SHA-256 の 8 hex | 鍵なし | 不採択（辞書照合の余地。Owner 最終判断で HMAC 16 hex に変更） |
 
-## 9. 設計者判断（Owner 確認対象）
+## 9. 確定事項と実装者に委ねる事項
 
-1. Location／Session token は固定 domain 付き sha256 の 8 桁 hex（instance 間で比較可能。弱い辞書照合の余地あり）。
-2. STATUS の既存行は変更せず、`reason=NOT_ENABLED_OR_NO_EPOCH` も維持する。新しい区別は追加の `continuity=` で表す。
-3. Report の識別行は表示専用とし、`schemaVersion` は v3 のまま据え置く。
-4. Delegation 診断は `/justice-status` 末尾に常時表示する（新コマンドは作らない）。
-5. Policy Skill 実読込み・Subagent／Child・Provider 到達は今回観測せず、固定の `NOT_OBSERVED`／`NOT_VERIFIABLE` を表示する。
-6. 上限値: 遷移記録 256 Session、Delegation 集計 64 Session（既定）。
+**Owner 確定**: 方式1、instance 間の状態共有・永続化・Epoch 継承の禁止、instance token は `randomBytes(8)`、表示 token は domain 分離 HMAC-SHA256 の先頭 16 hex、内部キーは完全長 HMAC、遷移記録 256、Delegation 64（既定）、検証前の抑止と instance 単位の集計は対象外、`OFF_HISTORY_UNAVAILABLE`、STATUS の末尾に表示、`schemaVersion` v3、新規 Hook／Collector なし、将来の実装は Subagent-driven Development。
+
+**設計者判断**: 入力長の上限（512／4096）、Delegation の hard cap 1024、1 行 320 文字・合計 2,000 文字、集計失敗後の `aggregation=NOT_VERIFIABLE` の固定、`continuity()` の型の形。
+
+**実装者に委ねる事項**: 内部ヘルパーの分割、テストの fixture の具体値（ただし実装計画に記した名前と assertion は守る）。
