@@ -161,6 +161,26 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 - Event Streamが終了すると観測は止まり、Reportは不完全と表示します。
 - 実運用での検証は行っていません。
 
+### 観測Contextと継続性の読み方
+
+`/justice-on`、`/justice-status`、`/justice-report`は同じ`observation:`行を表示します。`/justice-status`は既存行の後に`continuity=`ブロックと`delegation`ブロックを追加します。
+
+| 行 | 読み方 |
+| --- | --- |
+| `observation: instance= location= session= epoch=` | PathやSession IDではない短い相関Tokenです。ON・STATUS・Reportで比較します。`epoch=NONE`は有効なEpochがないことを示します |
+| `continuity=ACTIVE` | このinstanceが有効なEpochを持ち、BaselineがREADYです |
+| `continuity=ACTIVE_BASELINE_UNAVAILABLE` | 有効なEpochですがBaselineがREADYではありません。理由は既存の`reason=`行で示されます |
+| `continuity=OFF_EXPLICIT_IN_THIS_INSTANCE` | このinstanceが明示的な`/justice-off`を記録しています（`offAt=`） |
+| `continuity=OFF_HISTORY_UNAVAILABLE` | このinstanceはEpochを発行しました（`lastEpoch=`）が、遷移記録が利用できません（破棄または未記録）。OFFにしたかどうかはUNKNOWNです |
+| `continuity=NO_EPOCH_IN_THIS_INSTANCE` | このinstanceはそのSessionのEpochを発行していません。ONが行われなかった証拠でも、再起動や場所変更の証拠でもありません |
+| `continuity=UNKNOWN` | 診断自体が失敗しました。既存のSTATUS行は有効です |
+
+- 記録がないことは、ONまたはOFFにしていない証明ではありません。
+- `lastEpoch`はEpochを発行した事実であり、Baselineの確定ではありません。
+- 別のWorktreeへ移動したら、以前の出力と`location=`を比較し、移動先で`/justice-on`を実行してください。新しいEpochの開始であり、過去の観測は復元されません。
+- Tokenは同じProcessの同じModule instanceの中でのみ比較できます（メモリ上の一時鍵を使用）。永続化やinstance間の共有はありません。
+- `delegation:`行は、設定・登録・Policy Skillの追加・Map注入件数を区別します。件数は、Sessionの記録を保持している間の検証済みRoot要求だけが対象で、累計ではありません。`delegation.provider=NOT_VERIFIABLE`と`subagent=NOT_OBSERVED`は、ProviderへのDelivery、Policy Skillの読込み、Native Subagentの利用をJusticeが観測しないことを示します。Contextへの追加はProviderへの配送ではありません。
+
 独立したGit Worktree比較はWorktreeの変更であり、Agentの帰属を示しません。UNKNOWN、NOT_EVALUATED、EVIDENCE_MISSINGは制約・証拠不足であって失敗の証明ではありません。観測上の一致も正式PASSではありません。[技術仕様](../SPEC.md#daily-advisory)と[運用](operations.md)を参照してください。
 
 ## S4 guidance
