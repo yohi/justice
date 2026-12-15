@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   DurableLogSnapshot,
   ObservationRecord,
@@ -165,28 +165,33 @@ describe("renderReviewDigestText", () => {
   });
 
   it("reports DEGRADED rotation and shard count without IDs", () => {
-    const log = mockLog(
-      snapshotOf([
-        reviewObserved({ sequence: 1, scope: "t", sessionId: "sess-secret-1" }),
-        reviewObserved({ sequence: 2, scope: "t", sessionId: "sess-secret-1" }),
-        reviewObserved({ sequence: 3, scope: "t", sessionId: "sess-secret-2" }),
-      ]),
-      { getRotationHealth: () => ({ consecutiveFailures: 3, degraded: true, lastError: undefined }) },
-    );
-    const health = buildDigestHealth(log, snapshotOf(
-      [
-        reviewObserved({ sequence: 1, scope: "t", sessionId: "sess-secret-1" }),
-        reviewObserved({ sequence: 2, scope: "t", sessionId: "sess-secret-1" }),
-        reviewObserved({ sequence: 3, scope: "t", sessionId: "sess-secret-2" }),
-      ],
-    ));
-    expect(health).toEqual({
+    const snapshot = snapshotOf([
+      reviewObserved({ sequence: 1, scope: "t", sessionId: "sess-secret-1" }),
+      reviewObserved({ sequence: 2, scope: "t", sessionId: "sess-secret-1" }),
+      reviewObserved({ sequence: 3, scope: "t", sessionId: "sess-secret-2" }),
+    ]);
+    const log = mockLog(snapshot, {
+      getRotationHealth: () => ({ consecutiveFailures: 3, degraded: true, lastError: undefined }),
+    });
+    expect(buildDigestHealth(log, snapshot)).toEqual({
       recordCount: 3,
       shardCount: 2,
       integrity: "OK",
       rotation: "DEGRADED",
       lastWrite: "2026-07-19T12:00:00.000Z",
     });
+  });
+
+  it("fails closed when snapshot integrity is missing or malformed", async () => {
+    const records = [reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("a", "major")] })];
+    const missing = { records } as unknown as DurableLogSnapshot;
+    const malformed = { records, integrity: { hasIntegrityViolation: "no" } } as unknown as DurableLogSnapshot;
+    for (const snapshot of [missing, malformed]) {
+      expect(buildDigestHealth(mockLog(snapshot), snapshot).integrity).toBe("VIOLATION");
+      const text = await render(snapshot, PROJECT);
+      expect(text).toMatch(/integrity=VIOLATION/u);
+      expect(text).toMatch(/^PARTIAL: /mu);
+    }
   });
 
   it("returns LOG_READ_FAILED text when readAllWithIntegrity throws", async () => {
@@ -368,11 +373,12 @@ describe("renderReviewDigestText", () => {
     ["project", PROJECT],
     ["session", SESSION],
   ] as const)("large synthetic log (%s)", (_name, target) => {
-    const records = bigRecords();
-    const textPromise = render(snapshotOf(records), target);
+    let text = "";
+    beforeAll(async () => {
+      text = await render(snapshotOf(bigRecords()), target);
+    });
 
     it("places priority lines before scope details and findings", async () => {
-      const text = await textPromise;
       const idx = (re: RegExp): number => text.search(re);
       expect(idx(/^state=/mu)).toBeLessThan(idx(/^coverage:|^PARTIAL|^shown=/mu));
       expect(idx(/^note: /mu)).toBeLessThan(idx(/^commands:/mu));
@@ -381,7 +387,6 @@ describe("renderReviewDigestText", () => {
     });
 
     it("keeps a finding block together when it fits the page budget", async () => {
-      const text = await textPromise;
       const pages = paginateForDialog(text, 100, 30);
       for (const page of pages) {
         expect(page.trimEnd().split("\n").at(-1)).not.toMatch(/^\[(CRITICAL|MAJOR|MINOR)\]/u);
@@ -393,7 +398,6 @@ describe("renderReviewDigestText", () => {
       [80, 15],
       [60, 10],
     ])("keeps state on the first page at budget %i x %i", async (w, h) => {
-      const text = await textPromise;
       const pages = paginateForDialog(text, w, h);
       expect(pages[0]).toMatch(/state=OPEN_FINDINGS_PRESENT/u);
     });

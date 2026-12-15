@@ -80,7 +80,7 @@ export function buildDigestHealth(
   return {
     recordCount,
     shardCount,
-    integrity: snapshot.integrity?.hasIntegrityViolation === true ? "VIOLATION" : "OK",
+    integrity: snapshot.integrity?.hasIntegrityViolation === false ? "OK" : "VIOLATION",
     rotation,
     lastWrite,
   };
