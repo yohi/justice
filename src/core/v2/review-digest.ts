@@ -251,7 +251,9 @@ export function buildReviewDigest(
   let scopes: ReviewDigestScopeRow[] | undefined;
   let omittedScopes = 0;
   if (!isSession) {
+    // Seed every observed scope so scopes with zero findings still get a row.
     const rows = new Map<string, { open: number; resolved: number }>();
+    for (const rawScope of summary.byScope.keys()) rows.set(rawScope, { open: 0, resolved: 0 });
     for (const entry of attributed) {
       const row = rows.get(entry.scope) ?? { open: 0, resolved: 0 };
       if (entry.open) row.open += 1;

@@ -1022,6 +1022,8 @@ describe('V2 wiring: opt-in Daily registration',()=>{
       const text=await withAdapter(adapterWith(healthyLog()),rpc=>rpc.call('justice-review',CURRENT));
       expect(text.split('\n')[0]).toBe(SESSION_HEAD);
       expect(text).not.toContain('scope=PROJECT_ALL');
+      expect(text).toContain('summary item-current');
+      expect(text).not.toContain('summary item-other');
       expect(text).not.toContain('"ref"');
       expect(text).not.toContain('sha256');
       expect(text).not.toContain(CURRENT);
@@ -1032,6 +1034,8 @@ describe('V2 wiring: opt-in Daily registration',()=>{
       const text=await withAdapter(adapterWith(healthyLog()),rpc=>rpc.call('justice-review-project',CURRENT));
       expect(text.split('\n')[0]).toBe(PROJECT_HEAD);
       expect(text).not.toContain('scope=CURRENT_SESSION');
+      expect(text).toContain('summary item-current');
+      expect(text).toContain('summary item-other');
       expect(text).not.toContain('"ref"');
       expect(text).not.toContain('sha256');
       expect(text).not.toContain(CURRENT);

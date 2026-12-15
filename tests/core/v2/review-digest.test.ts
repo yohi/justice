@@ -483,6 +483,30 @@ describe("buildReviewDigest", () => {
     expect(digest.scopes?.[19]?.reviewScope).toBe("Scope 19");
   });
 
+  it("includes zero-finding scopes in project scope rows without label gaps", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "a", items: [reviewItem("x", "major")] }),
+      reviewObserved({ sequence: 2, scope: "b", items: [] }),
+      reviewObserved({ sequence: 3, scope: "c", items: [reviewItem("y", "minor")] }),
+    ];
+    const digest = build(records, project);
+    expect(digest.scopes).toEqual([
+      { reviewScope: "Scope 1", open: 1, resolved: 0 },
+      { reviewScope: "Scope 3", open: 1, resolved: 0 },
+      { reviewScope: "Scope 2", open: 0, resolved: 0 },
+    ]);
+    expect(digest.omittedScopes).toBe(0);
+  });
+
+  it("counts zero-finding scopes toward the project scope cap", () => {
+    const records = Array.from({ length: 22 }, (_, i) =>
+      reviewObserved({ sequence: i + 1, scope: `scope-${String(i).padStart(2, "0")}`, items: [] }),
+    );
+    const digest = build(records, project);
+    expect(digest.scopes).toHaveLength(20);
+    expect(digest.omittedScopes).toBe(2);
+  });
+
   it("counts itemKeys appearing in more than one scope", () => {
     const records = [
       reviewObserved({ sequence: 1, scope: "a", items: [reviewItem("dup", "major"), reviewItem("solo", "minor")] }),
