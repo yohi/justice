@@ -15,7 +15,7 @@ import type { ReadOnlyObservationLog } from "./observation-log-store";
 export type ReviewDigestHealth = {
   readonly recordCount: number;
   readonly shardCount: number;
-  readonly integrity: "OK" | "VIOLATION";
+  readonly integrity: "VIOLATION_OBSERVED" | "NO_VIOLATION_OBSERVED" | "UNKNOWN";
   readonly rotation: "OK" | "DEGRADED" | "UNKNOWN";
   readonly lastWrite: string | undefined;
 };
@@ -31,7 +31,7 @@ export const REVIEW_DIGEST_LOG_READ_FAILED_TEXT: string = [
 
 const STATE_SENTENCES: Readonly<Record<ReviewDigestState, string>> = {
   NO_PROJECT_REVIEW_RECORDS:
-    "No review observations are recorded in this project. Whether findings exist is unknown.",
+    "No review observations were returned from the log. Whether findings exist is unknown.",
   NO_SESSION_ATTRIBUTED_OBSERVATION:
     "No review observation is directly attributed to this session (attribution unknown; observation range limited).",
   SESSION_OBSERVED_NO_OPEN:
@@ -49,6 +49,17 @@ function safeShardCount(snapshot: DurableLogSnapshot): number {
     keys.add(JSON.stringify([part(record.agentId), part(record.sessionId), part(record.writerId)]));
   }
   return keys.size;
+}
+
+function integrityOf(snapshot: DurableLogSnapshot): ReviewDigestHealth["integrity"] {
+  try {
+    const flag: unknown = snapshot.integrity?.hasIntegrityViolation;
+    if (flag === true) return "VIOLATION_OBSERVED";
+    if (flag === false) return "NO_VIOLATION_OBSERVED";
+  } catch {
+    /* fall through to UNKNOWN */
+  }
+  return "UNKNOWN";
 }
 
 /** Never throws. Integrity comes only from the snapshot; unobtainable values become UNKNOWN/undefined. */
@@ -80,7 +91,7 @@ export function buildDigestHealth(
   return {
     recordCount,
     shardCount,
-    integrity: snapshot.integrity?.hasIntegrityViolation === false ? "OK" : "VIOLATION",
+    integrity: integrityOf(snapshot),
     rotation,
     lastWrite,
   };
@@ -107,7 +118,7 @@ export function formatReviewDigest(digest: ReviewDigest, health: ReviewDigestHea
       `other sessions or unattributed: open=${digest.otherAttributionOpen ?? 0} (see /justice-review-project)`,
     );
   }
-  if (health.integrity === "VIOLATION") {
+  if (health.integrity === "VIOLATION_OBSERVED") {
     lines.push(
       "PARTIAL: the log snapshot has integrity violations; only the confirmed range is shown and it is not a complete observation.",
     );
@@ -128,7 +139,7 @@ export function formatReviewDigest(digest: ReviewDigest, health: ReviewDigestHea
     "This is a diagnostic of observed review logs, not a formal quality verdict or authorization. No action is required by this summary alone.",
   );
   lines.push(
-    `log: records=${health.recordCount} shards=${health.shardCount} integrity=${health.integrity} rotation=${health.rotation} lastWrite=${health.lastWrite ?? UNKNOWN}`,
+    `log: records_returned=${health.recordCount}${health.recordCount === 0 ? " (none returned; absence in the log is not confirmed)" : ""} shards=${health.shardCount} integrity=${health.integrity} completeness=${health.integrity === "VIOLATION_OBSERVED" ? "PARTIAL" : "UNKNOWN"} rotation=${health.rotation} lastWrite=${health.lastWrite ?? UNKNOWN}`,
   );
   if (isSession) {
     lines.push(

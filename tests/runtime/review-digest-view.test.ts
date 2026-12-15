@@ -124,7 +124,7 @@ describe("renderReviewDigestText", () => {
   it("ignores shared integrity from another read", async () => {
     const log = mockLog(snapshotOf([reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("a", "major")] })]));
     const text = await renderReviewDigestText({ logReader: log, target: SESSION, now });
-    expect(text).toMatch(/integrity=OK/u);
+    expect(text).toMatch(/integrity=NO_VIOLATION_OBSERVED completeness=UNKNOWN/u);
     expect(text).not.toMatch(/^PARTIAL/mu);
     expect(log.getLastReadIntegrity).not.toHaveBeenCalled();
   });
@@ -134,7 +134,7 @@ describe("renderReviewDigestText", () => {
       snapshotOf([reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("a", "major")] })], true),
       SESSION,
     );
-    expect(text).toMatch(/integrity=VIOLATION/u);
+    expect(text).toMatch(/integrity=VIOLATION_OBSERVED completeness=PARTIAL/u);
     expect(text).toMatch(
       /^PARTIAL: the log snapshot has integrity violations; only the confirmed range is shown and it is not a complete observation\.$/mu,
     );
@@ -176,22 +176,43 @@ describe("renderReviewDigestText", () => {
     expect(buildDigestHealth(log, snapshot)).toEqual({
       recordCount: 3,
       shardCount: 2,
-      integrity: "OK",
+      integrity: "NO_VIOLATION_OBSERVED",
       rotation: "DEGRADED",
       lastWrite: "2026-07-19T12:00:00.000Z",
     });
   });
 
-  it("fails closed when snapshot integrity is missing or malformed", async () => {
+  it("reports UNKNOWN integrity (not a violation, not OK) when integrity is missing or malformed", async () => {
     const records = [reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("a", "major")] })];
     const missing = { records } as unknown as DurableLogSnapshot;
     const malformed = { records, integrity: { hasIntegrityViolation: "no" } } as unknown as DurableLogSnapshot;
     for (const snapshot of [missing, malformed]) {
-      expect(buildDigestHealth(mockLog(snapshot), snapshot).integrity).toBe("VIOLATION");
+      expect(buildDigestHealth(mockLog(snapshot), snapshot).integrity).toBe("UNKNOWN");
       const text = await render(snapshot, PROJECT);
-      expect(text).toMatch(/integrity=VIOLATION/u);
-      expect(text).toMatch(/^PARTIAL: /mu);
+      expect(text).toMatch(/integrity=UNKNOWN completeness=UNKNOWN/u);
+      expect(text).not.toMatch(/^PARTIAL/mu);
+      expect(text).not.toMatch(/VIOLATION/u);
     }
+  });
+
+  it("does not claim integrity OK or completeness when zero records are returned", async () => {
+    const text = await render(snapshotOf([]), PROJECT);
+    expect(text).toContain(
+      "log: records_returned=0 (none returned; absence in the log is not confirmed) shards=0 integrity=NO_VIOLATION_OBSERVED completeness=UNKNOWN",
+    );
+    expect(text).not.toMatch(/integrity=OK/u);
+    expect(text).not.toMatch(/completeness=(COMPLETE|OK)/u);
+    expect(text).not.toMatch(/records=/u);
+  });
+
+  it("never prints integrity=OK nor asserts completeness with records", async () => {
+    const text = await render(
+      snapshotOf([reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("a", "major")] })]),
+      PROJECT,
+    );
+    expect(text).toMatch(/^log: records_returned=1 shards=1 /mu);
+    expect(text).toContain("completeness=UNKNOWN");
+    expect(text).not.toMatch(/integrity=OK|complete log|none returned/u);
   });
 
   it("returns LOG_READ_FAILED text when readAllWithIntegrity throws", async () => {
@@ -238,7 +259,7 @@ describe("renderReviewDigestText", () => {
   it("prints state sentences for empty logs", async () => {
     const empty = await render(snapshotOf([]), PROJECT);
     expect(empty).toContain("state=NO_PROJECT_REVIEW_RECORDS");
-    expect(empty).toContain("No review observations are recorded in this project. Whether findings exist is unknown.");
+    expect(empty).toContain("No review observations were returned from the log. Whether findings exist is unknown.");
     const other = await render(
       snapshotOf([reviewObserved({ sequence: 1, scope: "t", sessionId: "session-2", items: [reviewItem("a", "major")] })]),
       SESSION,
@@ -272,7 +293,7 @@ describe("renderReviewDigestText", () => {
     expect(session).toContain(
       "This is a diagnostic of observed review logs, not a formal quality verdict or authorization. No action is required by this summary alone.",
     );
-    expect(session).toMatch(/^log: records=2 shards=2 integrity=OK rotation=OK lastWrite=2026-07-19T12:00:00\.000Z$/mu);
+    expect(session).toMatch(/^log: records_returned=2 shards=2 integrity=NO_VIOLATION_OBSERVED completeness=UNKNOWN rotation=OK lastWrite=2026-07-19T12:00:00\.000Z$/mu);
     expect(session).not.toMatch(/omitted=/u);
     expect(session).not.toMatch(/^note: /mu);
 
