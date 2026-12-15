@@ -3,7 +3,7 @@
 // sanitization and Finding description lookup. No @opencode-ai/* imports.
 import type { ObservationRecord, PersistedLogRecord, ReviewItem } from "./observation-model";
 import { redactForPersistence, sliceCodeUnitsSafe } from "./redaction";
-import type { ReviewSummaryItem } from "./review-types";
+import type { ReviewSummary, ReviewSummaryItem } from "./review-types";
 
 export const REVIEW_DIGEST_LIMITS = {
   findings: 100,
@@ -103,5 +103,190 @@ export function resolveFindingDescription(
     location:
       sanitizeDisplayText(match?.location, REVIEW_DIGEST_LIMITS.locationChars) ?? LOCATION_UNAVAILABLE,
     observedAt: toDisplayTimestamp(record.timestamp),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Digest projection (Task 2)
+// ---------------------------------------------------------------------------
+
+/** Input only (carries a Session ID); never copied into the output digest. */
+export type ReviewDigestTarget =
+  | { readonly kind: "session"; readonly sessionId: string }
+  | { readonly kind: "project" };
+export type ReviewDigestScopeLabel = "CURRENT_SESSION" | "PROJECT_ALL";
+export type ReviewDigestState =
+  | "NO_PROJECT_REVIEW_RECORDS"
+  | "NO_SESSION_ATTRIBUTED_OBSERVATION"
+  | "SESSION_OBSERVED_NO_OPEN"
+  | "PROJECT_OBSERVED_NO_OPEN"
+  | "OPEN_FINDINGS_PRESENT";
+export type ReviewDigestFinding = {
+  readonly severity: "critical" | "major" | "minor";
+  readonly reviewScope: string;
+  readonly summary: string;
+  readonly location: string;
+  readonly observedAt: string | undefined;
+};
+export type ReviewDigestScopeRow = {
+  readonly reviewScope: string;
+  readonly open: number;
+  readonly resolved: number;
+};
+export type ReviewDigest = {
+  readonly scope: ReviewDigestScopeLabel;
+  readonly state: ReviewDigestState;
+  readonly latestSessionObservedAt: string | undefined;
+  readonly latestProjectObservedAt: string | undefined;
+  readonly openTotal: number;
+  readonly resolvedTotal: number;
+  readonly openBySeverity: {
+    readonly critical: number;
+    readonly major: number;
+    readonly minor: number;
+  };
+  readonly findings: readonly ReviewDigestFinding[];
+  readonly omittedFindings: number;
+  readonly otherAttributionOpen: number | undefined;
+  readonly scopes: readonly ReviewDigestScopeRow[] | undefined;
+  readonly omittedScopes: number;
+  readonly itemKeysInMultipleScopes: number;
+};
+
+type DigestEntry = {
+  readonly scope: string;
+  readonly item: ReviewSummaryItem;
+  readonly open: boolean;
+};
+
+const SEVERITY_RANK = { critical: 0, major: 1, minor: 2 } as const;
+
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function latestTimestamp(values: readonly (string | undefined)[]): string | undefined {
+  let latest: string | undefined;
+  for (const value of values) {
+    if (value !== undefined && (latest === undefined || value > latest)) latest = value;
+  }
+  return latest;
+}
+
+export function buildReviewDigest(
+  records: readonly PersistedLogRecord[],
+  summary: ReviewSummary,
+  target: ReviewDigestTarget,
+): ReviewDigest {
+  const reviewRecords: ReviewObservedEntry[] = [];
+  for (const record of records) {
+    if (record.recordType === "observation" && record.kind === "review_observed") {
+      reviewRecords.push(record);
+    }
+  }
+
+  const all: DigestEntry[] = [];
+  for (const [scope, scopeSummary] of summary.byScope) {
+    for (const item of scopeSummary.open) all.push({ scope, item, open: true });
+    for (const item of scopeSummary.resolved) all.push({ scope, item, open: false });
+  }
+  const isSession = target.kind === "session";
+  const attributed = isSession
+    ? all.filter((entry) => entry.item.ref.sessionId === target.sessionId)
+    : all;
+
+  const openEntries = attributed.filter((entry) => entry.open);
+  const openTotal = openEntries.length;
+  const resolvedTotal = attributed.length - openTotal;
+  const openBySeverity = { critical: 0, major: 0, minor: 0 };
+  for (const entry of openEntries) openBySeverity[entry.item.severity] += 1;
+
+  const sessionRecords = isSession
+    ? reviewRecords.filter((record) => record.sessionId === target.sessionId)
+    : [];
+
+  let state: ReviewDigestState;
+  if (reviewRecords.length === 0) state = "NO_PROJECT_REVIEW_RECORDS";
+  else if (isSession && attributed.length === 0 && sessionRecords.length === 0) {
+    state = "NO_SESSION_ATTRIBUTED_OBSERVATION";
+  } else if (openTotal > 0) state = "OPEN_FINDINGS_PRESENT";
+  else state = isSession ? "SESSION_OBSERVED_NO_OPEN" : "PROJECT_OBSERVED_NO_OPEN";
+
+  const totalOpen = all.reduce((count, entry) => count + (entry.open ? 1 : 0), 0);
+  const index = indexReviewRecords(records);
+  const described = openEntries.map((entry) => ({
+    entry,
+    description: resolveFindingDescription(index, entry.scope, entry.item),
+  }));
+  described.sort((a, b) => {
+    const bySeverity = SEVERITY_RANK[a.entry.item.severity] - SEVERITY_RANK[b.entry.item.severity];
+    if (bySeverity !== 0) return bySeverity;
+    const byScope = compareStrings(a.entry.scope, b.entry.scope);
+    if (byScope !== 0) return byScope;
+    const at = a.description.observedAt;
+    const bt = b.description.observedAt;
+    if (at !== bt) {
+      if (at === undefined) return 1;
+      if (bt === undefined) return -1;
+      return at > bt ? -1 : 1;
+    }
+    return compareStrings(a.entry.item.itemKey, b.entry.item.itemKey);
+  });
+  const shown = described.slice(0, REVIEW_DIGEST_LIMITS.findings);
+  const findings: ReviewDigestFinding[] = shown.map(({ entry, description }) => ({
+    severity: entry.item.severity,
+    reviewScope:
+      sanitizeDisplayText(entry.scope, REVIEW_DIGEST_LIMITS.scopeChars) ?? LOCATION_UNAVAILABLE,
+    summary: description.summary,
+    location: description.location,
+    observedAt: description.observedAt,
+  }));
+
+  let scopes: ReviewDigestScopeRow[] | undefined;
+  let omittedScopes = 0;
+  if (!isSession) {
+    const rows = new Map<string, { open: number; resolved: number }>();
+    for (const entry of attributed) {
+      const row = rows.get(entry.scope) ?? { open: 0, resolved: 0 };
+      if (entry.open) row.open += 1;
+      else row.resolved += 1;
+      rows.set(entry.scope, row);
+    }
+    const sorted = [...rows.entries()].sort(
+      ([nameA, a], [nameB, b]) => b.open - a.open || compareStrings(nameA, nameB),
+    );
+    omittedScopes = Math.max(0, sorted.length - REVIEW_DIGEST_LIMITS.scopes);
+    scopes = sorted.slice(0, REVIEW_DIGEST_LIMITS.scopes).map(([name, row]) => ({
+      reviewScope: sanitizeDisplayText(name, REVIEW_DIGEST_LIMITS.scopeChars) ?? LOCATION_UNAVAILABLE,
+      open: row.open,
+      resolved: row.resolved,
+    }));
+  }
+
+  const scopesByItemKey = new Map<string, Set<string>>();
+  for (const entry of attributed) {
+    const set = scopesByItemKey.get(entry.item.itemKey) ?? new Set<string>();
+    set.add(entry.scope);
+    scopesByItemKey.set(entry.item.itemKey, set);
+  }
+  let itemKeysInMultipleScopes = 0;
+  for (const set of scopesByItemKey.values()) if (set.size > 1) itemKeysInMultipleScopes += 1;
+
+  return {
+    scope: isSession ? "CURRENT_SESSION" : "PROJECT_ALL",
+    state,
+    latestSessionObservedAt: isSession
+      ? latestTimestamp(sessionRecords.map((r) => toDisplayTimestamp(r.timestamp)))
+      : undefined,
+    latestProjectObservedAt: latestTimestamp(reviewRecords.map((r) => toDisplayTimestamp(r.timestamp))),
+    openTotal,
+    resolvedTotal,
+    openBySeverity,
+    findings,
+    omittedFindings: openTotal - findings.length,
+    otherAttributionOpen: isSession ? totalOpen - openTotal : undefined,
+    scopes,
+    omittedScopes,
+    itemKeysInMultipleScopes,
   };
 }

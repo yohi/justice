@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LOCATION_UNAVAILABLE,
+  buildReviewDigest,
   REVIEW_DIGEST_LIMITS,
   SUMMARY_UNAVAILABLE,
   indexReviewRecords,
@@ -9,7 +10,11 @@ import {
   toDisplayTimestamp,
 } from "../../../src/core/v2/review-digest";
 import { aggregateReviews } from "../../../src/core/v2/review-aggregator";
-import type { ObservationRecord, ReviewItem } from "../../../src/core/v2/observation-model";
+import type {
+  ObservationRecord,
+  ResolutionMarker,
+  ReviewItem,
+} from "../../../src/core/v2/observation-model";
 import type { ReviewSummaryItem } from "../../../src/core/v2/review-types";
 
 type ReviewObservedOptions = {
@@ -18,6 +23,8 @@ type ReviewObservedOptions = {
   readonly sessionId?: string;
   readonly writerId?: string;
   readonly items?: readonly ReviewItem[];
+  readonly resolutionMarkers?: readonly ResolutionMarker[];
+  readonly timestamp?: string;
 };
 
 function reviewItem(
@@ -39,7 +46,7 @@ function reviewObserved(options: ReviewObservedOptions): ObservationRecord {
   return {
     schemaVersion: 1,
     sequence: options.sequence,
-    timestamp: `2026-07-15T00:00:0${options.sequence}Z`,
+    timestamp: options.timestamp ?? `2026-07-15T00:00:0${options.sequence}Z`,
     agentId: "atlas",
     sessionId: options.sessionId ?? "session-1",
     writerId: options.writerId ?? "writer-1",
@@ -48,6 +55,9 @@ function reviewObserved(options: ReviewObservedOptions): ObservationRecord {
     kind: "review_observed",
     reviewScope: options.scope,
     items: options.items ?? [],
+    ...(options.resolutionMarkers === undefined
+      ? {}
+      : { resolutionMarkers: options.resolutionMarkers }),
   };
 }
 
@@ -285,5 +295,268 @@ describe("resolveFindingDescription", () => {
     expect(shown).toBeDefined();
     expect(shown!.length).toBeLessThanOrEqual(80);
     expect(shown).not.toContain("\u001b");
+  });
+});
+
+describe("buildReviewDigest", () => {
+  const session = (sessionId: string) => ({ kind: "session", sessionId }) as const;
+  const project = { kind: "project" } as const;
+  const build = (records: readonly ObservationRecord[], target: Parameters<typeof buildReviewDigest>[2]) =>
+    buildReviewDigest(records, aggregateReviews(records), target);
+  const marker = (itemKey: string): ResolutionMarker => ({ itemKey, resolution: "explicit_marker" });
+
+  it("returns NO_PROJECT_REVIEW_RECORDS when no review_observed exists", () => {
+    for (const target of [session("session-1"), project]) {
+      const digest = build([], target);
+      expect(digest.state).toBe("NO_PROJECT_REVIEW_RECORDS");
+      expect(digest.openTotal).toBe(0);
+      expect(digest.findings).toEqual([]);
+      expect(digest.latestProjectObservedAt).toBeUndefined();
+      expect(digest.latestSessionObservedAt).toBeUndefined();
+    }
+  });
+
+  it("returns NO_SESSION_ATTRIBUTED_OBSERVATION with otherAttributionOpen", () => {
+    const records = [
+      reviewObserved({
+        sequence: 1,
+        scope: "t",
+        sessionId: "session-2",
+        items: [reviewItem("a", "major"), reviewItem("b", "minor")],
+      }),
+    ];
+    const digest = build(records, session("session-1"));
+    expect(digest.state).toBe("NO_SESSION_ATTRIBUTED_OBSERVATION");
+    expect(digest.otherAttributionOpen).toBe(2);
+    expect(digest.findings).toEqual([]);
+    expect(digest.openTotal).toBe(0);
+    expect(digest.scopes).toBeUndefined();
+  });
+
+  it("returns SESSION_OBSERVED_NO_OPEN when the session wrote only a resolution", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "t", sessionId: "session-2", items: [reviewItem("a", "major")] }),
+      reviewObserved({ sequence: 2, scope: "t", sessionId: "session-1", resolutionMarkers: [marker("a")] }),
+    ];
+    const digest = build(records, session("session-1"));
+    expect(digest.state).toBe("SESSION_OBSERVED_NO_OPEN");
+    expect(digest.openTotal).toBe(0);
+    expect(digest.resolvedTotal).toBe(0);
+    expect(digest.otherAttributionOpen).toBe(0);
+  });
+
+  it("returns PROJECT_OBSERVED_NO_OPEN when everything is resolved", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("a", "major")] }),
+      reviewObserved({ sequence: 2, scope: "t", resolutionMarkers: [marker("a")] }),
+    ];
+    const digest = build(records, project);
+    expect(digest.state).toBe("PROJECT_OBSERVED_NO_OPEN");
+    expect(digest.resolvedTotal).toBe(1);
+    expect(digest.scope).toBe("PROJECT_ALL");
+    expect(digest.otherAttributionOpen).toBeUndefined();
+    expect(digest.latestSessionObservedAt).toBeUndefined();
+  });
+
+  it("returns OPEN_FINDINGS_PRESENT with severity counts and descriptions", () => {
+    const records = [
+      reviewObserved({
+        sequence: 1,
+        scope: "t",
+        items: [reviewItem("a", "critical"), reviewItem("b", "minor")],
+      }),
+    ];
+    const digest = build(records, session("session-1"));
+    expect(digest.state).toBe("OPEN_FINDINGS_PRESENT");
+    expect(digest.openTotal).toBe(2);
+    expect(digest.openBySeverity).toEqual({ critical: 1, major: 0, minor: 1 });
+    expect(digest.findings[0]).toEqual({
+      severity: "critical",
+      reviewScope: "t",
+      summary: "summary of a",
+      location: "src/example.ts:10",
+      observedAt: "2026-07-15T00:00:01.000Z",
+    });
+    expect(digest.omittedFindings).toBe(0);
+  });
+
+  it("keeps resolution written by another session", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "t", sessionId: "S1", items: [reviewItem("k", "major")] }),
+      reviewObserved({ sequence: 2, scope: "t", sessionId: "S2", resolutionMarkers: [marker("k")] }),
+    ];
+    const s1 = build(records, session("S1"));
+    expect(s1.openTotal).toBe(0);
+    expect(s1.resolvedTotal).toBe(1);
+    expect(s1.state).toBe("SESSION_OBSERVED_NO_OPEN");
+    const s2 = build(records, session("S2"));
+    expect(s2.resolvedTotal).toBe(0);
+    expect(s2.openTotal).toBe(0);
+  });
+
+  it("attributes to the latest observing session only", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "t", sessionId: "S1", items: [reviewItem("k", "major")] }),
+      reviewObserved({ sequence: 2, scope: "t", sessionId: "S2", items: [reviewItem("k", "major")] }),
+    ];
+    expect(build(records, session("S2")).openTotal).toBe(1);
+    const s1 = build(records, session("S1"));
+    expect(s1.openTotal).toBe(0);
+    expect(s1.otherAttributionOpen).toBe(1);
+  });
+
+  it("differs from pre-filtering records by session", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "t", sessionId: "S1", items: [reviewItem("k", "major")] }),
+      reviewObserved({ sequence: 2, scope: "t", sessionId: "S2", resolutionMarkers: [marker("k")] }),
+    ];
+    const prefiltered = records.filter((r) => r.sessionId === "S1");
+    expect(buildReviewDigest(prefiltered, aggregateReviews(prefiltered), session("S1")).openTotal).toBe(1);
+    expect(build(records, session("S1")).openTotal).toBe(0);
+    expect(build(records, session("S1")).resolvedTotal).toBe(1);
+  });
+
+  it("counts open by state, not by severity arrays", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "t", items: [reviewItem("c", "critical")] }),
+      reviewObserved({ sequence: 2, scope: "t", resolutionMarkers: [marker("c")] }),
+    ];
+    const digest = build(records, project);
+    expect(digest.openBySeverity.critical).toBe(0);
+    expect(digest.openTotal).toBe(0);
+    expect(digest.resolvedTotal).toBe(1);
+  });
+
+  it("orders by severity, reviewScope, observedAt desc, itemKey", () => {
+    const named = (key: string, severity: ReviewItem["severity"]) => reviewItem(key, severity);
+    const records = [
+      reviewObserved({ sequence: 1, scope: "b", items: [named("c2", "critical")] }),
+      reviewObserved({ sequence: 2, scope: "a", items: [named("c1", "critical")] }),
+      reviewObserved({ sequence: 3, scope: "a", items: [named("c0", "critical")] }),
+      reviewObserved({ sequence: 4, scope: "a", items: [named("n-b", "minor"), named("n-a", "minor")] }),
+      reviewObserved({ sequence: 5, scope: "a", items: [named("m1", "major")] }),
+    ];
+    const digest = build(records, project);
+    expect(digest.findings.map((f) => f.summary)).toEqual([
+      "summary of c0",
+      "summary of c1",
+      "summary of c2",
+      "summary of m1",
+      "summary of n-a",
+      "summary of n-b",
+    ]);
+  });
+
+  it("places findings without observedAt after dated ones", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "a", timestamp: "garbage", items: [reviewItem("x", "major")] }),
+      reviewObserved({ sequence: 2, scope: "a", items: [reviewItem("y", "major")] }),
+    ];
+    expect(build(records, project).findings.map((f) => f.summary)).toEqual([
+      "summary of y",
+      "summary of x",
+    ]);
+  });
+
+  it("caps findings at 100 and reports omittedFindings", () => {
+    const items = Array.from({ length: 130 }, (_, i) => reviewItem(`k-${String(i).padStart(3, "0")}`, "minor"));
+    const digest = build([reviewObserved({ sequence: 1, scope: "t", items })], project);
+    expect(digest.findings).toHaveLength(100);
+    expect(digest.omittedFindings).toBe(30);
+    expect(digest.openTotal).toBe(130);
+    expect(digest.findings[0]?.summary).toBe("summary of k-000");
+  });
+
+  it("caps project scopes at 20 ordered by open desc then name", () => {
+    const records = Array.from({ length: 25 }, (_, i) => {
+      const name = `scope-${String(i).padStart(2, "0")}`;
+      const items = i === 24 ? [reviewItem("p", "minor"), reviewItem("q", "minor")] : [reviewItem(`i-${i}`, "minor")];
+      return reviewObserved({ sequence: i + 1, scope: name, timestamp: "2026-07-15T00:00:01Z", items });
+    });
+    const digest = build(records, project);
+    expect(digest.scopes).toHaveLength(20);
+    expect(digest.omittedScopes).toBe(5);
+    expect(digest.scopes?.[0]).toEqual({ reviewScope: "scope-24", open: 2, resolved: 0 });
+    expect(digest.scopes?.[1]?.reviewScope).toBe("scope-00");
+    expect(digest.scopes?.[19]?.reviewScope).toBe("scope-18");
+  });
+
+  it("counts itemKeys appearing in more than one scope", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "a", items: [reviewItem("dup", "major"), reviewItem("solo", "minor")] }),
+      reviewObserved({ sequence: 2, scope: "b", items: [reviewItem("dup", "major")] }),
+    ];
+    expect(build(records, project).itemKeysInMultipleScopes).toBe(1);
+    expect(build(records, project).openTotal).toBe(3);
+  });
+
+  it.each([
+    [{ kind: "session", sessionId: "session-1" }, "CURRENT_SESSION"],
+    [{ kind: "project" }, "PROJECT_ALL"],
+  ] as const)("never exposes internal identifiers (%o -> %s)", (target, label) => {
+    const records = [
+      reviewObserved({
+        sequence: 1,
+        scope: "t",
+        items: [reviewItem("item-key-1", "major", { summary: "alpha finding" })],
+      }),
+      reviewObserved({ sequence: 2, scope: "t", resolutionMarkers: [marker("item-key-1")] }),
+      reviewObserved({
+        sequence: 3,
+        scope: "u",
+        items: [reviewItem("item-key-2", "minor", { summary: "beta finding" })],
+      }),
+    ];
+    const digest = buildReviewDigest(records, aggregateReviews(records), target);
+    expect(digest.scope).toBe(label);
+    expect(digest.findings).toHaveLength(1);
+    expect(JSON.stringify(digest)).not.toMatch(
+      /session-1|writer-1|item-key-|"ref"|evidenceId|sequence|"target"|sessionId/,
+    );
+  });
+
+  it("sanitizes reviewScope and falls back to UNAVAILABLE", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: `\u001b[2J${"s".repeat(200)}`, items: [reviewItem("a", "major")] }),
+      reviewObserved({ sequence: 2, scope: "\u001b", items: [reviewItem("b", "major")] }),
+    ];
+    const digest = build(records, project);
+    const scopes = digest.findings.map((f) => f.reviewScope);
+    expect(scopes).toContain(LOCATION_UNAVAILABLE);
+    for (const scope of scopes) expect(scope.length).toBeLessThanOrEqual(80);
+    expect(JSON.stringify(digest)).not.toContain("\\u001b");
+  });
+
+  it("keeps session and project latest observation times separate", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "a", sessionId: "S1", items: [reviewItem("x", "major")] }),
+      reviewObserved({ sequence: 5, scope: "b", sessionId: "S2", items: [reviewItem("y", "major")] }),
+    ];
+    const digest = build(records, session("S1"));
+    expect(digest.latestSessionObservedAt).toBe("2026-07-15T00:00:01.000Z");
+    expect(digest.latestProjectObservedAt).toBe("2026-07-15T00:00:05.000Z");
+    const projectDigest = build(records, project);
+    expect(projectDigest.latestSessionObservedAt).toBeUndefined();
+    expect(projectDigest.latestProjectObservedAt).toBe("2026-07-15T00:00:05.000Z");
+  });
+
+  it("reports undefined latest time when timestamps are unparsable or absent", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "a", timestamp: "garbage", items: [reviewItem("x", "major")] }),
+    ];
+    const digest = build(records, session("session-1"));
+    expect(digest.latestSessionObservedAt).toBeUndefined();
+    expect(digest.latestProjectObservedAt).toBeUndefined();
+    const other = build(records, session("nobody"));
+    expect(other.latestSessionObservedAt).toBeUndefined();
+  });
+
+  it("produces identical output for identical input", () => {
+    const records = [
+      reviewObserved({ sequence: 1, scope: "b", items: [reviewItem("x", "major"), reviewItem("y", "minor")] }),
+      reviewObserved({ sequence: 2, scope: "a", items: [reviewItem("z", "critical")] }),
+    ];
+    expect(build(records, project)).toStrictEqual(build(records, project));
+    expect(build(records, session("session-1"))).toStrictEqual(build(records, session("session-1")));
   });
 });
