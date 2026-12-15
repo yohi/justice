@@ -52,7 +52,7 @@ function harness(opts: { sessionGetThrows?: boolean; sessionGetError?: unknown; 
       register: async (d: unknown, handlers: { execute: RpcHandler }): Promise<{ dispose: () => Promise<void> }> => {
         // Other services (S4 / Model Manager) register their own RPC once session.hook exists; keep only Daily Advisory's.
         if ((d as { id?: unknown }).id !== ADVISORY_RPC_DEFINITION.id) return { dispose: async (): Promise<void> => undefined };
-        for (const name of ["justice-on", "justice-off", "justice-status", "justice-report", "justice-review"]) {
+        for (const name of ["justice-on", "justice-off", "justice-status", "justice-report", "justice-review", "justice-review-project", "justice-review-raw"]) {
           commands.set(name, {
             name,
             execute: async ({ sessionID }): Promise<void> => {

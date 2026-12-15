@@ -162,20 +162,25 @@ describe("Justice TUI plugin", () => {
     expect(JusticeV2TuiEntry.id).toBe("justice-daily-advisory-tui");
   });
 
-  it("registers the five slash commands in a global layer, with palette entries and no overlap", async () => {
+  it("registers the seven slash commands in a global layer, with palette entries and no overlap", async () => {
     const h = harness();
     await h.setup();
     expect(h.layer()?.mode).toBe("global");
     const cmds = h.layer()?.commands ?? [];
     expect(cmds.map((c) => c.slash?.name).sort()).toEqual([...ADVISORY_COMMAND_NAMES].sort());
-    expect(new Set(cmds.map((c) => c.id)).size).toBe(5);
+    expect(new Set(cmds.map((c) => c.id)).size).toBe(7);
+    expect(cmds).toHaveLength(7);
     for (const c of cmds) {
       expect(c.palette).toBe(true);
       expect(c.title).toBeTruthy();
     }
+    const titleOf = (name: string): string | undefined => cmds.find((c) => c.slash?.name === name)?.title;
+    expect(titleOf("justice-review")).toBe("Justice: Review digest (current session)");
+    expect(titleOf("justice-review-project")).toBe("Justice: Review digest (project)");
+    expect(titleOf("justice-review-raw")).toBe("Justice: Review raw (Project All, machine JSON, no descriptions)");
   });
 
-  it("adds the three S4 commands in a separate global layer and leaves the five Daily commands untouched", async () => {
+  it("adds the three S4 commands in a separate global layer and leaves the seven Daily commands untouched", async () => {
     const h = harness();
     await h.setup();
     expect(h.layers).toHaveLength(2);
@@ -201,7 +206,7 @@ describe("Justice TUI plugin", () => {
     expect(h.dialogs).toHaveLength(0);
   });
 
-  it.each(["justice-status", "justice-review", "justice-report"])(
+  it.each(["justice-status", "justice-review", "justice-review-project", "justice-review-raw", "justice-report"])(
     "%s shows the full server text in a Dialog",
     async (name) => {
       const h = harness();
@@ -267,7 +272,7 @@ describe("Justice TUI plugin", () => {
       expect(h.dialogs).toHaveLength(0);
     });
 
-    it.each(["justice-off", "justice-status", "justice-review", "justice-report"])(
+    it.each(["justice-off", "justice-status", "justice-review", "justice-review-project", "justice-review-raw", "justice-report"])(
       "%s creates no session and states there is no target",
       async (name) => {
         const h = harness({ route: home });
@@ -407,7 +412,7 @@ describe("Justice TUI plugin", () => {
         await run;
       });
 
-      it.each(["justice-off", "justice-status", "justice-review", "justice-report"] as const)(
+      it.each(["justice-off", "justice-status", "justice-review", "justice-review-project", "justice-review-raw", "justice-report"] as const)(
         "%s in the created session follows the existing exclusion while ON is pending",
         async (name) => {
           const rpc = pendingRpc();
