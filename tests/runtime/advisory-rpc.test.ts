@@ -6,6 +6,22 @@ import {
 } from "../../src/runtime/advisory-rpc";
 
 describe("parseAdvisoryRpcRequest", () => {
+  it("lists exactly the seven supported commands and accepts the new review commands", () => {
+    expect([...ADVISORY_COMMAND_NAMES]).toEqual([
+      "justice-on",
+      "justice-off",
+      "justice-status",
+      "justice-report",
+      "justice-review",
+      "justice-review-project",
+      "justice-review-raw",
+    ]);
+    for (const command of ["justice-review-project", "justice-review-raw"]) {
+      expect(parseAdvisoryRpcRequest({ command, sessionID: "s", directory: "/repo" })).not.toBeNull();
+    }
+    expect(parseAdvisoryRpcRequest({ command: "justice-review-other", sessionID: "s", directory: "/repo" })).toBeNull();
+  });
+
   it("accepts each supported command with a bounded session and directory", () => {
     for (const command of ADVISORY_COMMAND_NAMES) {
       const parsed = parseAdvisoryRpcRequest({

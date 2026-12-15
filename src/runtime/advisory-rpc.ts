@@ -17,6 +17,8 @@ export const ADVISORY_COMMAND_NAMES = [
   "justice-status",
   "justice-report",
   "justice-review",
+  "justice-review-project",
+  "justice-review-raw",
 ] as const;
 export type AdvisoryCommandName = (typeof ADVISORY_COMMAND_NAMES)[number];
 

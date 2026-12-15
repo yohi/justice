@@ -133,7 +133,9 @@ OpenCode V2 Native TUIで観測したい作業の前にOpt-inします。Server�
 | /justice-on | 観測Epoch開始・ベースライン取得 |
 | /justice-off | 観測停止 |
 | /justice-status | Session、ベースライン、独立したStrict Assurance状態 |
-| /justice-review | レビュー要約の閲覧 |
+| /justice-review | 現在Sessionに帰属する観測のレビューDigest |
+| /justice-review-project | Project全体のレビュー観測のDigest |
+| /justice-review-raw | 既存の集計JSON（互換表示） |
 | /justice-report | 読取り専用診断レポート |
 
 HomeではDaily ONのみ空Sessionの作成と遷移を行ってから有効化できます。最初のプロンプトは遷移・結果表示を待ってください。他のDailyコマンドはSessionが必要で、S4・Model ManagerはSessionを作成しません。
@@ -223,4 +225,27 @@ V1はTask補強、フィードバック、再試行・ループ助言、Wisdom�
 
 ## Review summary
 
-公開Tool justice_reviewはレビュー情報を読み取ります。V1は承認境界を通じたScope付き解決要求に対応しますが、V2には互換承認チャネルがなく拒否します。V2の/justice-reviewは読取り専用です。
+公開Tool justice_reviewはレビュー情報を読み取ります。V1は承認境界を通じたScope付き解決要求に対応しますが、V2には互換承認チャネルがなく拒否します。V2 TUIのレビューコマンドは読取り専用です。
+
+| コマンド | 役割 |
+| --- | --- |
+| /justice-review | 現在Sessionに直接帰属する観測のDigest（CURRENT_SESSION） |
+| /justice-review-project | Project全体のレビュー観測のDigest（PROJECT_ALL）。Scope別のopen/resolved件数付き |
+| /justice-review-raw | 既存の集計JSON（Project All・機械可読）。Findingの説明は含みません |
+
+Digestは、state・open/resolved件数・`shown=`・コマンド案内をFindingより前に表示します。FindingにはダイアログのNextで到達します。要約は複数ページにまたがる場合があります。
+
+Digestの読み方:
+
+- Current Sessionへの帰属は、レビュー項目を最後に観測した記録のSessionです。現在のTaskや親子Sessionは網羅しません。Findingが0件でも問題がないことを意味しません。
+- `state`は次のいずれかです。
+  - NO_PROJECT_REVIEW_RECORDS: Projectにレビュー観測がなく、Findingの有無は不明です。
+  - NO_SESSION_ATTRIBUTED_OBSERVATION: このSessionに直接帰属する観測がなく、帰属は不明で観測範囲は限定的です。
+  - SESSION_OBSERVED_NO_OPEN: このSessionに帰属する観測にopenなFindingはありません。
+  - PROJECT_OBSERVED_NO_OPEN: 観測されたProjectのレビュー記録にopenなFindingはありません。
+  - OPEN_FINDINGS_PRESENT: openなFindingを重大度順に列挙します。
+- ログ読取りに失敗した場合は固定文言のLOG_READ_FAILEDを表示し、Findingの有無は不明です。ログ行にはrecords_returned、integrity（VIOLATION_OBSERVED／NO_VIOLATION_OBSERVED／UNKNOWN）、completeness（PARTIAL／UNKNOWN）を表示し、読取りの完全性は確認済みとしません。返却件数が0でも記録が存在しないとは限りません。ログスナップショットで整合性違反を観測した場合はPARTIALと表示します。
+- 上限: Findingは100件、Scopeは20件まで表示し、残りは`omitted=`で示します。説明・場所の文字列は200・120文字で切り詰めます。Scopeは内部のSession・Call・Task IDを出さないため、digestごとの不透明なラベル（`Scope 1`、`Scope 2`…）で表示します。ラベルは同一digest内でのみ対応し、digest間で安定せず、識別子ではありません。
+- /justice-review-rawは互換経路で、説明を含みません。
+
+Digestは観測したレビューログの診断であり、正式な判定・認可ではありません。Findingがあっても、それだけで修正・停止・追加レビューは要求されません。

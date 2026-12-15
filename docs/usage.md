@@ -130,7 +130,9 @@ Opt in before the work to observe in OpenCode V2 native TUI. The server retains 
 | /justice-on | Start a new observation epoch and capture a baseline |
 | /justice-off | Stop observation |
 | /justice-status | Show session, baseline and separate Strict Assurance status |
-| /justice-review | Read review summary |
+| /justice-review | Review digest of observations attributed to the current session |
+| /justice-review-project | Review digest of all review observations in the project |
+| /justice-review-raw | Existing aggregate review JSON (compatibility view) |
 | /justice-report | Generate a read-only diagnostic report |
 
 At home only Daily ON may create an empty session and navigate to it before activation. Wait for the transition/result before the first prompt. Other Daily commands require a session; S4 and Model Manager never create one.
@@ -220,4 +222,27 @@ V1 also supports task enrichment, feedback, retry/loop guidance and wisdom. Just
 
 ## Review summary
 
-The public justice_review tool reads review information. V1 accepts an optional scoped resolution request through its approval boundary; V2 has no compatible approval channel and rejects it. The V2 TUI /justice-review command is read-only.
+The public justice_review tool reads review information. V1 accepts an optional scoped resolution request through its approval boundary; V2 has no compatible approval channel and rejects it. The V2 TUI review commands are read-only.
+
+| Command | Purpose |
+| --- | --- |
+| /justice-review | Digest of observations directly attributed to the current session (CURRENT_SESSION) |
+| /justice-review-project | Digest of all review observations in the project (PROJECT_ALL), with per-scope open/resolved counts |
+| /justice-review-raw | The existing aggregate JSON (Project All, machine-readable). It carries no finding descriptions |
+
+The digest shows its state, open/resolved counts, `shown=` and the command list before any finding. Use Next in the dialog to reach the findings; the summary may span more than one page.
+
+Reading the digest:
+
+- Current Session attribution is the session of the last record that observed a review item. The digest does not cover the current Task or parent/child sessions. Zero findings does not mean there are no problems.
+- `state` is one of the following.
+  - NO_PROJECT_REVIEW_RECORDS: no review observation exists in the project; whether findings exist is unknown.
+  - NO_SESSION_ATTRIBUTED_OBSERVATION: nothing is directly attributed to this session; attribution is unknown and the observation range is limited.
+  - SESSION_OBSERVED_NO_OPEN: no open finding among the observations attributed to this session.
+  - PROJECT_OBSERVED_NO_OPEN: no open finding among the observed project review records.
+  - OPEN_FINDINGS_PRESENT: open findings are listed by severity.
+- A log read failure shows LOG_READ_FAILED with fixed text; whether findings exist is then unknown. The log line shows records_returned, integrity=VIOLATION_OBSERVED, NO_VIOLATION_OBSERVED or UNKNOWN, and completeness=PARTIAL or UNKNOWN; read completeness is never confirmed, and zero returned records does not mean none exist. Integrity violations observed in the log snapshot are shown as PARTIAL.
+- Limits: at most 100 findings and 20 scopes are shown (the rest are reported as `omitted=`). Summary and location text are truncated to 200 and 120 characters. Review scopes are shown as opaque per-digest labels (`Scope 1`, `Scope 2`, ...) so that internal Session, Call and Task identifiers never appear; labels are only consistent within one digest, are not stable across digests and are not an identity.
+- /justice-review-raw is the compatibility path and has no descriptions.
+
+The digest is a diagnostic of observed review logs, not a formal verdict or authorization. A finding does not by itself require a fix, a stop or another review.

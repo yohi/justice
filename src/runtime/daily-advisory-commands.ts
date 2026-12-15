@@ -42,6 +42,8 @@ import {
 
 export { ADVISORY_COMMAND_NAMES } from "./advisory-rpc";
 
+export type ReviewSummaryView = "session" | "project" | "raw";
+
 export type AdvisoryStrictState = "OFF" | "READY" | "UNAVAILABLE";
 
 export type AdvisoryCommandDeps = Readonly<{
@@ -52,7 +54,7 @@ export type AdvisoryCommandDeps = Readonly<{
   /** True only if the Host knows this session (within this plugin's location). */
   sessionExists: (sessionId: string) => Promise<boolean>;
   version: string;
-  reviewSummary: (sessionId: string) => Promise<string>;
+  reviewSummary: (sessionId: string, view: ReviewSummaryView) => Promise<string>;
   strictState: AdvisoryStrictState;
   /** Observation identity for diagnostics; defaults to the module identity. */
   identity?: ObservationIdentity;
@@ -464,7 +466,9 @@ export async function registerAdvisoryService(
         reportObservation,
       );
     },
-    "justice-review": async (sessionId) => deps.reviewSummary(sessionId),
+    "justice-review": async (sessionId) => deps.reviewSummary(sessionId, "session"),
+    "justice-review-project": async (sessionId) => deps.reviewSummary(sessionId, "project"),
+    "justice-review-raw": async (sessionId) => deps.reviewSummary(sessionId, "raw"),
   };
 
   const handlers: ReadonlyMap<

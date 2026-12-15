@@ -131,8 +131,19 @@ const COMMANDS: Readonly<
     presentation: "dialog",
   },
   "justice-review": {
-    title: "Justice: Review summary",
-    description: "Show the Justice review summary (read-only)",
+    title: "Justice: Review digest (current session)",
+    description:
+      "Show the review digest for observations directly attributed to this session (read-only, advisory only)",
+    presentation: "dialog",
+  },
+  "justice-review-project": {
+    title: "Justice: Review digest (project)",
+    description: "Show the review digest for all review observations in this project (read-only, advisory only)",
+    presentation: "dialog",
+  },
+  "justice-review-raw": {
+    title: "Justice: Review raw (Project All, machine JSON, no descriptions)",
+    description: "Show the existing aggregate review JSON (read-only, compatibility view)",
     presentation: "dialog",
   },
   "justice-report": {
@@ -149,6 +160,10 @@ const NO_TARGET_TEXT: Readonly<Record<Exclude<AdvisoryCommandName, "justice-on">
   "justice-status":
     "Justice: no target session. Status: OFF (no session is selected; nothing was created or observed).",
   "justice-review":
+    "Justice: no target session is selected. This says nothing about whether review records exist.",
+  "justice-review-project":
+    "Justice: no target session is selected. This says nothing about whether review records exist.",
+  "justice-review-raw":
     "Justice: no target session is selected. This says nothing about whether review records exist.",
   "justice-report":
     "Justice: no target session is selected, so nothing is observed. This says nothing about whether gaps exist.",

@@ -9,6 +9,8 @@ import {mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,describe,expect,it,vi} from 'vitest';
+import {REVIEW_DIGEST_LOG_READ_FAILED_TEXT} from '../../src/runtime/review-digest-view.js';
+import {executeJusticeReviewTool} from '../../src/runtime/justice-tools.js';
 import {createJusticeV2Plugin,type JusticeV2AdapterPort} from '../../src/opencode-v2-plugin.js';
 import type {DailyGitReadPort} from '../../src/runtime/daily-changeset.js';
 import {runDailyAdvisory,type DailyAdvisoryReport} from '../../src/runtime/daily-advisory.js';
@@ -965,7 +967,7 @@ describe('V2 wiring: opt-in Daily registration',()=>{
     },
   );
 
-  it('does not forward a review-read error as the session review summary',async()=>{
+  it.each(['justice-review-raw'] as const)('does not forward a review-read error as the %s summary',async(command)=>{
     const sdk=makeSdk();
     const rpc=installRpc(sdk);
     const adapter={
@@ -979,11 +981,94 @@ describe('V2 wiring: opt-in Daily registration',()=>{
     } as unknown as JusticeV2AdapterPort;
     const cleanup=await createJusticeV2Plugin({createAdapter:()=>adapter}).setup(sdk.context as never);
 
-    const shown=await rpc.call('justice-review','session-advisory');
+    const shown=await rpc.call(command,'session-advisory');
     expect(shown).toBe('Review summary unavailable.');
     expect(shown).not.toContain('/private/worktree');
     if(typeof cleanup!=='function')throw Error('cleanup missing');
     await cleanup();
+  });
+
+  describe('review digest commands (Issue #463)',()=>{
+    const CURRENT='session-advisory';
+    const OTHER='session-other-zzz';
+    const SESSION_HEAD='Justice review digest — scope=CURRENT_SESSION (observations directly attributed to this session only)';
+    const PROJECT_HEAD='Justice review digest — scope=PROJECT_ALL (all review observations in this project)';
+    const rec=(sequence:number,sessionId:string,scope:string,itemKey:string)=>({
+      schemaVersion:1,sequence,timestamp:'2026-07-15T00:00:01Z',agentId:'atlas',sessionId,writerId:'w1',
+      recordType:'observation',taskId:'task-1',kind:'review_observed',reviewScope:scope,
+      items:[{itemKey,evidenceId:itemKey,severity:'major',summary:`summary ${itemKey}`,location:'src/a.ts:1',status:'open'}],
+    });
+    const records=[rec(1,CURRENT,'scope-a','item-current'),rec(2,OTHER,'scope-b','item-other')];
+    const healthyLog=()=>({
+      readAll:async()=>records,
+      readAllWithIntegrity:async()=>({records,integrity:{hasIntegrityViolation:false}}),
+      getRotationHealth:()=>({consecutiveFailures:0,degraded:false,lastError:undefined}),
+      getLastReadIntegrity:()=>({hasIntegrityViolation:false}),
+      getLastSuccessfulWriteAt:()=>'2026-07-19T12:00:00.000Z',
+    });
+    const adapterWith=(log:unknown):JusticeV2AdapterPort=>({
+      ensureInitialized:async()=>undefined,
+      getJustice:()=>({getObservationHandler:()=>({getLogStore:()=>log})}),
+      log:async()=>undefined,
+    } as unknown as JusticeV2AdapterPort);
+    async function withAdapter<T>(adapter:JusticeV2AdapterPort,fn:(rpc:ReturnType<typeof installRpc>)=>Promise<T>):Promise<T>{
+      const sdk=makeSdk();
+      const rpc=installRpc(sdk);
+      const cleanup=await createJusticeV2Plugin({createAdapter:()=>adapter}).setup(sdk.context as never);
+      try{return await fn(rpc);}finally{if(typeof cleanup==='function')await cleanup();}
+    }
+
+    it('justice-review renders the CURRENT_SESSION digest with no raw refs or session ids',async()=>{
+      const text=await withAdapter(adapterWith(healthyLog()),rpc=>rpc.call('justice-review',CURRENT));
+      expect(text.split('\n')[0]).toBe(SESSION_HEAD);
+      expect(text).not.toContain('scope=PROJECT_ALL');
+      expect(text).toContain('summary item-current');
+      expect(text).not.toContain('summary item-other');
+      expect(text).not.toContain('"ref"');
+      expect(text).not.toContain('sha256');
+      expect(text).not.toContain(CURRENT);
+      expect(text).not.toContain(OTHER);
+    });
+
+    it('justice-review-project renders the PROJECT_ALL digest with no raw refs or session ids',async()=>{
+      const text=await withAdapter(adapterWith(healthyLog()),rpc=>rpc.call('justice-review-project',CURRENT));
+      expect(text.split('\n')[0]).toBe(PROJECT_HEAD);
+      expect(text).not.toContain('scope=CURRENT_SESSION');
+      expect(text).toContain('summary item-current');
+      expect(text).toContain('summary item-other');
+      expect(text).not.toContain('"ref"');
+      expect(text).not.toContain('sha256');
+      expect(text).not.toContain(CURRENT);
+      expect(text).not.toContain(OTHER);
+    });
+
+    it.each(['justice-review','justice-review-project'] as const)('%s returns the fixed LOG_READ_FAILED text on read failure',async(command)=>{
+      const failing={...healthyLog(),readAllWithIntegrity:async()=>{throw new Error('/private/worktree/.justice/log.jsonl');}};
+      const text=await withAdapter(adapterWith(failing),rpc=>rpc.call(command,CURRENT));
+      expect(text).toBe(REVIEW_DIGEST_LOG_READ_FAILED_TEXT);
+      expect(text.split('\n')[0]).toBe('Justice review digest — state=LOG_READ_FAILED');
+      expect(text).not.toContain('/private/worktree');
+    });
+
+    it('justice-review-raw equals executeJusticeReviewTool({args:{}}) for the same log',async()=>{
+      const log=healthyLog();
+      const result=await executeJusticeReviewTool({
+        logReader:log as never,args:{},requestApproval:async()=>undefined,log:()=>undefined,
+      } as never);
+      const expected=typeof result==='string'?result:result.output;
+      const text=await withAdapter(adapterWith(log),rpc=>rpc.call('justice-review-raw',CURRENT));
+      expect(text).toBe(expected);
+      expect(text).not.toBe('Review summary unavailable.');
+    });
+
+    it.each(['justice-review','justice-review-project','justice-review-raw'] as const)('%s reports UNAVAILABLE when Justice is not initialized',async(command)=>{
+      const sdk=makeSdk();
+      const rpc=installRpc(sdk);
+      const cleanup=await createJusticeV2Plugin({createAdapter:fakeAdapter}).setup(sdk.context as never);
+      expect(await rpc.call(command,CURRENT)).toBe('Justice review summary: UNAVAILABLE (Justice not initialized)');
+      if(typeof cleanup!=='function')throw Error('cleanup missing');
+      await cleanup();
+    });
   });
 
   it('OFF registers only the existing justice_review tool',async()=>{

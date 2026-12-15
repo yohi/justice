@@ -11,11 +11,13 @@ import {
   registerDailyAssurance,
   type DailyRuntimeResult,
 } from "./runtime/daily-superpowers";
+import { renderReviewDigestText } from "./runtime/review-digest-view";
 import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-adapter";
 import {
   registerAdvisoryService,
   type AdvisoryServiceContext,
   type AdvisoryStrictState,
+  type ReviewSummaryView,
 } from "./runtime/daily-advisory-commands";
 import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
@@ -283,10 +285,17 @@ async function registerDailyAdvisory(
         throw error;
       }
     },
-    reviewSummary: async (): Promise<string> => {
+    reviewSummary: async (sessionId: string, view: ReviewSummaryView): Promise<string> => {
       await adapter.ensureInitialized();
       const justice = adapter.getJustice();
       if (justice === null) return ADVISORY_REVIEW_UNAVAILABLE;
+      if (view !== "raw") {
+        return renderReviewDigestText({
+          logReader: justice.getObservationHandler().getLogStore(),
+          target: view === "session" ? { kind: "session", sessionId } : { kind: "project" },
+          log: adapter.log.bind(adapter),
+        });
+      }
       const result = await executeJusticeReviewTool({
         logReader: justice.getObservationHandler().getLogStore(),
         args: {},
