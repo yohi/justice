@@ -306,7 +306,7 @@ describe("renderReviewDigestText", () => {
     expect(project).toMatch(/^latest review observation: project=\S+$/mu);
     expect(project).not.toMatch(/session=/u);
     expect(project).toContain("scopes (open/resolved), up to 20:");
-    expect(project).toContain("  alpha: open=3 resolved=0");
+    expect(project).toContain("  Scope 1: open=3 resolved=0");
   });
 
   it("prints no-open states", async () => {
@@ -347,7 +347,7 @@ describe("renderReviewDigestText", () => {
     );
     const order = [...text.matchAll(/^\[(CRITICAL|MAJOR|MINOR)\] (.*)$/gmu)].map((m) => m[1]);
     expect(order).toEqual(["CRITICAL", "MAJOR", "MINOR"]);
-    expect(text).toContain("[CRITICAL] summary of c\n  location=src/example.ts:10 scope=t observed=2026-07-15T00:00:01.000Z");
+    expect(text).toContain("[CRITICAL] summary of c\n  location=src/example.ts:10 scope=Scope 1 observed=2026-07-15T00:00:01.000Z");
   });
 
   it("prints omitted and note lines when applicable", async () => {

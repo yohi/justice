@@ -245,7 +245,7 @@ Digestの読み方:
   - PROJECT_OBSERVED_NO_OPEN: 観測されたProjectのレビュー記録にopenなFindingはありません。
   - OPEN_FINDINGS_PRESENT: openなFindingを重大度順に列挙します。
 - ログ読取りに失敗した場合は固定文言のLOG_READ_FAILEDを表示し、Findingの有無は不明です。ログ行にはrecords_returned、integrity（VIOLATION_OBSERVED／NO_VIOLATION_OBSERVED／UNKNOWN）、completeness（PARTIAL／UNKNOWN）を表示し、読取りの完全性は確認済みとしません。返却件数が0でも記録が存在しないとは限りません。ログスナップショットで整合性違反を観測した場合はPARTIALと表示します。
-- 上限: Findingは100件、Scopeは20件まで表示し、残りは`omitted=`で示します。説明・場所・Scopeの文字列は200・120・80文字で切り詰めます。
+- 上限: Findingは100件、Scopeは20件まで表示し、残りは`omitted=`で示します。説明・場所の文字列は200・120文字で切り詰めます。Scopeは内部のSession・Call・Task IDを出さないため、digestごとの不透明なラベル（`Scope 1`、`Scope 2`…）で表示します。ラベルは同一digest内でのみ対応し、digest間で安定せず、識別子ではありません。
 - /justice-review-rawは互換経路で、説明を含みません。
 
 Digestは観測したレビューログの診断であり、正式な判定・認可ではありません。Findingがあっても、それだけで修正・停止・追加レビューは要求されません。

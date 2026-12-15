@@ -190,6 +190,13 @@ export function buildReviewDigest(
     for (const item of scopeSummary.open) all.push({ scope, item, open: true });
     for (const item of scopeSummary.resolved) all.push({ scope, item, open: false });
   }
+  // Opaque per-digest labels: internal scope ids (Session/Call/Task IDs) are never displayed.
+  // Computed from ALL scopes so display caps never change a label.
+  const scopeLabels = new Map<string, string>();
+  [...summary.byScope.keys()]
+    .sort(compareStrings)
+    .forEach((rawScope, i) => scopeLabels.set(rawScope, `Scope ${i + 1}`));
+  const labelOf = (rawScope: string): string => scopeLabels.get(rawScope) ?? LOCATION_UNAVAILABLE;
   const isSession = target.kind === "session";
   const attributed = isSession
     ? all.filter((entry) => entry.item.ref.sessionId === target.sessionId)
@@ -235,8 +242,7 @@ export function buildReviewDigest(
   const shown = described.slice(0, REVIEW_DIGEST_LIMITS.findings);
   const findings: ReviewDigestFinding[] = shown.map(({ entry, description }) => ({
     severity: entry.item.severity,
-    reviewScope:
-      sanitizeDisplayText(entry.scope, REVIEW_DIGEST_LIMITS.scopeChars) ?? LOCATION_UNAVAILABLE,
+    reviewScope: labelOf(entry.scope),
     summary: description.summary,
     location: description.location,
     observedAt: description.observedAt,
@@ -257,7 +263,7 @@ export function buildReviewDigest(
     );
     omittedScopes = Math.max(0, sorted.length - REVIEW_DIGEST_LIMITS.scopes);
     scopes = sorted.slice(0, REVIEW_DIGEST_LIMITS.scopes).map(([name, row]) => ({
-      reviewScope: sanitizeDisplayText(name, REVIEW_DIGEST_LIMITS.scopeChars) ?? LOCATION_UNAVAILABLE,
+      reviewScope: labelOf(name),
       open: row.open,
       resolved: row.resolved,
     }));

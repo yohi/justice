@@ -10,6 +10,8 @@ import {
   toDisplayTimestamp,
 } from "../../../src/core/v2/review-digest";
 import { aggregateReviews } from "../../../src/core/v2/review-aggregator";
+import { deriveReviewScope } from "../../../src/core/v2/review-scope";
+import { renderReviewDigestText } from "../../../src/runtime/review-digest-view";
 import type {
   ObservationRecord,
   ResolutionMarker,
@@ -372,7 +374,7 @@ describe("buildReviewDigest", () => {
     expect(digest.openBySeverity).toEqual({ critical: 1, major: 0, minor: 1 });
     expect(digest.findings[0]).toEqual({
       severity: "critical",
-      reviewScope: "t",
+      reviewScope: "Scope 1",
       summary: "summary of a",
       location: "src/example.ts:10",
       observedAt: "2026-07-15T00:00:01.000Z",
@@ -476,9 +478,9 @@ describe("buildReviewDigest", () => {
     const digest = build(records, project);
     expect(digest.scopes).toHaveLength(20);
     expect(digest.omittedScopes).toBe(5);
-    expect(digest.scopes?.[0]).toEqual({ reviewScope: "scope-24", open: 2, resolved: 0 });
-    expect(digest.scopes?.[1]?.reviewScope).toBe("scope-00");
-    expect(digest.scopes?.[19]?.reviewScope).toBe("scope-18");
+    expect(digest.scopes?.[0]).toEqual({ reviewScope: "Scope 25", open: 2, resolved: 0 });
+    expect(digest.scopes?.[1]?.reviewScope).toBe("Scope 1");
+    expect(digest.scopes?.[19]?.reviewScope).toBe("Scope 19");
   });
 
   it("counts itemKeys appearing in more than one scope", () => {
@@ -515,15 +517,14 @@ describe("buildReviewDigest", () => {
     );
   });
 
-  it("sanitizes reviewScope and falls back to UNAVAILABLE", () => {
+  it("shows opaque labels even for control-character and oversized raw scopes", () => {
     const records = [
       reviewObserved({ sequence: 1, scope: `\u001b[2J${"s".repeat(200)}`, items: [reviewItem("a", "major")] }),
       reviewObserved({ sequence: 2, scope: "\u001b", items: [reviewItem("b", "major")] }),
     ];
     const digest = build(records, project);
     const scopes = digest.findings.map((f) => f.reviewScope);
-    expect(scopes).toContain(LOCATION_UNAVAILABLE);
-    for (const scope of scopes) expect(scope.length).toBeLessThanOrEqual(80);
+    expect(scopes).toEqual(["Scope 1", "Scope 2"]);
     expect(JSON.stringify(digest)).not.toContain("\\u001b");
   });
 
@@ -558,5 +559,112 @@ describe("buildReviewDigest", () => {
     ];
     expect(build(records, project)).toStrictEqual(build(records, project));
     expect(build(records, session("session-1"))).toStrictEqual(build(records, session("session-1")));
+  });
+});
+
+describe("review digest scope labels (F-001: no internal identifiers)", () => {
+  const SESSION_ID = "synthetic-session-aaa";
+  const CALL_ID = "synthetic-call-111";
+  const TASK_ID = "synthetic-task-xyz";
+  const scopeCall = deriveReviewScope({ sessionId: SESSION_ID, callId: CALL_ID });
+  const scopeTool = deriveReviewScope({ sessionId: SESSION_ID, toolName: "synthetic-tool-name" });
+  const scopeTask = deriveReviewScope({ taskId: TASK_ID, sessionId: SESSION_ID });
+  const project = { kind: "project" } as const;
+  const marker = (itemKey: string): ResolutionMarker => ({ itemKey, resolution: "explicit_marker" });
+  const build = (records: readonly ObservationRecord[], target: Parameters<typeof buildReviewDigest>[2]) =>
+    buildReviewDigest(records, aggregateReviews(records), target);
+  const RAW = /synthetic-(session|call|task|tool)/;
+
+  async function renderText(records: readonly ObservationRecord[], target: Parameters<typeof buildReviewDigest>[2]) {
+    const logReader = {
+      readAllWithIntegrity: async () => ({ records, integrity: { hasIntegrityViolation: false } }),
+      readAll: async () => records,
+      getLastReadIntegrity: () => ({ hasIntegrityViolation: false }),
+      getRotationHealth: () => ({ consecutiveFailures: 0, degraded: false, lastError: undefined }),
+      getLastSuccessfulWriteAt: () => "2026-07-19T12:00:00.000Z",
+    } as unknown as Parameters<typeof renderReviewDigestText>[0]["logReader"];
+    return renderReviewDigestText({ logReader, target, now: () => "2026-07-20T00:00:00.000Z" });
+  }
+
+  const records = (): ObservationRecord[] => [
+    reviewObserved({ sequence: 1, scope: scopeCall, sessionId: SESSION_ID, items: [reviewItem("a", "critical")] }),
+    reviewObserved({ sequence: 2, scope: scopeTool, sessionId: SESSION_ID, items: [reviewItem("b", "major")] }),
+    reviewObserved({ sequence: 3, scope: scopeTask, sessionId: SESSION_ID, items: [reviewItem("c", "minor")] }),
+  ];
+
+  it("uses real deriveReviewScope output containing internal identifiers", () => {
+    expect(scopeCall).toContain(SESSION_ID);
+    expect(scopeCall).toContain(CALL_ID);
+    expect(scopeTool).toContain(SESSION_ID);
+    expect(scopeTask).toBe(TASK_ID);
+  });
+
+  it("Current Session digest and text expose no raw session/call/task ids", async () => {
+    const target = { kind: "session", sessionId: SESSION_ID } as const;
+    const digest = build(records(), target);
+    expect(digest.openTotal).toBe(3);
+    expect(digest.openBySeverity).toEqual({ critical: 1, major: 1, minor: 1 });
+    expect(digest.findings).toHaveLength(3);
+    expect(JSON.stringify(digest)).not.toMatch(RAW);
+    for (const f of digest.findings) expect(f.reviewScope).toMatch(/^Scope \d+$/);
+    const text = await renderText(records(), target);
+    expect(text).not.toMatch(RAW);
+    expect(text).toMatch(/scope=Scope \d+/);
+  });
+
+  it("Project All findings and scope rows use matching opaque labels without raw ids", async () => {
+    const digest = build(records(), project);
+    expect(JSON.stringify(digest)).not.toMatch(RAW);
+    const findingLabels = digest.findings.map((f) => f.reviewScope);
+    const rowLabels = (digest.scopes ?? []).map((r) => r.reviewScope);
+    expect(new Set(findingLabels).size).toBe(3);
+    expect(new Set(rowLabels).size).toBe(3);
+    for (const l of findingLabels) expect(rowLabels).toContain(l);
+    // raw order: scopeTask < scopeCall < scopeTool by string comparison
+    const order = [scopeCall, scopeTool, scopeTask].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const byItem = new Map(digest.findings.map((f) => [f.summary, f.reviewScope]));
+    const expectLabel = (scope: string, item: string) =>
+      expect(byItem.get(`summary of ${item}`)).toBe(`Scope ${order.indexOf(scope) + 1}`);
+    expectLabel(scopeCall, "a");
+    expectLabel(scopeTool, "b");
+    expectLabel(scopeTask, "c");
+    const text = await renderText(records(), project);
+    expect(text).not.toMatch(RAW);
+  });
+
+  it("labels stay stable when scopes beyond the display caps exist", () => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      reviewObserved({
+        sequence: i + 1,
+        scope: deriveReviewScope({ sessionId: SESSION_ID, callId: `synthetic-call-${String(i).padStart(2, "0")}` }),
+        sessionId: SESSION_ID,
+        timestamp: "2026-07-15T00:00:01Z",
+        items: [reviewItem(`i-${i}`, "minor")],
+      }),
+    );
+    const digest = build(many, project);
+    expect(digest.scopes).toHaveLength(20);
+    expect(digest.omittedScopes).toBe(5);
+    // all open=1, ties by raw scope: first displayed row is the smallest raw scope = Scope 1
+    expect(digest.scopes?.[0]?.reviewScope).toBe("Scope 1");
+    expect(digest.scopes?.[19]?.reviewScope).toBe("Scope 20");
+    const subset = build(many.slice(0, 20), project);
+    expect(subset.scopes?.map((r) => r.reviewScope)).toEqual(digest.scopes?.map((r) => r.reviewScope));
+    expect(JSON.stringify(digest)).not.toMatch(RAW);
+    // the 25th (largest raw) scope gets Scope 25 even though it is omitted from rows
+    const last = build([...many.slice(0, 24), ...many.slice(24)].reverse(), project);
+    expect(last.findings.find((f) => f.summary === "summary of i-24")?.reviewScope).toBe("Scope 25");
+  });
+
+  it("labels do not change resolution or attribution", () => {
+    const recs = [
+      reviewObserved({ sequence: 1, scope: scopeCall, sessionId: "synthetic-session-aaa", items: [reviewItem("k", "major")] }),
+      reviewObserved({ sequence: 2, scope: scopeCall, sessionId: "synthetic-session-bbb", resolutionMarkers: [marker("k")] }),
+    ];
+    const s1 = build(recs, { kind: "session", sessionId: "synthetic-session-aaa" });
+    expect(s1.openTotal).toBe(0);
+    expect(s1.resolvedTotal).toBe(1);
+    const p = build(recs, project);
+    expect(p.scopes).toEqual([{ reviewScope: "Scope 1", open: 0, resolved: 1 }]);
   });
 });

@@ -242,7 +242,7 @@ Reading the digest:
   - PROJECT_OBSERVED_NO_OPEN: no open finding among the observed project review records.
   - OPEN_FINDINGS_PRESENT: open findings are listed by severity.
 - A log read failure shows LOG_READ_FAILED with fixed text; whether findings exist is then unknown. The log line shows records_returned, integrity=VIOLATION_OBSERVED, NO_VIOLATION_OBSERVED or UNKNOWN, and completeness=PARTIAL or UNKNOWN; read completeness is never confirmed, and zero returned records does not mean none exist. Integrity violations observed in the log snapshot are shown as PARTIAL.
-- Limits: at most 100 findings and 20 scopes are shown (the rest are reported as `omitted=`). Summary, location and scope text are truncated to 200, 120 and 80 characters.
+- Limits: at most 100 findings and 20 scopes are shown (the rest are reported as `omitted=`). Summary and location text are truncated to 200 and 120 characters. Review scopes are shown as opaque per-digest labels (`Scope 1`, `Scope 2`, ...) so that internal Session, Call and Task identifiers never appear; labels are only consistent within one digest, are not stable across digests and are not an identity.
 - /justice-review-raw is the compatibility path and has no descriptions.
 
 The digest is a diagnostic of observed review logs, not a formal verdict or authorization. A finding does not by itself require a fix, a stop or another review.
