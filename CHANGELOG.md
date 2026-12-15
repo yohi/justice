@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## [6.10.0](https://github.com/yohi/justice/compare/v6.9.0...v6.10.0) (2026-12-15)
+
+
+### Features
+
+* **review:** /justice-review を Digest 化し project/raw コマンドを追加 ([2e9ded3](https://github.com/yohi/justice/commit/2e9ded357b79712017794178f27ba87b724afd17))
+* **review:** Current Session/Project の Review Digest Projection を追加 ([0eac8f9](https://github.com/yohi/justice/commit/0eac8f995a73a0cb2fc08e8f6c5b4a342f444d90))
+* **review:** Review Digest の表示サニタイズと説明取得を追加 ([0a99acd](https://github.com/yohi/justice/commit/0a99acdbacc3629e85d47034524d5b7a0613662c))
+* **review:** Review Digest の表示整形と単一スナップショット読取を追加 ([0f52b35](https://github.com/yohi/justice/commit/0f52b3502dbd9ede938b7cbccf13c608acf5acdf))
+* **review:** Review Digest（Current Session / Project All / Raw）を追加 ([297963d](https://github.com/yohi/justice/commit/297963db5f7854bfdb76a70db201bdd459cbdfe8))
+
+
+### Bug Fixes
+
+* **review:** Digest の健全性を取得不能時に OK としない ([9589be3](https://github.com/yohi/justice/commit/9589be3c185dce92d7b395c685d7366c93322fa9))
+* **review:** Finding 0件の Scope を Project 要約に含め、Session 対象の検証を強化 ([1d125e3](https://github.com/yohi/justice/commit/1d125e35f8fbae3a8589640db88694286fbef327))
+* **review:** prevent raw identifiers in digest scope labels ([0c3b824](https://github.com/yohi/justice/commit/0c3b824f0d8708d73a40869298e536e97ad0f3da))
+
 ## [6.9.0](https://github.com/yohi/justice/compare/v6.8.0...v6.9.0) (2026-12-14)
 
 
