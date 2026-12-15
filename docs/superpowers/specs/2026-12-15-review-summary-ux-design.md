@@ -17,7 +17,7 @@
 - `ReviewSummaryItem` は `itemKey` / `ref(agentId, sessionId, writerId, sequence, kind, evidenceId)` / `severity` のみで、説明を持たない。
 - 説明は保存済み: `ReviewItem.summary` / `location` は `record-builder.ts` で `redactAbsolutePaths` + `redactForPersistence` を通して永続化される。**ログ Schema 変更は不要。**
 - `aggregateReviews` の意味論: 状態は Review Scope ごと、`itemKey` 単位。`applyItemUpdates` が item の `ref` を最新の観測記録で上書きする。`resolveItem` は `status` のみ変え `item.ref` は変えない。つまり**解決マーカーを書いた Session は item の帰属にならない**。
-- Native Pager（`dialog-pager.ts`）は先頭 2 スペースの行を直前の行の続きとして同じブロックに保ち、1 ページ目から順に `Next` / `Close` で閲覧する。Host の選択 UI は使っておらず、現行の TUI は `alert` と `confirm` のみ。
+- Native Pager（`dialog-pager.ts`）は先頭 2 スペースの行を直前の行の続きとして 1 ブロックにまとめる。ブロックは 1 ページに収まる場合だけ同じページに保たれ、収まらない場合は分割される。1 ページ目から順に `Next` / `Close` で閲覧する。Host の選択 UI は使っておらず、現行の TUI は `alert` と `confirm` のみ。
 
 ## 3. ゴール / 非ゴール
 
@@ -66,7 +66,7 @@ Scope 切替の操作はコマンド分離（Owner 採択）に、要約画面�
 - Current Session は「現在 Session に直接帰属できる観測記録」を対象とする。Current Task や親子 Session 全体を網羅するとは保証しない。子 Session の帰属は推測しない。
 - レビュー担当 Agent が子 Session で記録を書く場合、Current Session の件数は 0 になりうる（**未検証**。実 Host での代表検証で確認する）。0 件は「現在 Task に問題がない」を意味せず、画面に明記する。
 - 暗黙の Project All への Fallback はしない。Current Session の要約では、Project 全体の Open 件数のうち現在 Session に帰属しない分を **件数のみ**開示し（「他 Session 帰属または帰属不明: Open N 件。`/justice-review-project` で確認」）、Finding の本文は出さない。
-- 観測状態（L-2）。Digest は次の状態コードのいずれか 1 つを 1 ページ目に表示する。いずれも現在 Task の正式 PASS・品質保証には昇格させない。
+- 観測状態（L-2）。Digest は次の状態コードのいずれか 1 つを要約の先頭（優先順位 1）に表示する。いずれも現在 Task の正式 PASS・品質保証には昇格させない。
 
   | 状態コード | 条件 | 表示の要旨 |
   | --- | --- | --- |
@@ -110,12 +110,12 @@ Scope 切替の操作はコマンド分離（Owner 採択）に、要約画面�
 
 1. Scope、観測状態、Open/Resolved 件数（重大度別を含む）
 2. 観測範囲・帰属の制約、`PARTIAL` 警告
-3. 表示件数・省略件数、関連コマンド、診断であることの注記
+3. 表示件数・省略件数、複数 Scope にまたがる itemKey の件数注記、関連コマンド、診断であることの注記
 4. ログ健全性、最新 Review 観測時刻
-5. Scope 別詳細（Project All のみ）、複数 Scope にまたがる itemKey の注記
+5. Scope 別詳細（Project All のみ）
 6. Open Finding 一覧
 
-既存の Pager を使う。すべての画面サイズで要約全体が 1 ページに収まることは保証しない。小さい画面ではページが分かれてもよいが、1〜4 は必ず 5・6 より前に出す。
+既存の Pager を変更せずに使う。1〜4 は必ず 5・6 より前の文字列位置に出す。ただし、どの画面サイズでも要約（1〜4）全体が 1 ページ目に収まることは保証しない。小さい画面では、要約が複数ページにまたがってもよい。
 
 要約の例（Current Session）:
 
@@ -139,11 +139,11 @@ Open 3 / Resolved 5 | Open: Critical 1, Major 0, Minor 2
   location=<location> scope=<reviewScope> observed=<timestamp>
 ```
 
-- 先頭 2 スペースの継続行により Pager が Finding を分割しない。既存 Native Pager をそのまま使い、新規検索 UI・独自 Pager・対話 Dialog は導入しない（L-3）。
+- Finding は「見出し行 + 先頭 2 スペースの継続行」の 1 ブロックとして出力する。既存 Pager（`dialog-pager.ts` の `paginateForDialog`）は、ブロック全体が 1 ページの予算に収まる場合に限り、そのブロックを同じページに保つ。収まらない場合は行の間で分割し、1 行がページより大きい場合は文字単位で分割する。したがって Finding が分割されないことは保証しない。既存 Native Pager をそのまま使い、新規検索 UI・独自 Pager・対話 Dialog は導入しない（L-3）。
 - 表示順（決定的、L-3）: 重大度（critical → major → minor）→ `reviewScope`（サニタイズ前の文字列のコードポイント昇順）→ 観測記録の `timestamp` 降順（新しいものが先）→ `itemKey` 昇順。
-- Finding の表示上限は 100 件。上の順序で先頭 100 件を表示する。1 ページ目には「Open 総数（省略前）」と「表示件数」を別の数値として示し、超過時は `表示省略: N 件（/justice-review-raw は集約 JSON のみで、説明は含まない）` を明記する。
+- Finding の表示上限は 100 件。上の順序で先頭 100 件を表示する。要約部分（優先順位 3）には「Open 総数（省略前）」と「表示件数」を別の数値として示し、超過時は `表示省略: N 件（/justice-review-raw は集約 JSON のみで、説明は含まない）` を明記する。
 - Project All の Scope 別要約は上限 20 Scope。Open 件数降順 → `reviewScope` 昇順で表示し、超過時は `他 N Scope 省略` を付ける。Scope 別要約の件数は省略前の値。
-- 同一 `itemKey` が複数 Scope に現れる場合は Scope ごとに別 Finding として扱い、1 ページ目に「同一 itemKey が複数 Scope に出現: N 件（独立 Finding とは限らない）」を表示する。重大度配列の件数を Open 件数と読み替えない（Open は状態から数える）。
+- 同一 `itemKey` が複数 Scope に現れる場合は Scope ごとに別 Finding として扱い、要約部分（優先順位 3。Scope 別詳細より前）に「同一 itemKey が複数 Scope に出現: N 件（独立 Finding とは限らない）」を表示する。重大度配列の件数を Open 件数と読み替えない（Open は状態から数える）。
 - Resolved 件数は件数のみ表示し、Resolved 本文は出さない。
 
 ## 10. 構成
@@ -173,11 +173,21 @@ Open 3 / Resolved 5 | Open: Critical 1, Major 0, Minor 2
 
   合成ログだけで実際の Session 帰属を PASS にしない。安全な隔離環境が使えない場合は `NOT_RUN` または `BLOCKED` とする。通常稼働の Host の停止・再起動・設定変更はしない。実 LLM Request が必要な検証（2・3・4）は、別途 Human Owner の承認を得てから行う。
 - ゲート: `bun run test` / `typecheck` / `lint` / `build` を devcontainer 内で実行する。
-- Typecheck の判定（F-005）: 実装開始前の HEAD と実装後の診断を、同じ環境・同じ依存関係で比較する。比較するのは TypeScript エラーコード・ファイル・診断内容（必要に応じて位置）で、総件数は補助指標とする。行番号の移動による見かけ上の差分は、新しい診断と区別する。判定は次のいずれかで報告する。
-  - `TYPECHECK_PASS`: エラー 0 件
-  - `NO_NEW_TYPECHECK_ERRORS`: 既存のエラーだけが残っている
-  - `NEW_TYPECHECK_ERRORS`: 新しい診断がある
-  - `BASELINE_UNAVAILABLE`: 開始時の診断を取得できなかった
+- Typecheck の判定（F-005）: 実装開始前の HEAD と実装後の診断を、同じ環境・同じ依存関係で比較する。比較するのは TypeScript エラーコード・ファイル・診断内容（必要に応じて位置）で、総件数は補助指標とする。行番号の移動による見かけ上の差分は、新しい診断と区別する。
+  - 実行状態（`typecheck_run`）と比較結果（`typecheck_comparison`）は別のフィールドで報告する。
+  - 実行状態は、base と after のそれぞれについて、終了コードと診断抽出の成否から判定する。前回の一時ファイルは再利用しない。区別する状態は次のとおり（詳細な条件と実行コマンドは実装計画の「実行前の準備」）。
+    - 正常終了で診断 0 件
+    - TypeScript 診断を伴う非ゼロ終了
+    - 起動不能
+    - 非ゼロ終了だが診断を抽出できない
+    - 抽出処理そのものの失敗
+    - 未実行
+  - 比較結果は次のいずれか。
+    - `TYPECHECK_PASS`: after が正常終了かつ診断 0 件の場合だけ
+    - `NO_NEW_TYPECHECK_ERRORS`: 有効な base と有効な after を比較でき、新しい診断がない場合だけ
+    - `NEW_TYPECHECK_ERRORS`: 新しい診断がある
+    - `BASELINE_UNAVAILABLE`: base が無効または未取得
+  - after の実行が不成立の場合は比較せず（`NOT_EVALUATED`）、Typecheck の検証は `BLOCKED` とする。PASS や `NO_NEW_TYPECHECK_ERRORS` とは報告しない。
 
   既存の無関係なエラーの修正は本 Issue の対象外とする。
 

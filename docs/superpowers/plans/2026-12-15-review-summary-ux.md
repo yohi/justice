@@ -26,7 +26,7 @@
 - 失敗時は fail-open にし、固定文言を返す（例外・パス・生のエラーを表示しない）。
 - 表示文言は英語の固定語彙とし、本計画のコピーを正とする。
 - 検証コマンドは devcontainer 内で root 実行する: `docker exec -u root -w /workspaces/justice <container> bun run test|typecheck|lint|build`。
-- Typecheck の判定は、開始 HEAD と実装後の診断の比較で行う（下の「実行前の準備」と Task 5 Step 2）。報告値は `TYPECHECK_PASS` / `NO_NEW_TYPECHECK_ERRORS` / `NEW_TYPECHECK_ERRORS` / `BASELINE_UNAVAILABLE` のいずれか。総件数は補助指標とし、既存エラーの修正は対象外とする。
+- Typecheck の判定は、開始 HEAD と実装後の診断の比較で行う（下の「実行前の準備」と Task 5 Step 2）。報告は、実行状態 `typecheck_run` と比較結果 `typecheck_comparison`（`TYPECHECK_PASS` / `NO_NEW_TYPECHECK_ERRORS` / `NEW_TYPECHECK_ERRORS` / `BASELINE_UNAVAILABLE`、または実装後の実行が不成立なら `NOT_EVALUATED` で検証は `BLOCKED`）に分ける。Typecheck を実行できていない状態を、エラー 0 件や検証成功として報告しない。総件数は補助指標とし、既存エラーの修正は対象外とする。
 - git 操作は host 側で行う。Commit は Human Owner の実装承認の範囲内でのみ行う。
 
 ## Review Focus
@@ -42,15 +42,39 @@
 ## 実行前の準備（Task 1 の前に 1 回）
 
 - [ ] 開始 HEAD を記録する（`git rev-parse HEAD`、host 側）。
-- [ ] Typecheck の基準を取得する。開始 HEAD のまま devcontainer 内で実行し、リポジトリ外に保存する。
+- [ ] Typecheck の基準を取得する。開始 HEAD のまま、devcontainer 内（root、bash）で次の関数を定義し、`tc_capture base` を実行する。結果はリポジトリ外に保存する。git は devcontainer 内で実行しない（HEAD は host 側で記録する）。
 
 ```bash
-bun run typecheck > /tmp/issue463-tc-base.raw 2>&1; \
-grep -E 'error TS[0-9]+' /tmp/issue463-tc-base.raw \
-  | sed -E 's/\(([0-9]+),([0-9]+)\)/(L,C)/' | sort > /tmp/issue463-tc-base.norm
+# $1 = base | after。前回の結果は最初に削除し、再利用しない。
+tc_capture() {
+  out="/tmp/issue463-tc-$1"
+  rm -f "$out".*
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$out.started"
+  bun run typecheck > "$out.raw" 2>&1; echo "$?" > "$out.exit"
+  grep -E '^[^ ].*\([0-9]+,[0-9]+\): error TS[0-9]+: ' "$out.raw" > "$out.diag"; echo "$?" > "$out.grep"
+  if [ "$(cat "$out.grep")" -le 1 ] \
+     && sed -E 's/\(([0-9]+),([0-9]+)\): /(L,C): /' "$out.diag" | sort > "$out.norm"; then
+    echo 0 > "$out.extract"
+  else
+    echo 1 > "$out.extract"
+  fi
+  wc -l < "$out.diag" | tr -d ' ' > "$out.count"
+}
 ```
 
-  取得できなかった場合は、Task 5 で `BASELINE_UNAVAILABLE` として報告する。
+実行状態（`typecheck_run`）は、次の表で判定する。今回の実行の結果であることは、開始時に旧ファイルを削除していることと、`.started` と `.exit` が存在することで確認する。
+
+| `typecheck_run` | 条件 | 比較に使えるか |
+| --- | --- | --- |
+| `RUN_OK_CLEAN` | `exit=0`、`grep=1`（診断 0 件）、`extract=0` | 使える |
+| `RUN_WITH_DIAGNOSTICS` | `exit≠0`、`grep=0`、`count>0`、`extract=0` | 使える |
+| `NOT_STARTED` | `.exit` がない、または `exit` が 126 か 127（起動不能） | 使えない |
+| `RUN_FAILED_UNPARSED` | `exit` が 0・126・127 以外で、`grep=1`（非ゼロ終了なのに診断を抽出できない） | 使えない |
+| `EXTRACTION_FAILED` | `grep≥2`、または `extract=1`（抽出処理そのものの失敗） | 使えない |
+| `RUN_INCONSISTENT` | `exit=0` なのに `count>0` | 使えない |
+| `NOT_RUN` | `tc_capture` を実行していない | 使えない |
+
+基準（base）が「使えない」状態であれば、Task 5 で `BASELINE_UNAVAILABLE` として報告する。
 
 ### Task 1: 表示文字列のサニタイズと Finding 説明の取得（core）
 
@@ -255,10 +279,13 @@ describe("buildReviewDigest", () => {
   it("caps findings at 100 and reports omittedFindings", ...); // open 130 → findings 100、omitted 30、openTotal 130
   it("caps project scopes at 20 ordered by open desc then name", ...); // 25 scopes → scopes 20、omittedScopes 5
   it("counts itemKeys appearing in more than one scope", ...);
-  it("never exposes session ids, writer ids, itemKeys or evidence refs", () => {
-    // session / project の両方の target で確認する
-    expect(JSON.stringify(digest)).not.toMatch(/session-1|writer-1|item-key-|"ref"|evidenceId|sequence/);
-    expect(digest.scope).toBe("CURRENT_SESSION");
+  it.each([
+    [{ kind: "session", sessionId: "session-1" }, "CURRENT_SESSION"],
+    [{ kind: "project" }, "PROJECT_ALL"],
+  ] as const)("never exposes internal identifiers (%o → %s)", (target, label) => {
+    const digest = buildReviewDigest(records, aggregateReviews(records), target);
+    expect(digest.scope).toBe(label);
+    expect(JSON.stringify(digest)).not.toMatch(/session-1|writer-1|item-key-|"ref"|evidenceId|sequence|"target"|sessionId/);
   });
   it("keeps session and project latest observation times separate", ...);
   // S1 は 00:00:01、S2 は 00:00:05 → target S1: latestSessionObservedAt "…01.000Z"、latestProjectObservedAt "…05.000Z"
@@ -345,6 +372,7 @@ other sessions or unattributed: open=<n> (see /justice-review-project)
 PARTIAL: the log snapshot has integrity violations; only the confirmed range is shown and it is not a complete observation.
 shown=<n> of open=<n>
 omitted=<n> (see /justice-review-raw for the aggregate JSON; it does not include descriptions)
+note: <n> itemKey(s) appear in more than one review scope (not necessarily independent findings)
 commands: /justice-review /justice-review-project /justice-review-raw
 This is a diagnostic of observed review logs, not a formal quality verdict or authorization. No action is required by this summary alone.
 log: records=<n> shards=<n> integrity=<OK|VIOLATION> rotation=<OK|DEGRADED|UNKNOWN> lastWrite=<iso|UNKNOWN>
@@ -353,7 +381,6 @@ latest review observation: project=<iso|UNKNOWN>
 scopes (open/resolved), up to 20:
   <scope>: open=<n> resolved=<n>
   ... <n> more scope(s) omitted
-note: <n> itemKey(s) appear in more than one review scope (not necessarily independent findings)
 ```
 
 状態ごとの `<state sentence>`:
@@ -366,7 +393,7 @@ note: <n> itemKey(s) appear in more than one review scope (not necessarily indep
 | `PROJECT_OBSERVED_NO_OPEN` | `No open finding in the observed review records. This is not a verdict that there are no problems.` |
 | `OPEN_FINDINGS_PRESENT` | `Open findings are listed below by severity. They do not by themselves require a fix, a stop or another review.` |
 
-Finding のブロック（要約の後。Critical → Major → Minor の順）:
+Finding のブロック（要約の後。Critical → Major → Minor の順）。既存 Pager は、ブロック全体が 1 ページの予算に収まる場合に限り同じページに保つ。収まらない場合は分割されることがあり、Pager は変更しない:
 
 ```text
 [CRITICAL] <summary>
@@ -411,8 +438,15 @@ it("places priority lines before scope details and findings", () => {
   // 30 scopes × 10 items（3 sessions、重大度混在）の合成ログ。project と session の両方
   const idx = (re: RegExp) => text.search(re);
   expect(idx(/^state=/mu)).toBeLessThan(idx(/^coverage:|^PARTIAL|^shown=/mu));
+  expect(idx(/^note: /mu)).toBeLessThan(idx(/^commands:/mu));   // itemKey 注記は要約部分（Scope 別詳細より前）
   expect(idx(/^commands:/mu)).toBeLessThan(idx(/^log:/mu));
   expect(idx(/^latest review observation:/mu)).toBeLessThan(idx(/^scopes |^\[(CRITICAL|MAJOR|MINOR)\]/mu));
+});
+it("keeps a finding block together when it fits the page budget", () => {
+  // 既存 Pager の契約どおり、収まる場合だけ同じページに保たれることを確認する（収まらない場合の分割は許容）
+  const pages = paginateForDialog(text, 100, 30);
+  // 合成 Finding は 2 行で 100×30 に収まるため、見出し行でページが終わらない
+  for (const page of pages) expect(page.trimEnd().split("\n").at(-1)).not.toMatch(/^\[(CRITICAL|MAJOR|MINOR)\]/u);
 });
 it.each([[100, 30], [80, 15], [60, 10]])("keeps state on the first page at budget %i×%i", (w, h) => {
   const pages = paginateForDialog(text, w, h);
@@ -494,8 +528,9 @@ TUI の `COMMANDS` に追加・変更する項目（presentation はすべて `"
 - `advisory-tui.test.ts`: 既存の `it.each([... "justice-review" ...])` 3 か所に新しい 2 名を追加する。登録コマンド一覧が 7 件で、title が上の表どおりであることを確認する。
 - `opencode-v2-advisory-wiring.test.ts:55`: ループ対象に 2 名を追加する。
 - `opencode-v2-daily-advisory.test.ts`（Server 経由で Mock 記録を使う）:
-  - `justice-review` の応答が `scope=CURRENT_SESSION` で始まり、`"ref"` / `sha256` / 他 Session の ID を含まないこと。
-  - `justice-review-project` の応答が `scope=PROJECT_ALL` を含むこと。
+  - `justice-review`（Session のテスト）: 応答の 1 行目が Task 3 の固定コピー `Justice review digest — scope=CURRENT_SESSION (observations directly attributed to this session only)` と完全に一致すること。`scope=PROJECT_ALL` を含まないこと。`"ref"` / `sha256` / 現在 Session と他 Session の ID を含まないこと。
+  - `justice-review-project`（Project のテスト）: 応答の 1 行目が `Justice review digest — scope=PROJECT_ALL (all review observations in this project)` と完全に一致すること。`scope=CURRENT_SESSION` を含まないこと。`"ref"` / `sha256` / Session ID を含まないこと。
+  - 読取失敗時は、両コマンドとも `REVIEW_DIGEST_LOG_READ_FAILED_TEXT` と完全に一致すること（1 行目は `Justice review digest — state=LOG_READ_FAILED`）。
   - `justice-review-raw` の応答が、同じ記録に対する `executeJusticeReviewTool({ args: {} })` の出力と完全に一致すること。
   - Justice が未初期化のときは 3 コマンドとも `ADVISORY_REVIEW_UNAVAILABLE` を返すこと。
 
@@ -563,21 +598,21 @@ Expected: test・lint・build は 0 errors。件数と出力の要約を報告�
 Typecheck（F-005）: 「実行前の準備」と同じ環境・同じ依存関係で実行し、基準と比較する。
 
 ```bash
-bun run typecheck > /tmp/issue463-tc-after.raw 2>&1; \
-grep -E 'error TS[0-9]+' /tmp/issue463-tc-after.raw \
-  | sed -E 's/\(([0-9]+),([0-9]+)\)/(L,C)/' | sort > /tmp/issue463-tc-after.norm
+tc_capture after   # 「実行前の準備」で定義した関数
+# 比較は base と after の両方の typecheck_run が「使える」場合だけ行う
 comm -13 /tmp/issue463-tc-base.norm /tmp/issue463-tc-after.norm   # 新しい診断
 comm -23 /tmp/issue463-tc-base.norm /tmp/issue463-tc-after.norm   # 消えた診断
 ```
 
-- 比較のキーは「ファイル・エラーコード・診断内容」で、行と列は `(L,C)` に正規化している。正規化後に一致するものは、行番号の移動による見かけ上の差分として扱う。
-- 新しい診断が出た場合は、raw 出力の位置で内容を確認する。正規化後に重複する診断は、件数（`sort | uniq -c`）も比較する。
-- 判定:
-  - `TYPECHECK_PASS`: 実装後のエラーが 0 件
-  - `NO_NEW_TYPECHECK_ERRORS`: 新しい診断が 0 件で、既存のエラーが残っている
-  - `NEW_TYPECHECK_ERRORS`: 新しい診断がある。Task の不備として修正する
-  - `BASELINE_UNAVAILABLE`: 基準がない
-- 総件数は補助指標として併記する。既存エラーの修正はしない。
+- 比較のキーは「ファイル・エラーコード・診断内容」で、行と列は `(L,C)` に正規化している。正規化後に一致するものは、行番号の移動による見かけ上の差分として扱う。`sort` は重複を残し、`comm` は重複を件数込みで比較する。新しい診断が出た場合は、raw 出力の位置で内容を確認する。
+- 報告では、実行状態の `typecheck_run`（base と after）と、比較結果の `typecheck_comparison` を別のフィールドに分ける。
+- `typecheck_comparison` は、次の順に最初に当たったものとする。
+  1. after が「使えない」状態 → `NOT_EVALUATED`。Typecheck の検証は `BLOCKED`（検証失敗）とし、`TYPECHECK_PASS` や `NO_NEW_TYPECHECK_ERRORS` にはしない。
+  2. after が `RUN_OK_CLEAN` → `TYPECHECK_PASS`（正常終了かつ診断 0 件の場合だけ）。
+  3. base が「使えない」状態 → `BASELINE_UNAVAILABLE`。
+  4. `comm -13` が空でない → `NEW_TYPECHECK_ERRORS`（Task の不備として修正する）。
+  5. それ以外 → `NO_NEW_TYPECHECK_ERRORS`（有効な base と有効な after を比較できた場合だけ）。
+- 総件数（`.count`）は補助指標として併記する。既存エラーの修正はしない。
 
 - [ ] **Step 3: 隔離 Native TUI で代表検証する**
 
@@ -593,7 +628,7 @@ comm -23 /tmp/issue463-tc-base.norm /tmp/issue463-tc-after.norm   # 消えた診
   | E4 Current Session への帰属の成立 | E2 の記録が現在 Session に帰属し、`/justice-review` に表示されること | 必要 |
 
   E1 で確認する項目:
-  1. `/justice-review` の 1 ページ目に state・件数・`shown=`・コマンド案内があり、`Next` で Finding に到達できる。
+  1. `/justice-review` で、要約（state・件数・`shown=`・コマンド案内）が Finding より前に表示され、`Next` で Finding に到達できる。実 Host の画面サイズで要約が何ページにまたがったかを記録する（1 ページに収まることは要件にしない）。
   2. `/justice-review-project` に Scope 別要約が出る。
   3. `/justice-review-raw` が従来の JSON を表示する。
   4. Session 未選択時に No-target 文言が出る。
