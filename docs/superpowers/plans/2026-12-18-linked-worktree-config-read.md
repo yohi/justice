@@ -12,9 +12,10 @@
 
 ## Global Constraints
 
-- Normal repository path (`realpath(project.directory) === realpath(project.canonical)`): decisions, order and failure conditions identical to current `verifyProjectRoot()`; every existing test passes unmodified except the case labels named in Task 2/Task 7.
+- Normal repository path (`realpath(project.directory) === realpath(project.canonical)`): decisions, order and failure conditions identical to current `verifyProjectRoot()`. Existing tests keep every expected `kind`, `reason` and state. The only edits allowed are: the root-tag additions listed in Task 2 Step 2 (Table E); the line-count updates listed in Task 6 Step 1 (Table D); and the case labels named in Task 2 and Task 7.
 - Linked path accepts only the seven conditions of spec §5.3; bare-repository-derived and prunable worktrees are `UNVERIFIED`.
-- Fail closed: on any verification failure both layers return `unavailable` / `ROOT_UNVERIFIED`; no read of either config file happens; no implicit Global fallback; no main-repository Project inheritance; no ancestor search.
+- Fail closed, per scope (spec §6.1): each `read(scope)` verifies the root independently. A scope whose verification fails reads no config file and returns `unavailable` / `ROOT_UNVERIFIED`. A pair with any `unavailable` layer is never adopted. There is no implicit Global fallback, no main-repository Project inheritance and no ancestor search. A config file already read by an earlier scope of the same pair is discarded, not adopted. Per the Owner decision of 2026-12-18, a pair-wide read prohibition is not required and the port is not redesigned.
+- Root tag ≠ reason (spec §6.1 table): the tag is the outcome of root verification only. Existing reasons are unchanged; in particular, a verified root with an undeterminable Global directory stays `ROOT_UNVERIFIED` with tag `MAIN`/`LINKED_WORKTREE`. An exception before any verification outcome stays `READ_UNAVAILABLE` with no tag.
 - Project layer of a linked worktree = `<realpath(project.directory)>/.opencode/justice.jsonc`. Verified absence there means Global-only (existing contract).
 - Display vocabulary (spec §6.1): `MAIN`, `LINKED_WORKTREE`, `UNVERIFIED` = verification performed with that result; `UNKNOWN` = no attributable result. Never derive a value from anything but the read the output is based on. No STATUS-only verification.
 - Pair rule for one Global+Project read: any `UNVERIFIED` → `UNVERIFIED`; both carry the same kind → that kind; otherwise → `UNKNOWN`.
@@ -34,6 +35,7 @@
 - Two concurrent reads on the shared S4 port (STATUS while ON is loading): each output shows its own read's status, never the other's → Task 4 test `current and snapshot statuses come from their own reads`.
 - A worktree nested inside the main repository (`.worktrees/x`) while the session directory is the main repository root: the session belongs to the main repository and must resolve `MAIN`, not inherit the nested worktree → Task 7 real-fs test `main root session next to a nested worktree is MAIN`.
 - Delegation diagnostics after the aggregation turns `NOT_VERIFIABLE` or the session is evicted: `delegation.projectRoot` must become `UNKNOWN`, not keep a stale value → Task 6 test `projectRoot is UNKNOWN after eviction and after NOT_VERIFIABLE`.
+- A Host started without a usable HOME/XDG base in a valid repository: S4 ON fails as today. The response must say `projectRoot=MAIN` (the root was verified) and must not claim `UNVERIFIED`. The Model Manager must not say "The project root could not be verified." → Task 2 test `verified root with undeterminable Global directory keeps ROOT_UNVERIFIED and tags MAIN`, Task 4 test `ON failure from an undeterminable Global directory says projectRoot=MAIN`, Task 5 test `ROOT_UNVERIFIED with a verified tag shows the Global directory message`.
 
 ---
 
@@ -113,9 +115,21 @@ Expected: PASS
 - Produces:
   - `type RootVerification = Readonly<{ ok: true; root: string; kind: ProjectRootKind }> | Readonly<{ ok: false }>`
   - `ReadResult` variants each accept an optional `root?: VerifiedRootTag` (readonly). Existing producers that omit it stay valid.
-  - Node port: every result of `read()` carries `root`. `ROOT_UNVERIFIED` results carry `"UNVERIFIED"`. Results after a successful verification carry its `kind`, including `absent`, `present`, `READ_UNAVAILABLE` and `LIMIT_EXCEEDED`. The outer catch in `read()` attaches the kind if verification already completed, and omits `root` otherwise.
+  - Node port tags results exactly as in spec §6.1. The tag is the verification outcome and is independent of the reason:
 
-- [ ] **Step 1: Extend the `memFs` test helper** so that `readFile(root, rel)` returns per-path content from an optional `contents: Record<string, string>` map (keyed by `${root}/${rel}`), and falls back to the current `{ "schemaVersion": 1 }` bytes. Add a fixture builder `linkedNodes({ relative?: boolean, nested?: boolean })` producing main repo `/repo` (`/repo/.git` dir, `/repo/.git/worktrees/wt` dir) and worktree `/wt` (or `/repo/.worktrees/wt` when `nested`) with `.git` file, `commondir` (`../..`) and `gitdir` contents in absolute or relative form.
+    | Case | Result | `root` |
+    | --- | --- | --- |
+    | verification failed | `unavailable` / `ROOT_UNVERIFIED` | `"UNVERIFIED"` |
+    | verified, Global directory undeterminable (`scope === "global"`) | `unavailable` / `ROOT_UNVERIFIED` (unchanged) | verified `kind` |
+    | verified, then `absent` / `present` / `READ_UNAVAILABLE` / `LIMIT_EXCEEDED` | unchanged | verified `kind` |
+    | exception before a verification outcome exists | `unavailable` / `READ_UNAVAILABLE` (unchanged) | omitted |
+
+    The outer catch in `read()` attaches the kind only if verification already completed.
+
+- [ ] **Step 1: Extend the `memFs` test helper.**
+  - `readFile(root, rel)` returns per-path content from an optional `contents: Record<string, string>` map (keyed by `${root}/${rel}`), and falls back to the current `{ "schemaVersion": 1 }` bytes.
+  - Add `configReads(reads: string[]): string[]`, which returns the entries ending in `/justice.jsonc`. Git metadata reads (`.git`, `commondir`, `gitdir`) are part of verification; they are never counted as config reads.
+  - Add a fixture builder `linkedNodes({ relative?: boolean, nested?: boolean })`. It produces the main repo `/repo` (`/repo/.git` dir, `/repo/.git/worktrees/wt` dir) and the worktree `/wt` (or `/repo/.worktrees/wt` when `nested`), with the `.git` file, `commondir` (`../..`) and `gitdir` contents in absolute or relative form.
 
 - [ ] **Step 2: Write the failing tests** (in `describe("Location / project root verification")`)
 
@@ -148,10 +162,37 @@ it("node port tags every result with its own verification", async () => {
   const bad = createNodeConfigReadPort({ location: location({ directory: "/other" }), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes) });
   expect(await bad.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" });
 });
-it("an unverified linked worktree reads no file at all", async () => { /* forged case; reads === [] for both scopes */ });
+it("an unverified linked worktree reads no configuration file", async () => {
+  // forged case: both scopes return ROOT_UNVERIFIED / UNVERIFIED; configReads(reads) === [];
+  // Git metadata reads are allowed and asserted separately (reads contains "/forged/.git")
+});
+it("verified root with undeterminable Global directory keeps ROOT_UNVERIFIED and tags MAIN", async () => {
+  const port = createNodeConfigReadPort({ location: location(), env: {}, ops: memFs(verifiedNodes, {}, reads) });
+  expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "MAIN" });
+  expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
+  expect(configReads(reads)).toEqual([]);
+  // the same with linkedNodes({}) → root: "LINKED_WORKTREE"
+});
+it("an exception before any verification outcome is READ_UNAVAILABLE without a tag", async () => {
+  const throwing = { get workspaceID(): never { throw new Error("boom"); }, directory: "/repo", project: { id: "p", directory: "/repo", canonical: "/repo" } };
+  const port = createNodeConfigReadPort({ location: throwing, env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes) });
+  expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+});
 ```
 
-Also update the existing `rejects_unverified_project_root` case labels `"separate worktree (directory != canonical)"` → `"worktree without admin metadata"`. Update the existing `toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED" })` expectations to include `root: "UNVERIFIED"`. Do not change any other existing assertion.
+**Table E — existing exact-equality assertions that get the tag appended** (line numbers at master `76cec634`). Keep each expected `kind`/`reason`/`ok`/`root` path exactly as it is; only add the tag field:
+
+| File:line | Existing expectation | Append |
+| --- | --- | --- |
+| `tests/unit/s4-model-config-runtime.test.ts:317`, `:318` | `{ ok: true, root: "/repo" }` | `kind: "MAIN"` |
+| `…runtime.test.ts:343`, `:344` | `{ kind: "unavailable", reason: "ROOT_UNVERIFIED" }` | `root: "UNVERIFIED"` |
+| `…runtime.test.ts:366`, `:367`, `:369`, `:399`, `:427` | `{ kind: "absent" }` | `root: "MAIN"` |
+| `…runtime.test.ts:378` | `LIMIT_EXCEEDED` | `root: "MAIN"` |
+| `…runtime.test.ts:381`, `:383`, `:386` | `READ_UNAVAILABLE` | `root: "MAIN"` |
+| `…runtime.test.ts:394` (constant `UNAVAILABLE`, used at `:403`, `:408`, `:413`, `:415`) | `READ_UNAVAILABLE` | `root: "MAIN"` |
+| `tests/real-fs/s4-model-config-activation.test.ts:122`, `:123`, `:133`, `:134`, `:160`, `:176` | `absent` / `READ_UNAVAILABLE` / `LIMIT_EXCEEDED` | `root: "MAIN"` |
+
+The existing `reads` assertions (`…runtime.test.ts:364`, `:379`, `:387`) stay unchanged, because the main path reads no Git metadata. Also rename the `rejects_unverified_project_root` case label `"separate worktree (directory != canonical)"` → `"worktree without admin metadata"`. If another exact-equality assertion on a Node-port result fails, append only the tag the spec §6.1 table defines and list the line in the task report. Change nothing else.
 
 - [ ] **Step 3: Run to verify they fail**
 Run: `bun run vitest run tests/unit/s4-model-config-runtime.test.ts`
@@ -161,16 +202,16 @@ Expected: FAIL on the new tests only.
   - Read the files with `ops.readFile(P, ".git", GITFILE_MAX_BYTES)`, `ops.readFile(A, "commondir", ADMIN_MAX_BYTES)` and `ops.readFile(A, "gitdir", ADMIN_MAX_BYTES)`. Resolve relative pointers with `path.resolve(base, pointer)`, where the base is `P` for `.git` and `A` for the admin files.
   - Check the admin location with `dirname(A) === join(G, "worktrees")`.
   - Check the back-link with `resolve(A, gitdirLine) === join(P, ".git")`.
-  - Any exception returns `false`.
+  - Any exception inside the verification returns `false`, which produces the `ROOT_UNVERIFIED` / `UNVERIFIED` result.
   - Update the doc comment to state that the check is structural consistency, not authenticity.
-  - In `createNodeConfigReadPort`, attach `root` as specified in Interfaces.
+  - In `createNodeConfigReadPort`, attach `root` per the Interfaces table: keep the verification result in a local variable before the Global-directory check, and attach it in every later return and in the outer catch.
 
 - [ ] **Step 5: Run to verify they pass**
-Run: `bun run vitest run tests/unit/s4-model-config-runtime.test.ts tests/unit/s4-model-config-loader.test.ts`
-Expected: PASS
+Run: `bun run vitest run tests/unit/s4-model-config-runtime.test.ts tests/unit/s4-model-config-loader.test.ts` and `bun run test:integration tests/real-fs/s4-model-config-activation.test.ts`
+Expected: PASS (the Table E rows included)
 
 - [ ] **Step 6: Commit**
-`git commit -m "feat(s4): linked Worktree を Git 管理ファイルの相互照合で検証"` (stage the three files)
+`git commit -m "feat(s4): linked Worktree を Git 管理ファイルの相互照合で検証"` (stage the changed source and test files)
 
 ---
 
@@ -241,36 +282,57 @@ it("wrappers are unchanged", async () => { /* loadConfig(...) deep-equals loadCo
   - `ActivationResult = { ok: true; value: S4MultiInput } | { ok: false; reason: ActivationFailure; projectRoot?: ProjectRootStatus }`
   - `loadActivationInput` sets `configMeta.projectRoot` to the activation read's status. Every failure after the load step carries that `projectRoot`. A thrown load returns `CONTEXT_UNAVAILABLE` with `projectRoot: "UNKNOWN"`.
   - `S4ConfigRevisionView` variants accept `projectRoot?: ProjectRootStatus`; `readCurrentRevision` fills it from the same read.
-  - STATUS config block (new-format ON only): `Snapshot Project Root: <toProjectRootStatus(meta.projectRoot)>` (indented 2 spaces like the existing lines) after `Active Snapshot Revision`. When `current` is supplied: `Current Project Root: <toProjectRootStatus(current.projectRoot)>` (indented 2 spaces) immediately after `Current File Revision`.
+  - `renderS4Status(snapshot, version, current?: S4ConfigRevisionView, context: "ON" | "STATUS" = "ON")`. Call sites:
+    - the STATUS path in `statusResponse` passes `"STATUS"`;
+    - the ON success response and the OFF response keep the default `"ON"`;
+    - `formatS4Status` keeps the default `"ON"`, so its output changes only by the Snapshot line, and only for new-format snapshots.
+  - Config block line order (spec §7.1), for new-format snapshots only. Existing lines keep their exact text:
+    1. existing `Configuration` / `Profile` / `Profile Source` / `Active Snapshot Revision` / `Definition Sources`
+    2. **new** `Snapshot Project Root: <toProjectRootStatus(meta.projectRoot)>` (indented 2 spaces), in both contexts
+    3. existing `Current File Revision` / `Revision State` / `Note`, only when `current` is supplied (unchanged condition)
+    4. **new** `Current Project Root: <toProjectRootStatus(current?.projectRoot)>` (indented 2 spaces), only in context `"STATUS"` and always there. It is `UNKNOWN` when `current` is `undefined` (no revision dependency), or when the read threw (`readRevision` returns no `projectRoot`), or when the value is invalid.
+  - `statusResponse` performs no read besides the existing `currentConfigRevision` call.
+  - OFF, UNAVAILABLE and legacy outputs (STATUS and ON responses) are byte-identical to master.
   - ON failure from `loadInput` (returned failure or thrown): the text becomes `Justice S4 Advisory: UNAVAILABLE reason=<R> state=OFF projectRoot=<V> (advisory only, not authorization)`. `V` is the carried value, or `UNKNOWN` when it is absent or `loadInput` threw. Failures not produced by `loadInput` (session recheck, commit, snapshot) are unchanged.
 
 - [ ] **Step 1: Write the failing tests**
 
+Each case below is a separate RED. The expected config-block lines are written as **fixed string literals** in the test (for example, an array of the exact lines between `Configuration:` and the first request entry). They are never produced by calling the renderer under test.
+
 ```ts
+it("ON success response shows only the Snapshot line", async () => {
+  // fixed literal block: [..existing 5 lines.., "  Snapshot Project Root: LINKED_WORKTREE"]; no "Current " line
+});
+it("STATUS with a revision dependency shows Snapshot, current revision lines, then Current", async () => {
+  // fixed literal block: [..existing 5.., "  Snapshot Project Root: LINKED_WORKTREE",
+  //   "  Current File Revision: <rev>", "  Revision State: CURRENT", "  Current Project Root: LINKED_WORKTREE"]
+});
+it("STATUS without a revision dependency shows Current Project Root: UNKNOWN and no current revision lines", async () => {});
+it("STATUS whose revision read throws shows Current File Revision: UNKNOWN and Current Project Root: UNKNOWN", async () => {});
 it("STATUS separates the activation snapshot root from the current read root", async () => {
-  // activation through a port tagged LINKED_WORKTREE, STATUS through a currentConfigRevision returning UNVERIFIED
-  expect(text).toContain("  Snapshot Project Root: LINKED_WORKTREE");
-  expect(text).toContain("  Current Project Root: UNVERIFIED");
-  expect(text).toContain("  Current File Revision: UNKNOWN");
+  // snapshot LINKED_WORKTREE, current read UNVERIFIED → "  Snapshot Project Root: LINKED_WORKTREE", "  Current Project Root: UNVERIFIED", "  Current File Revision: UNKNOWN"
 });
 it("current and snapshot statuses come from their own reads", async () => {
-  // a deferred port: STATUS resolves with MAIN while a re-ON is pending with LINKED_WORKTREE → STATUS shows Current MAIN and the committed Snapshot value
+  // deferred port: STATUS resolves with MAIN while a re-ON is pending with LINKED_WORKTREE → Current MAIN, Snapshot = committed value
 });
 it("missing or invalid values render UNKNOWN, never UNVERIFIED", () => {
-  // renderS4Status with configMeta lacking projectRoot and current lacking projectRoot / projectRoot: "bogus"
-  expect(text).toContain("  Snapshot Project Root: UNKNOWN");
-  expect(text).toContain("  Current Project Root: UNKNOWN");
+  // configMeta without projectRoot; current with projectRoot "bogus" → both lines UNKNOWN
 });
-it("STATUS performs no read beyond the existing current revision read", async () => { /* port read counter: exactly 2 reads (global+project) per STATUS */ });
+it("STATUS performs no read beyond the existing current revision read", async () => { /* port read counter: exactly 2 reads (global+project) per STATUS; 0 without the dependency */ });
 it("ON failure carries the activation read's root", async () => {
   expect(onText).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=UNVERIFIED (advisory only, not authorization)");
-  expect(thrownText).toContain("reason=NATIVE_READ_FAILED state=OFF projectRoot=UNKNOWN");
+  expect(thrownText).toBe("Justice S4 Advisory: UNAVAILABLE reason=NATIVE_READ_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
 });
-it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () => { /* golden strings from the existing tests */ });
+it("ON failure from an undeterminable Global directory says projectRoot=MAIN", async () => {
+  expect(text).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=MAIN (advisory only, not authorization)");
+});
+it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS/ON output are byte-identical to master", () => {
+  // separate expectations per output, each a fixed literal copied from master behavior
+});
 ```
 
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/runtime/s4-rpc.test.ts tests/unit/s4-model-config-runtime.test.ts` → FAIL on the new tests
-- [ ] **Step 3: Implement** per Interfaces. `unavailable(reason, state, projectRoot?)` appends `projectRoot=<V>` (preceded by one space) before the `(advisory only…` suffix only when `projectRoot` is passed. `failOff` forwards it only from the two `loadInput` failure sites.
+- [ ] **Step 3: Implement** per Interfaces. `renderConfigMeta(meta, current, context)` receives the context from `renderS4Status`. `unavailable(reason, state, projectRoot?)` appends `projectRoot=<V>` (preceded by one space) before the `(advisory only…` suffix only when `projectRoot` is passed. `failOff` forwards it only from the two `loadInput` failure sites.
 - [ ] **Step 4: Run to verify it passes** — same command plus `tests/runtime/s4-advisory.test.ts` → PASS
 - [ ] **Step 5: Commit** — `git commit -m "feat(s4): STATUS に有効化時と現在の Project root を分けて表示"`
 
@@ -288,7 +350,10 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
 **Interfaces:**
 
 - Consumes: Task 3 `rootStatusOf`; Task 1 `toProjectRootStatus`.
-- Produces: `Observation.projectRoot: ProjectRootStatus` (from the same `readBoth` reads; `UNKNOWN` when `readBoth` throws). Preview is unchanged. `renderStatus` adds `Project Root: <toProjectRootStatus(read.projectRoot)>` (indented 2 spaces) right after the `Global file / Project file` line.
+- Produces:
+  - `Observation.projectRoot: ProjectRootStatus`, computed by `rootStatusOf` over the same `readBoth` reads; `UNKNOWN` when `readBoth` throws. Preview is unchanged.
+  - `renderStatus` adds `Project Root: <toProjectRootStatus(read.projectRoot)>` (indented 2 spaces) right after the `Global file / Project file` line.
+  - Reason text (`s4-model-tui.ts` reason map, currently `ROOT_UNVERIFIED: "The project root could not be verified."`): when the reason is `ROOT_UNVERIFIED` and `read.projectRoot` is `MAIN` or `LINKED_WORKTREE`, show `The Global configuration directory could not be determined.`. In every other case, show the existing text unchanged.
 
 - [ ] **Step 1: Write the failing tests**:
   - `observe` over a port tagged `LINKED_WORKTREE` → `projectRoot: "LINKED_WORKTREE"`.
@@ -297,6 +362,7 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
   - The projection passes the value through.
   - `renderStatus` shows the line, and shows `UNKNOWN` for an absent or invalid value.
   - `capability` stays `{ save: false, reason: "NO_SAFE_CONDITIONAL_UPDATE" }` in the linked case.
+  - `ROOT_UNVERIFIED with a verified tag shows the Global directory message`: reason `ROOT_UNVERIFIED` with `projectRoot: "MAIN"` → the rendered text contains `The Global configuration directory could not be determined.` and not `The project root could not be verified.`. With `projectRoot: "UNVERIFIED"` → the existing text.
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/unit/s4-model-config-store.test.ts tests/unit/s4-model-config-manager-rpc.test.ts tests/unit/s4-model-config-tui.test.ts` → FAIL
 - [ ] **Step 3: Implement** per Interfaces.
 - [ ] **Step 4: Run to verify it passes** — same command → PASS
@@ -308,27 +374,52 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
 
 **Files:**
 
-- Modify: `src/runtime/delegation-map-plugin.ts` (`injectVerified`, `record`, `MutableCounts`, `DelegationMapCounts`, `diagnostics`, `formatDelegationDiagnostics`)
+- Modify: `src/runtime/delegation-map-plugin.ts` (`DELEGATION_LINE_PATTERNS`, `injectVerified`, `handle`, `record`, `MutableCounts`, `DelegationMapCounts`, `diagnostics`, `formatDelegationDiagnostics`)
 - Test: `tests/runtime/delegation-map-plugin.test.ts`, `tests/runtime/daily-advisory-commands.test.ts`
 
 **Interfaces:**
 
-- Consumes: Task 3 `loadConfigWithRoot`; Task 1 `toProjectRootStatus`.
+- Consumes: Task 3 `loadConfigWithRoot`; Task 1 `toProjectRootStatus`, `PROJECT_ROOT_STATUSES`.
 - Produces:
-  - `record(sessionID, outcome, root?: ProjectRootStatus)`. Every call made after the config load passes the load's root. A call with `root` sets `entry.projectRoot`. A new entry without `root` starts as `"UNKNOWN"`.
+  - `delegation.projectRoot` is the result of the session's **latest configuration read** (spec §7.2, Owner decision 2026-12-18). `record(sessionID, outcome, root?: ProjectRootStatus)`:
+    - with a `root`, it sets `entry.projectRoot = root`;
+    - without a `root`, it leaves an existing entry's `projectRoot` unchanged (a later pre-read error never overwrites the latest read), and a new entry starts with `"UNKNOWN"`.
+  - `injectVerified(sessionID, system, onLoaded: (root: ProjectRootStatus) => void)`: right after `loadConfigWithRoot` returns, it calls `onLoaded(root)`, then passes `root` to every `record` call it makes.
+  - `handle` keeps the root reported by `onLoaded` for that call (`undefined` if the load was never reached). Its catch records `record(sessionID, "ERROR", loadedRoot)`. An exception after the config load therefore records that load's tag. An exception before the load passes no root, so it keeps the previous latest-read value (or `UNKNOWN` when the session has no read record yet).
   - `DelegationMapCounts` gains `projectRoot: ProjectRootStatus`.
-  - `formatDelegationDiagnostics` appends a fourth line `delegation.projectRoot: <V>`:
-    - `V = toProjectRootStatus(map.projectRoot)` when `aggregation === "OK"` and `map !== null`.
-    - Otherwise `V = UNKNOWN`. The `delegation: UNKNOWN` fallback output stays a single line.
-  - The three existing lines are byte-identical.
+  - Output (spec §7.2): exactly 6 lines in this order:
+    1. `delegation: config=… registration=…`
+    2. `delegation.policySkill: …`
+    3. `delegation.map: …`
+    4. **new** `delegation.projectRoot: <V>`
+    5. `NOTE_LINE`
+    6. `PROVIDER_LINE`
 
-- [ ] **Step 1: Write the failing tests**
+    Lines 1–3, 5 and 6 are byte-identical to master.
+    - `V = toProjectRootStatus(map.projectRoot)` when `aggregation === "OK"` and `map !== null`; otherwise `UNKNOWN`.
+    - `DELEGATION_LINE_PATTERNS` becomes 6 entries, with the new entry at index 3: `new RegExp(\`^delegation\\.projectRoot: (?:${PROJECT_ROOT_STATUSES.join("|")})$\`)`. NOTE and PROVIDER move to indices 4 and 5.
+    - The positional check `DELEGATION_LINE_PATTERNS[i].test(lines[i])` and the 320-character limit stay.
+    - Any failure still returns the single line `delegation: UNKNOWN`.
+
+- [ ] **Step 1: Write the failing tests.** In each case, the expected 6 lines are a **fixed string array literal**. Never build the expected value with `formatDelegationDiagnostics`.
+  - `formats all six lines in order`: a frozen diagnostics object with `map.projectRoot: "LINKED_WORKTREE"` gives exactly `["delegation: config=ENABLED registration=REGISTERED", "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED", "delegation.map: since=2026-12-18T00:00:00Z injected=1 suppressed=NONE evictedSessions=0", "delegation.projectRoot: LINKED_WORKTREE", "<NOTE_LINE literal copied from master>", "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED"]`.
   - A linked-worktree port: `injected=1` and `delegation.projectRoot: LINKED_WORKTREE`.
   - A `ROOT_UNVERIFIED` port: `suppressed=CONFIG_UNAVAILABLE:1` and `delegation.projectRoot: UNVERIFIED`.
   - No processing yet: `map=NOT_OBSERVED_IN_THIS_INSTANCE` and `delegation.projectRoot: UNKNOWN`.
   - `projectRoot is UNKNOWN after eviction and after NOT_VERIFIABLE`.
+  - `an exception after the config load records ERROR with that load's tag`: `agent.list` throws after a `LINKED_WORKTREE` load → `suppressed=ERROR:1` and `delegation.projectRoot: LINKED_WORKTREE`. An exception before the load, after an earlier `MAIN` read → still `delegation.projectRoot: MAIN` (not overwritten). An exception before the load in a session with no read record → `UNKNOWN`.
+  - `an invalid projectRoot value falls back to the single UNKNOWN line`, and `a pattern mismatch on any line falls back to the single UNKNOWN line`.
   - STATUS rendering causes zero port reads (read counter unchanged across `diagnostics()` + `formatDelegationDiagnostics()`).
-  - In `daily-advisory-commands.test.ts`, the existing assertions built from `formatDelegationDiagnostics(d)` keep passing. Add one assertion that the STATUS text contains `delegation.projectRoot:` followed by one of the four values.
+
+  **Table D — existing assertions that assume 5 Delegation lines** (`tests/runtime/daily-advisory-commands.test.ts` at master `76cec634`). Change only the count, from 5 to 6:
+
+  | Line | Change |
+  | --- | --- |
+  | `:1715`, `:1719`, `:1760`, `:1764`, `:1767` | `slice(-5)` → `slice(-6)` |
+  | `:1718` | `lines.length - 5` → `lines.length - 6` |
+  | `:1739` | `slice(0, -5)` → `slice(0, -6)` |
+
+  The single-line fallback assertions (`:1725`, `:1744`, `:1753`: `slice(-1)` equal to `["delegation: UNKNOWN"]`) stay. The `[2]` index assertions in `tests/runtime/delegation-map-plugin.test.ts` (`:732`, `:737`, `:754`) stay, because the map line remains at index 2. Add a fixed-literal assertion that the Daily STATUS text ends with the 6 expected lines.
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/runtime/delegation-map-plugin.test.ts tests/runtime/daily-advisory-commands.test.ts` → FAIL
 - [ ] **Step 3: Implement** per Interfaces.
 - [ ] **Step 4: Run to verify it passes** — same command → PASS
@@ -353,7 +444,7 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
   - Build the Location objects by hand in the shape observed in spec §2.2.
   - Cases:
     - `absolute-path worktree next to the repo is LINKED_WORKTREE` — Project present: activation OK, `Snapshot Project Root: LINKED_WORKTREE`, and the Project layer comes from the worktree file.
-    - `relative-path worktree (worktree.useRelativePaths=true)`.
+    - `relative-path worktree (worktree.useRelativePaths=true)`. Before asserting the outcome, read the generated `<wt>/.git` and `<G>/worktrees/<name>/gitdir`, and assert that both pointers are relative (`.git` content does not match `/^gitdir: \//`; the admin `gitdir` does not start with `/`). If Git produced absolute pointers, fail with `"git did not produce relative worktree pointers (requires git >= 2.48)"`. Never let the case pass as an absolute-form worktree.
     - `nested .worktrees/<name> worktree`.
     - `detached HEAD worktree`.
     - `worktree created through a symlinked path`.
@@ -361,7 +452,12 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
     - `main root session next to a nested worktree is MAIN`.
     - `Delegation Map reads the worktree config` — config read OK, no `CONFIG_UNAVAILABLE`.
     - `Model Manager observe is LINKED_WORKTREE and Save stays unavailable`.
-  - Rejected cases. Each one expects `CONTEXT_UNAVAILABLE`, `Current Project Root: UNVERIFIED` (via `readConfigRevisionWithRoot`) and no Global read:
+  - Rejected cases. Each one expects:
+    - activation `CONTEXT_UNAVAILABLE` with `projectRoot: "UNVERIFIED"`;
+    - `readConfigRevisionWithRoot(port)` returning `{ revision: { state: "UNKNOWN" }, root: "UNVERIFIED" }`;
+    - both port reads returning `ROOT_UNVERIFIED` with `root: "UNVERIFIED"`.
+
+    The counts of configuration-file reads versus Git-metadata reads are pinned by the Task 2 unit tests; this suite asserts the outcomes. The cases:
     - the old path after `git worktree move`;
     - a worktree directory deleted by hand (prunable);
     - a hand-written forged `.git` file pointing to another worktree's admin dir;
@@ -407,10 +503,12 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
   - Use only a synthetic `justice.jsonc` (no credentials) and a Mock Provider; no real LLM or provider.
   - If any prerequisite is missing, mark every Step 3 item `BLOCKED` with the reason, and stop Task 9 there.
 - [ ] **Step 3: Acceptance items.** Record each as PASS / FAIL / BLOCKED / NOT_RUN, with a one-line non-sensitive note: no paths, session IDs or prompts.
-  - A1: In a linked worktree created with `git worktree add`, the Plugin `context.location` has the spec §2.2 shape (`project.directory` ≠ `project.canonical`, no `workspaceID`). Record only the shape and comparison results.
-  - A2: `/justice-s4-on` then `/justice-s4-status` in that worktree: ON applied, `Snapshot Project Root: LINKED_WORKTREE`, `Current Project Root: LINKED_WORKTREE`, recommendations present.
-  - A3: A directory with a forged `.git` file: the ON response contains `projectRoot=UNVERIFIED` and S4 stays OFF.
-  - A4: A normal repository: `Snapshot Project Root: MAIN`.
+  - A1: In a linked worktree created with `git worktree add`, the Plugin `context.location` has the spec §2.2 shape (`project.directory` ≠ `project.canonical`, no `workspaceID`). Record only the shape and comparison results. If the shape differs from the spec's premise, record FAIL, stop Task 9 and return to the Owner. Do not adapt the method on your own.
+  - A2: In that worktree:
+    - the `/justice-s4-on` response contains `Snapshot Project Root: LINKED_WORKTREE` and no `Current Project Root` line, and the recommendations are present;
+    - `/justice-s4-status` contains `Snapshot Project Root: LINKED_WORKTREE` and `Current Project Root: LINKED_WORKTREE`.
+  - A3: A directory with a forged `.git` file: the ON response contains `projectRoot=UNVERIFIED`, and `/justice-s4-status` shows `state=OFF` with no Project Root line.
+  - A4: A normal repository: the ON response and STATUS contain `Snapshot Project Root: MAIN`, and STATUS contains `Current Project Root: MAIN`.
   - A5: `/justice-model` in the worktree shows `Project Root: LINKED_WORKTREE` and Save unavailable.
   - A6: Delegation enabled, one Root turn through the Mock Provider: Daily `/justice-status` shows `delegation.projectRoot: LINKED_WORKTREE` and the Map injected. If the Mock Provider path is unavailable, record `NOT_RUN`.
 - [ ] **Step 4: Report and stop.**
@@ -425,9 +523,12 @@ it("OFF, UNAVAILABLE and legacy STATUS output is byte-identical to before", () =
 | §5.3 / §5.4 linked verification, grammar, limits | 1, 2, 7 |
 | §5.5 structural consistency wording | 2 (comment), 8 |
 | §6.1 vocabulary, attribution, pair rule, no STATUS-only verification | 1, 3, 4, 5, 6 |
+| §6.1 tag ≠ reason table, per-scope read guarantee (F-001) | 2 (Interfaces table, Table E), 3 |
 | §6.2 root-tagged `ReadResult`, `loadConfigWithRoot` | 2, 3 |
-| §7 S4 STATUS Snapshot/Current, ON failure `projectRoot=` | 4 |
-| §7 Daily `delegation.projectRoot` (Q1 = UNKNOWN) | 6 |
-| §7 Model Manager line, Save unchanged | 5 |
+| §7 / §7.1 S4 `context` ON vs STATUS, line order, ON failure `projectRoot=` (F-004) | 4 |
+| §7 / §7.2 Daily six lines, patterns, fallback, ERROR-path tag (F-002, Q1 = UNKNOWN) | 6 (Table D) |
+| §7 Model Manager line, verified-tag reason text, Save unchanged | 5 |
+| §9.1 existing exact assertions, config vs Git-metadata reads (F-003) | 2 (Table E), 6 (Table D) |
+| §9.2 relative pointers actually generated (F-003) | 7 |
 | §7 docs | 8 |
 | §9.1 / §9.2 / §9.3 / §9.4 | 1–6 / 7 / 9 / 9 |

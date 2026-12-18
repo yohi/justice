@@ -1,6 +1,6 @@
 # linked Worktree での設定読取対応 設計
 
-状態: **Human Owner 全体承認（2026-12-18、方式 A + Project 層 (i)、Q1 = `UNKNOWN`、§10 設計者判断 4 項目採択）。実装計画: `docs/superpowers/plans/2026-12-18-linked-worktree-config-read.md`。実装は別承認（NOT_AUTHORIZED）。**
+状態: **Human Owner 全体承認（2026-12-18、方式 A + Project 層 (i)、Q1 = `UNKNOWN`、§10 設計者判断 4 項目採択）。実装計画: `docs/superpowers/plans/2026-12-18-linked-worktree-config-read.md`。レビュー指摘 F-001〜F-004 の文書是正を反映済み（§10）。実装は別承認（NOT_AUTHORIZED）。**
 基準: Justice `v6.10.0` / master `76cec634`、OpenCode 2.5.1、Git 2.53.0
 関連: Issue #357（2026-12-18 Checkpoint「linked Worktree 対応」優先改善候補）、Delegation Map 設計（2026-12-14）、Daily 継続性診断設計（2026-12-14）
 
@@ -50,7 +50,7 @@ Superpowers の標準的な Git Worktree 利用（`using-git-worktrees` によ�
 
 - G1: §5 の検証を通る linked Worktree で、Global 層と Project 層（`<Worktree root>/.opencode/justice.jsonc`）を既存の優先順位（Global < Project）で読む。
 - G2: 通常 repo の挙動と検証経路を変えない（同じ入力には同じ結果）。
-- G3: 検証できない場合は Fail-Closed とする。両 layer を `ROOT_UNVERIFIED` とし、Global への暗黙の Fallback はしない。
+- G3: 検証できない場合は Fail-Closed とする。各 scope の読取は独立に root を検証し、検証に失敗した scope は設定ファイルを読まずに `ROOT_UNVERIFIED` を返す。どちらかの scope が `unavailable` の組は採用しない（Global への暗黙の Fallback はしない）。詳細は §6.1。
 - G4: S4 STATUS、S4 ON 応答、Daily STATUS の Delegation ブロック、Model Manager に、Project root の状態を非機密情報として表示する。値の意味は §6.1 で定める。`MAIN`、`LINKED_WORKTREE`、`UNVERIFIED` は「検証を実行した結果」を表す。`UNKNOWN` は「表示している出力に対応する検証結果が無い、または参照できない」ことを表す。検証失敗（`UNVERIFIED`）と未評価（`UNKNOWN`）を混同しない。
 
 ### 非ゴール（スコープ外）
@@ -149,8 +149,28 @@ S = realpath(location.directory)
 | --- | --- |
 | `MAIN` | 対応する読取で §5.2 の main 経路の検証が成立した |
 | `LINKED_WORKTREE` | 対応する読取で §5.3 の linked 経路の検証が成立した |
-| `UNVERIFIED` | 対応する読取で検証を実行し、成立しなかった（`ROOT_UNVERIFIED`） |
+| `UNVERIFIED` | 対応する読取で root の検証を実行し、成立しなかった |
 | `UNKNOWN` | 対応する検証結果が無い、または参照できない（読取の例外、記録なし、集計不能、検証結果を伴わない Port、旧 Snapshot、不正値） |
+
+**タグと reason は別の軸である。** 読取結果に付けるタグ（`root`）は **root 検証そのものの結果**だけを表し、`ReadResult.reason` とは独立に決まる。既存の reason は変えない。特に現行の Port は、root の検証が成功した後でも Global 設定先（XDG/HOME 由来）を決められないときに `ROOT_UNVERIFIED` を返す（`createNodeConfigReadPort`）。この reason は維持し、タグは成立した検証の種別とする。
+
+| ケース | `kind` / `reason` | タグ | そのスコープの設定ファイル読取 |
+| --- | --- | --- | --- |
+| root 検証が不成立 | `unavailable` / `ROOT_UNVERIFIED` | `UNVERIFIED` | しない |
+| root 検証は成立、Global 設定先を決定できない（Global scope） | `unavailable` / `ROOT_UNVERIFIED`（現行どおり） | `MAIN` または `LINKED_WORKTREE` | しない |
+| root 検証は成立、設定ファイルの読取で失敗 | `unavailable` / `READ_UNAVAILABLE`・`LIMIT_EXCEEDED`（現行どおり） | `MAIN` または `LINKED_WORKTREE` | 試みた |
+| root 検証は成立、ファイルの不在を確認 | `absent` | `MAIN` または `LINKED_WORKTREE` | 試みた（ENOENT） |
+| root 検証は成立、読取成功 | `present` | `MAIN` または `LINKED_WORKTREE` | した |
+| 検証結果が出る前に Port 内で例外 | `unavailable` / `READ_UNAVAILABLE`（現行どおり） | なし（→ `UNKNOWN`） | しない |
+
+このため、`ROOT_UNVERIFIED` による失敗と `MAIN`／`LINKED_WORKTREE` の表示が同時に出ることがある（例: S4 ON 失敗応答の `reason=CONTEXT_UNAVAILABLE ... projectRoot=MAIN`）。この組み合わせは「root は検証できたが、Global 設定先を決められなかった」ことを意味する。
+
+**スコープごとの読取の扱い**: `read("global")` と `read("project")` は、それぞれ独立に root を検証する。本設計が保証するのは次の 2 点である。
+
+1. 検証に失敗したスコープは、そのスコープの設定ファイルを読まない。
+2. どちらかのスコープが `unavailable` の組は、設定として採用しない（loader の既存の性質）。
+
+同じ組の中で、先に実行したスコープが検証に成功して設定ファイルを読み、その後のスコープの検証が（ファイルシステムの変化などで）失敗した場合、先に読んだ内容は破棄され、採用されない。ただし、その読取自体は起きている。Owner 判断（2026-12-18）により、組全体での読取禁止は求めない。各スコープは自分の検証に成功した後にだけ読み、片方でも失敗した組は全体を採用しない。先に読んだ内容を使わないことで、暗黙の Global Fallback を防ぐ。Port の再設計はしない。
 
 **帰属の原則**: 表示する値は、その出力が根拠にしている読取 1 回分（Global 読取と Project 読取の組）の検証結果だけである。**STATUS 表示のためだけの追加検証はしない**。「直近の検証」を Port から後で取り出す方式は採らない。S4 の Port は有効化、STATUS、Model Manager で共有され、並行する読取の結果が混ざるためである。
 
@@ -163,7 +183,7 @@ S = realpath(location.directory)
 ### 6.2 型と Port
 
 - `RootVerification` を拡張する: `{ ok: true; root: string; kind: "MAIN" | "LINKED_WORKTREE" } | { ok: false }`。`root` はプロセス内だけで使い、表示や永続化はしない。
-- `ConfigReadPort.read()` の契約は変えない。返す `ReadResult` の各 variant に、省略可能な `root?: "MAIN" | "LINKED_WORKTREE" | "UNVERIFIED"` を付ける。Node Port は、自分が実行した検証の結果を毎回付ける。Mock や snapshot Port は付けなくてよい（その場合は `UNKNOWN` になる）。
+- `ConfigReadPort.read()` の契約は変えない。返す `ReadResult` の各 variant に、省略可能な `root?: "MAIN" | "LINKED_WORKTREE" | "UNVERIFIED"` を付ける。Node Port は、自分が実行した検証の結果を §6.1 の表どおりに付ける（reason とは独立。検証結果が出る前の例外では付けない）。Mock や snapshot Port は付けなくてよい（その場合は `UNKNOWN` になる）。
 - loader に、検証結果を同じ読取から返す関数を追加する。`loadConfigWithRoot()` と `readConfigRevisionWithRoot()` で、既存の `loadConfig()` と `readConfigRevision()` はこれらの薄い wrapper として互換を保つ。
 - `ConfigReason` に新しい値は追加しない。検証失敗は従来どおり `ROOT_UNVERIFIED`。失敗の内訳（gitfile 不正、戻り参照不一致など）は STATUS に出さない。テストでは内部 seam で区別してよい。
 - `verifyProjectRoot` と Port は `src/runtime/` に留める（Node fs を使うため）。gitfile の文法判定など純粋な部分は `src/core/` に置いてよいが、`@opencode-ai/*` は import しない。
@@ -173,12 +193,46 @@ S = realpath(location.directory)
 | 利用箇所 | 変更 | 振る舞い |
 | --- | --- | --- |
 | S4（`/justice-s4-on` 等） | 変更なし（Port 経由） | linked Worktree で ON・推薦が成立し得る。セッション、プロジェクト、ディレクトリの一致条件は現行どおり |
-| S4 STATUS（`renderConfigMeta`、新形式 Snapshot の ON 時のみ） | 2 行追加 | 有効化時と現在を分けて表示する。`Snapshot Project Root: <値>`（2 桁インデント） は、その Snapshot を作った有効化読取の検証結果で、Snapshot と一緒に保存し、STATUS では再評価しない。`Current Project Root: <値>`（2 桁インデント） は、同じ STATUS 応答の `Current File Revision` を求めた読取の検証結果で、`Current File Revision` の直後に出す。その読取が行われなかった、または例外のときは `UNKNOWN`。両者が異なっても Snapshot は変えない（既存の `Revision State` と同じ扱い）。OFF、UNAVAILABLE、legacy Snapshot の STATUS 出力は変えない |
-| S4 ON 応答（失敗時） | 付記 | 有効化読取に由来する失敗の応答に `projectRoot=<値>` を付ける（直前に空白 1 つ）（例: `UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=UNVERIFIED`）。値はその有効化読取の検証結果。OFF になった Session の STATUS には根拠となる読取が無いため、Project Root を表示しない。ON 成功時の応答は既存どおり STATUS 本文を含み、`Snapshot Project Root` がそこに出る |
+| S4 の新形式 Snapshot の設定ブロック（`renderConfigMeta`） | 行追加 | §7.1 のとおり。renderer の呼び出し元を区別して出し分ける |
+| S4 ON 応答（失敗時） | 付記 | `loadInput` に由来する失敗の応答に `projectRoot=<値>` を付ける（直前に空白 1 つ）（例: `UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=UNVERIFIED`）。値は、その有効化読取の組に §6.1 の規則を当てた結果。`loadInput` が例外を投げた場合は `UNKNOWN`。`loadInput` 以外に由来する失敗（Session 再検証、commit、Snapshot）の応答は変えない。OFF になった Session の STATUS には根拠となる読取が無いため、Project Root を表示しない |
 | Delegation Map | 変更なし（Port 経由） | linked Worktree で `CONFIG_UNAVAILABLE` 抑止が解消し得る。Advisory Only、強制委譲なしは不変 |
-| Daily STATUS の Delegation ブロック（`formatDelegationDiagnostics`） | 1 行追加 | `delegation.projectRoot: <値>`。当該 Session で設定読込みまで到達した直近の Map 処理の検証結果を、Session 別集計と同じ記録に保持する。記録が無い、集計が `NOT_VERIFIABLE`、記録を参照できない、値が不正のいずれかなら `UNKNOWN`。STATUS 表示時に検証はしない。Daily の Epoch、Report schema（v3）、観測は変更しない |
-| Model Manager（observe/preview） | 表示 1 行追加 | Status 画面の `Global file / Project file` 行の直後に `Project Root: <値>`（2 桁インデント）を出す。値は、その画面の根拠となった observe 読取の検証結果。`ROOT_UNVERIFIED` のメッセージは現行のまま。**Save は UNAVAILABLE を維持** |
+| Daily STATUS の Delegation ブロック（`formatDelegationDiagnostics`） | 1 行追加 | §7.2 のとおり。Daily の Epoch、Report schema（v3）、観測は変更しない |
+| Model Manager（observe/preview） | 表示 1 行追加 | Status 画面の `Global file / Project file` 行の直後に `Project Root: <値>`（2 桁インデント）を出す。値は、その画面の根拠となった observe 読取の組に §6.1 の規則を当てた結果。observe が例外のときは `UNKNOWN`。reason が `ROOT_UNVERIFIED` でもタグが `MAIN`／`LINKED_WORKTREE` の場合（Global 設定先を決定できない）は、既存の「The project root could not be verified.」と矛盾する。そのため、この場合に限り理由文を「The Global configuration directory could not be determined.」とする。それ以外の場合、理由文は現行のまま。**Save は UNAVAILABLE を維持** |
 | Daily Advisory / Strict Assurance | なし | Port を使わない |
+
+### 7.1 S4 の設定ブロックの出し分け
+
+`renderS4Status` は、ON 成功応答と STATUS 応答の両方から呼ばれる（現行では、ON 成功時は `current` なしで呼ばれ、STATUS は revision 依存が設定されているときだけ `current` を渡す）。renderer の条件を変えるだけだと ON 成功応答まで変わってしまうため、呼び出し元を明示的な引数 `context: "ON" | "STATUS"` で区別する。
+
+新形式 Snapshot（`configMeta` あり）の設定ブロックの行順は次のとおり。「新規」と記した行以外は既存の行で、文言を変えない。
+
+1. `Configuration: justice.jsonc (schemaVersion 1)`
+2. `Profile: …` / `Profile Source: …` / `Active Snapshot Revision: …` / `Definition Sources: …`（いずれも 2 桁インデント）
+3. **新規** `Snapshot Project Root: <値>`（2 桁インデント）。ON 成功応答と STATUS の両方に出す。値は Snapshot に保存した有効化読取の結果で、STATUS では再評価しない。保存値が無い、または不正なら `UNKNOWN`。
+4. `Current File Revision: …` / `Revision State: …` / `Note: …`（いずれも 2 桁インデント）。現行どおり、STATUS で `current` が渡されたときだけ出す。
+5. **新規** `Current Project Root: <値>`（2 桁インデント）。**STATUS のときだけ、常に出す**。値は同じ STATUS 応答の revision 読取の組の結果。revision 依存が無い（読取をしない）、読取が例外、値が無い・不正のいずれかなら `UNKNOWN`。この行のために読取をすることはない。
+
+ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さない。OFF、UNAVAILABLE、legacy Snapshot の出力（STATUS と ON 応答）は、現行とバイト単位で一致させる。
+
+### 7.2 Daily STATUS の Delegation ブロック
+
+`formatDelegationDiagnostics` の出力は 6 行になる。各行の行順と許可パターン（`DELEGATION_LINE_PATTERNS` の同じ位置）は次のとおり。
+
+1. `delegation: config=… registration=…`（現行と同一）
+2. `delegation.policySkill: … load=NOT_OBSERVED`（現行と同一）
+3. `delegation.map: …`（現行と同一）
+4. **新規** `delegation.projectRoot: <値>`。パターンは `^delegation\.projectRoot: (?:MAIN|LINKED_WORKTREE|UNVERIFIED|UNKNOWN)$`。
+5. `delegation.note=…`（現行と同一）
+6. `delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED`（現行と同一）
+
+検証に失敗したときの 1 行 fallback `delegation: UNKNOWN` は現行のまま（6 行目までは出さない）。
+
+値は、当該 Session の**直近の設定読取**（設定読込みまで到達した Map 処理）の結果で、Session 別集計の記録に保持する。
+
+- Map 処理が設定読込みの後に例外で終わった場合（外側で `ERROR` を記録する経路）も、その読込みの結果を `ERROR` の記録に付けて保持する。
+- 設定読込みに到達しないまま `ERROR` を記録する場合、その記録は値を上書きしない（直近の設定読取の結果を保持する）。その Session に設定読取の記録がまだ無ければ `UNKNOWN`。
+- 設定読取の記録が無い、集計が `NOT_VERIFIABLE`（参照不能）、Session が追い出された（記録が消えた）、記録を参照できない、値が不正のいずれかなら `UNKNOWN` とする。
+- STATUS 表示のときに読取や検証はしない。
 
 文書の更新（英語を先に、既存の日本語訳を後に）:
 
@@ -189,7 +243,7 @@ S = realpath(location.directory)
 ## 8. 安全性と不変条件
 
 - **Pure core**: `src/core/**` は `@opencode-ai/*` を import しない。
-- **Fail-open（Plugin）／Fail-closed（設定）**: 検証中の例外はすべて `UNVERIFIED` として捕捉し、Session を壊さない。設定としては「読めない」に倒す。
+- **Fail-open（Plugin）／Fail-closed（設定）**: 検証中の例外は検証不成立（`ROOT_UNVERIFIED`、タグ `UNVERIFIED`）として捕捉し、Session を壊さない。検証結果が出る前の Port 内の例外は、`READ_UNAVAILABLE` でタグなしとする（§6.1）。どちらの場合も、設定としては「読めない」に倒す。スコープごとの読取の保証範囲は §6.1 のとおり。
 - **出力の許可リスト**: 表示は §6.1 の 4 値の列挙だけ。パス、名前、ブランチ、ファイル内容は出さない。
 - **読取のみ**: Git の管理ファイルを含め、書込み・ロック・Git の実行はしない。
 - **既存経路の不変**: `P === C` の判定は、現行のコード経路の判定結果と一致する（回帰テストで固定する）。
@@ -199,14 +253,15 @@ S = realpath(location.directory)
 ### 9.1 Unit（Mock `ConfigFsOps`、実ディスク不使用）
 
 - 正常系: 絶対パス形式／相対パス形式（`useRelativePaths`）、repo の隣／repo 内 `.worktrees/`、Session がサブディレクトリ。
-- 異常系（すべて `UNVERIFIED`、Global も読まないこと）: 偽造 gitfile（戻り参照不一致）、gitfile が symlink／ディレクトリ／上限超過／文法不正（`\r`、NUL、複数行、接頭辞違い）、`A` が `G/worktrees` の外、`commondir` 不一致、管理ディレクトリ欠落（prunable）、`C/.git` 欠落／symlink／ファイル（bare 相当を含む）、Session が `P` の外、`P` が `G` 配下、`workspaceID` あり、I/O 例外。
-- 通常 repo: 現行テストを無変更で通す。加えて、種別が `MAIN` であることを確認する。
+- 異常系（すべて `UNVERIFIED`。両スコープとも設定ファイル `justice.jsonc` を読まないこと。Git 管理ファイルの読取は検証の一部なので許可し、設定ファイルの読取とは別に数える）: 偽造 gitfile（戻り参照不一致）、gitfile が symlink／ディレクトリ／上限超過／文法不正（`\r`、NUL、複数行、接頭辞違い）、`A` が `G/worktrees` の外、`commondir` 不一致、管理ディレクトリ欠落（prunable）、`C/.git` 欠落／symlink／ファイル（bare 相当を含む）、Session が `P` の外、`P` が `G` 配下、`workspaceID` あり、I/O 例外。
+- 通常 repo: 現行テストの reason と状態の期待値を保ったまま、オブジェクト全体を比較している既存のアサーションに、期待タグだけを追記する（対象箇所は実装計画に列挙する）。それ以外の既存アサーションは変えない。
+- タグと reason の分離: §6.1 の表の各行（特に「root 検証は成立したが Global 設定先を決定できない」と「検証結果が出る前の例外」）を RED で固定する。
 - Fallback 禁止: linked で Project が `unavailable` のとき `loadConfig` が失敗し、Global だけでは成立しないこと。Project が `absent` のときは Global のみで成立すること。
-- 表示: S4 STATUS（Snapshot と Current の分離、両者が異なるケース）、S4 ON 失敗応答、Daily の Delegation ブロック、Model Manager。4 値の帰属が §6.1 どおりであること。特に、未評価や記録なしが `UNVERIFIED` にならず、検証失敗が `UNKNOWN` にならないこと。STATUS 表示で追加の読取や検証が起きないこと。パスが出力に含まれないこと（禁止パターンの検査）。
+- 表示: S4（§7.1。ON 成功応答、revision 依存ありの STATUS、依存なしの STATUS、読取が例外の STATUS、OFF/legacy の完全一致を、それぞれ別の RED にする）、S4 ON 失敗応答、Daily の Delegation ブロック（§7.2。6 行全体を固定文字列で検証する。期待値の生成に実装と同じ formatter を使わない）、Model Manager。4 値の帰属が §6.1 どおりであること。特に、未評価や記録なしが `UNVERIFIED` にならず、検証失敗が `UNKNOWN` にならないこと。STATUS 表示で追加の読取や検証が起きないこと。パスが出力に含まれないこと（禁止パターンの検査）。
 
 ### 9.2 real-fs（指定例外スイート: `tests/real-fs/`）
 
-- **実際の `git worktree add` で生成した Worktree** を使う: 通常の絶対パス形式、`-c worktree.useRelativePaths=true`、repo 内 `.worktrees/<name>`、repo の隣、detached HEAD。Project 設定の present／absent それぞれで S4 の activation と Map の設定読取が成立すること。
+- **実際の `git worktree add` で生成した Worktree** を使う: 通常の絶対パス形式、`-c worktree.useRelativePaths=true`、repo 内 `.worktrees/<name>`、repo の隣、detached HEAD。相対形式のケースでは、生成された `.git` ファイルと管理側の `gitdir` が実際に相対パスであることを先に確認する。絶対パスで生成された場合は、そのまま通過させずテストを失敗させる（Git 2.48 未満では相対形式が生成されない）。Project 設定の present／absent それぞれで S4 の activation と Map の設定読取が成立すること。
 - `git worktree move` 後の旧パス、手動削除による prunable、`.git` ファイルの手書き偽造、bare repo 由来の Worktree が `UNVERIFIED` になること。
 - 手作りの異常系 fixture（管理ファイルの改変）も併用する。
 - real-fs スイートは `bun run test:integration`（`vitest.integration.config.ts`）で実行し、既定の `bun run test` には含まれない。devcontainer には `git` がある。実 Git を使うテストは、`git` が見つからない場合に skip せず失敗させる（黙って skip しない）。
@@ -215,10 +270,10 @@ S = realpath(location.directory)
 
 - 固定 OpenCode 2.5.1 を、隔離した HOME/XDG、`--standalone`、外部ネットワーク遮断で起動する。
 - 確認項目:
-  - linked Worktree で開いた Session の Plugin `context.location` が §2.2 と同形であること（値は記録せず、形と比較結果だけを記録する）。
-  - `/justice-s4-on` と `/justice-s4-status` で `Project Root: LINKED_WORKTREE` と推薦が成立すること。
-  - 偽造 gitfile のディレクトリで `UNVERIFIED` かつ ON が失敗すること。
-  - 通常 repo で `MAIN` になること。
+  - linked Worktree で開いた Session の Plugin `context.location` が §2.2 と同形であること（値は記録せず、形と比較結果だけを記録する）。形が設計の前提と異なる場合、実装者が独断で方式を変えず、Owner に戻す。
+  - linked Worktree で `/justice-s4-on` の応答に `Snapshot Project Root: LINKED_WORKTREE` が出て、推薦が成立すること。`/justice-s4-status` に `Snapshot Project Root: LINKED_WORKTREE` と `Current Project Root: LINKED_WORKTREE` が出ること。
+  - 偽造 gitfile のディレクトリで、ON 応答に `projectRoot=UNVERIFIED` が出て、S4 が OFF のままであること。
+  - 通常 repo で、ON 応答と STATUS に `Snapshot Project Root: MAIN` が、STATUS に `Current Project Root: MAIN` が出ること。
 - Map の注入確認は Mock Provider で行い、実 LLM・実 Provider は使わない。
 - 実際の利用環境（dotfiles-ai 管理の Host）での確認は、Owner の別判断とする。
 - 隔離 Native TUI を実行できない場合（Host binary が無い、隔離起動に失敗する等）は、該当項目を `BLOCKED` または `NOT_RUN` として理由とともに記録する。未実施の項目を PASS としない。Unit や real-fs の成功で代替しない。
@@ -253,10 +308,25 @@ S = realpath(location.directory)
 - S4 STATUS を `Snapshot Project Root` と `Current Project Root` に分離した（§7）。
 - 初版 §7 の「ON 失敗時も STATUS に `UNVERIFIED` を示す」は、ON 失敗後の Session が OFF になり、STATUS に根拠となる読取が無いため、追加検証なしでは成立しなかった。そこで、失敗した ON の応答に `projectRoot=` を付ける形に改めた（§7）。
 
+### レビュー指摘への文書是正（2026-12-18、F-001〜F-004）
+
+- F-001: タグを root 検証そのものの結果と定義し、reason と分離した（§6.1 の表）。スコープごとの読取の保証範囲を明記した（§6.1）。組全体の読取禁止は求めないと Owner が判断した（下記）。
+- F-002: Delegation ブロックを 6 行にし、行順・許可パターン・1 行 fallback・`ERROR` 経路のタグを定めた（§7.2）。
+- F-003: 既存の完全一致アサーションには期待タグだけを追記すること、設定ファイルの読取と Git 管理ファイルの読取を分けて数えること、相対形式が実際に生成されたことの確認を定めた（§9.1、§9.2）。
+- F-004: ON 成功応答と STATUS を `context` で区別し、`Current Project Root` を STATUS では常に出す（未読・例外は `UNKNOWN`）ことにした。行順と、隔離 TUI で照合する文字列を揃えた（§7.1、§9.3）。
+- Model Manager で、reason が `ROOT_UNVERIFIED` かつタグが検証成立の場合の理由文を追加した（§7）。F-001 の帰結として表示が矛盾するのを避けるため。
+
+### Owner 判断（2026-12-18、文書是正の報告に対して）
+
+- Model Manager の理由文変更を採用する。root 検証に成功し、Global 設定ディレクトリだけを特定できない場合に限る。既存の `ROOT_UNVERIFIED` と Save 停止は維持し、root 検証に本当に失敗した場合の文言は変えない。
+- 組全体の読取禁止は求めない。各スコープは自分の検証に成功してから読み、片方でも失敗したら組全体を採用しない。Port の再設計は不要（§6.1）。
+- `delegation.projectRoot` は「直近の設定読取」の結果と定義する。後続の読取前エラーはこの記録を上書きしない。集計が参照不能、または読取記録が無い場合は `UNKNOWN`（§7.2）。
+- 本判断は文書の判断案であり、Gate 解除や実装 GO ではない。
+
 ### 実装者に委ねる事項
 
 - 上限値（§5.4）、純粋な文法判定を core に置くかどうか。
-- STATUS 行の配置の細部（§7 の行名、値の語彙、非機密性の制約の範囲内で）。
+- なし（行の配置と文言は §7.1・§7.2 で確定した）。
 
 ## 11. Owner 判断 Checkpoint
 
