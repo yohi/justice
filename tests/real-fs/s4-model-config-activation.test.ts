@@ -119,8 +119,8 @@ describe("S4 model configuration activation (real FS)", () => {
     await rm(join(repo, ".opencode"), { recursive: true });
     await rm(join(xdg, "opencode"), { recursive: true });
     const port = portFor();
-    expect(await port.read("global")).toEqual({ kind: "absent" });
-    expect(await port.read("project")).toEqual({ kind: "absent" });
+    expect(await port.read("global")).toEqual({ kind: "absent", root: "MAIN" });
+    expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
     expect(reason(await loadActivationInput(deps(port)))).toBe("CONFIG_INVALID");
     expect(await readCurrentRevision(port)).toEqual({ state: "ABSENT" });
   });
@@ -130,8 +130,8 @@ describe("S4 model configuration activation (real FS)", () => {
     await rm(join(xdg, "opencode"), { recursive: true });
     await symlink(join(base, "missing-target"), join(xdg, "opencode"));
     const port = portFor();
-    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
-    expect(await port.read("project")).toEqual({ kind: "absent" });
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" });
+    expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
     let legacyCalls = 0;
     const legacy = { kind: "valid" as const, build: async () => { legacyCalls++; throw new Error("legacy must not be built"); } };
     expect(reason(await loadActivationInput({ ...deps(port), legacy }))).toBe("CONTEXT_UNAVAILABLE");
@@ -157,7 +157,7 @@ describe("S4 model configuration activation (real FS)", () => {
 
     await rm(join(repo, ".opencode"), { recursive: true });
     await symlink(join(outside, ".opencode"), join(repo, ".opencode"));
-    expect(await portFor().read("project")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+    expect(await portFor().read("project")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" });
     expect(reason(await loadActivationInput(deps(portFor())))).toBe("CONTEXT_UNAVAILABLE");
 
     await rm(join(repo, ".opencode"));
@@ -173,7 +173,7 @@ describe("S4 model configuration activation (real FS)", () => {
   it("enforces the 256 KiB limit from file metadata", async () => {
     const file = join(xdg, "opencode", "justice.jsonc");
     await truncate(file, 256 * 1024 + 1);
-    expect(await portFor().read("global")).toEqual({ kind: "unavailable", reason: "LIMIT_EXCEEDED" });
+    expect(await portFor().read("global")).toEqual({ kind: "unavailable", reason: "LIMIT_EXCEEDED", root: "MAIN" });
     expect(reason(await loadActivationInput(deps(portFor())))).toBe("CONFIG_INVALID");
   });
 });

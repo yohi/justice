@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { relative as relativePath } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { S4MultiInput } from "../../src/core/s4-guidance";
 import { formatS4MultiGuidance } from "../../src/core/s4-guidance";
@@ -281,7 +282,7 @@ describe("Native Catalog read (public Model.Info rules)", () => {
 
 type Node = "dir" | "file" | "symlink" | Readonly<{ file: number }>;
 /** Injected filesystem: paths map to node kinds; realpath resolves through `links`. */
-function memFs(nodes: Record<string, Node>, links: Record<string, string> = {}, reads: string[] = []): ConfigFsOps {
+function memFs(nodes: Record<string, Node>, links: Record<string, string> = {}, reads: string[] = [], contents: Record<string, string> = {}): ConfigFsOps {
   const enoent = (): Error => Object.assign(new Error("ENOENT: /secret/path"), { code: "ENOENT" });
   return {
     realpath: async (p) => {
@@ -300,12 +301,34 @@ function memFs(nodes: Record<string, Node>, links: Record<string, string> = {}, 
       };
     },
     readFile: async (root, rel) => {
-      reads.push(`${root}/${rel}`);
-      return enc(`{ "schemaVersion": 1 }`);
+      const key = `${root}/${rel}`;
+      reads.push(key);
+      return enc(contents[key] ?? `{ "schemaVersion": 1 }`);
     },
   };
 }
+/** Configuration-file reads only; Git metadata reads (`.git`, `commondir`, `gitdir`) are part of verification. */
+const configReads = (reads: string[]): string[] => reads.filter((r) => r.endsWith("/justice.jsonc"));
 const verifiedNodes: Record<string, Node> = { "/repo": "dir", "/repo/.git": "dir", "/repo/sub": "dir", "/cfg": "dir", "/cfg/opencode": "dir" };
+const ADMIN = "/repo/.git/worktrees/wt";
+/** Main repo `/repo` plus a linked worktree (`/wt`, or `/repo/.worktrees/wt` when nested) with consistent Git metadata. */
+function linkedNodes(opts: Readonly<{ relative?: boolean; nested?: boolean }> = {}): { nodes: Record<string, Node>; contents: Record<string, string>; wt: string } {
+  const wt = opts.nested === true ? "/repo/.worktrees/wt" : "/wt";
+  const nodes: Record<string, Node> = {
+    "/repo": "dir", "/repo/.git": "dir", "/repo/.git/worktrees": "dir", [ADMIN]: "dir",
+    [`${ADMIN}/commondir`]: "file", [`${ADMIN}/gitdir`]: "file",
+    ...(opts.nested === true ? { "/repo/.worktrees": "dir" } : {}),
+    [wt]: "dir", [`${wt}/.git`]: "file", [`${wt}/sub`]: "dir",
+  };
+  const contents: Record<string, string> = {
+    [`${wt}/.git`]: `gitdir: ${opts.relative === true ? relativePath(wt, ADMIN) : ADMIN}\n`,
+    [`${ADMIN}/commondir`]: "../..\n",
+    [`${ADMIN}/gitdir`]: `${opts.relative === true ? relativePath(ADMIN, `${wt}/.git`) : `${wt}/.git`}\n`,
+  };
+  return { nodes, contents, wt };
+}
+const linkedLocation = (wt: string, over: Record<string, unknown> = {}): Record<string, unknown> =>
+  location({ directory: wt, ...over }, { directory: wt, canonical: "/repo" });
 const location = (over: Record<string, unknown> = {}, project: Record<string, unknown> = {}): Record<string, unknown> => ({
   directory: "/repo",
   project: { id: "project", directory: "/repo", canonical: "/repo", ...project },
@@ -314,14 +337,141 @@ const location = (over: Record<string, unknown> = {}, project: Record<string, un
 
 describe("Location / project root verification", () => {
   it("accepts a published, canonical, main-worktree project root containing the session directory", async () => {
-    expect(await verifyProjectRoot(location(), memFs(verifiedNodes))).toEqual({ ok: true, root: "/repo" });
-    expect(await verifyProjectRoot(location({ directory: "/repo/sub" }), memFs(verifiedNodes))).toEqual({ ok: true, root: "/repo" });
+    expect(await verifyProjectRoot(location(), memFs(verifiedNodes))).toEqual({ ok: true, root: "/repo", kind: "MAIN" });
+    expect(await verifyProjectRoot(location({ directory: "/repo/sub" }), memFs(verifiedNodes))).toEqual({ ok: true, root: "/repo", kind: "MAIN" });
+  });
+
+  it("main path is unchanged and tagged MAIN", async () => {
+    expect(await verifyProjectRoot(location(), memFs(verifiedNodes))).toEqual({ ok: true, root: "/repo", kind: "MAIN" });
+    expect(await verifyProjectRoot(location({ directory: "/repo/sub" }), memFs(verifiedNodes))).toEqual({ ok: true, root: "/repo", kind: "MAIN" });
+  });
+
+  it("accepts a linked worktree (absolute, relative, nested, session subdirectory)", async () => {
+    for (const opts of [{}, { relative: true }, { nested: true }, { relative: true, nested: true }]) {
+      const { nodes, contents, wt } = linkedNodes(opts);
+      expect([opts, await verifyProjectRoot(linkedLocation(wt), memFs(nodes, {}, [], contents))])
+        .toEqual([opts, { ok: true, root: wt, kind: "LINKED_WORKTREE" }]);
+      expect([opts, await verifyProjectRoot(linkedLocation(wt, { directory: `${wt}/sub` }), memFs(nodes, {}, [], contents))])
+        .toEqual([opts, { ok: true, root: wt, kind: "LINKED_WORKTREE" }]);
+    }
+  });
+
+  it("accepts a back-link that resolves to the same path", async () => {
+    for (const backLink of ["/wt/../wt/.git", "/wt/.git/"]) {
+      const { nodes, contents, wt } = linkedNodes({});
+      const fs = memFs(nodes, {}, [], { ...contents, [`${ADMIN}/gitdir`]: `${backLink}\n` });
+      expect([backLink, await verifyProjectRoot(linkedLocation(wt), fs)]).toEqual([backLink, { ok: true, root: wt, kind: "LINKED_WORKTREE" }]);
+    }
+  });
+
+  it("rejects every linked-path violation", async () => {
+    type Case = Readonly<{ nodes?: Record<string, Node | undefined>; contents?: Record<string, string>; links?: Record<string, string>; loc?: Record<string, unknown>; ops?: (base: ConfigFsOps) => ConfigFsOps }>;
+    const OTHER = "/repo/.git/worktrees/other";
+    const cases: Array<[string, Case]> = [
+      ["forged gitfile (back-link points at another worktree)", { nodes: { [OTHER]: "dir", [`${OTHER}/commondir`]: "file", [`${OTHER}/gitdir`]: "file" }, contents: { "/wt/.git": `gitdir: ${OTHER}\n`, [`${OTHER}/commondir`]: "../..\n", [`${OTHER}/gitdir`]: "/elsewhere/.git\n" } }],
+      ["back-link /wt/.git.bak", { contents: { [`${ADMIN}/gitdir`]: "/wt/.git.bak\n" } }],
+      ["gitfile is a symlink", { nodes: { "/wt/.git": "symlink" } }],
+      ["gitfile is a directory", { nodes: { "/wt/.git": "dir" } }],
+      ["gitfile over GITFILE_MAX_BYTES (metadata)", { nodes: { "/wt/.git": { file: 4097 } } }],
+      ["gitfile over GITFILE_MAX_BYTES (content)", { contents: { "/wt/.git": `gitdir: ${ADMIN}${"/x".repeat(2100)}` } }],
+      ["gitfile grammar violation (CRLF)", { contents: { "/wt/.git": `gitdir: ${ADMIN}\r\n` } }],
+      ["gitfile grammar violation (no prefix)", { contents: { "/wt/.git": `${ADMIN}\n` } }],
+      ["gitfile grammar violation (extra line)", { contents: { "/wt/.git": `gitdir: ${ADMIN}\n\n` } }],
+      ["admin dir outside <G>/worktrees", { nodes: { "/admin": "dir", "/admin/commondir": "file", "/admin/gitdir": "file" }, contents: { "/wt/.git": "gitdir: /admin\n", "/admin/commondir": "/repo/.git\n", "/admin/gitdir": "/wt/.git\n" } }],
+      ["submodule-style admin dir <G>/modules/x", { nodes: { "/repo/.git/modules": "dir", "/repo/.git/modules/x": "dir", "/repo/.git/modules/x/commondir": "file", "/repo/.git/modules/x/gitdir": "file" }, contents: { "/wt/.git": "gitdir: /repo/.git/modules/x\n", "/repo/.git/modules/x/commondir": "../..\n", "/repo/.git/modules/x/gitdir": "/wt/.git\n" } }],
+      ["commondir resolving elsewhere", { nodes: { "/elsewhere": "dir" }, contents: { [`${ADMIN}/commondir`]: "/elsewhere\n" } }],
+      ["commondir grammar violation", { contents: { [`${ADMIN}/commondir`]: "../..\n../..\n" } }],
+      ["admin dir missing (prunable)", { nodes: { [ADMIN]: undefined, [`${ADMIN}/commondir`]: undefined, [`${ADMIN}/gitdir`]: undefined } }],
+      ["admin gitdir missing", { ops: (base) => ({ ...base, readFile: async (root, rel, max) => { if (`${root}/${rel}` === `${ADMIN}/gitdir`) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return base.readFile(root, rel, max); } }) }],
+      ["<C>/.git missing", { nodes: { "/repo/.git": undefined } }],
+      ["<C>/.git is a symlink", { nodes: { "/repo/.git": "symlink" } }],
+      ["<C>/.git is a file", { nodes: { "/repo/.git": "file" } }],
+      ["bare-style canonical (<C> itself is the common dir)", { nodes: { "/bare.git": "dir", "/bare.git/worktrees": "dir", "/bare.git/worktrees/wt": "dir" }, contents: { "/wt/.git": "gitdir: /bare.git/worktrees/wt\n" }, loc: { project: { id: "project", directory: "/wt", canonical: "/bare.git" } } }],
+      ["session directory outside the worktree", { nodes: { "/other": "dir" }, loc: { directory: "/other" } }],
+      ["session directory is the main repo", { loc: { directory: "/repo" } }],
+      ["worktree inside <G>", {
+        nodes: { "/repo/.git/wt": "dir", "/repo/.git/wt/.git": "file" },
+        contents: { "/repo/.git/wt/.git": `gitdir: ${ADMIN}\n`, [`${ADMIN}/gitdir`]: "/repo/.git/wt/.git\n" },
+        loc: { directory: "/repo/.git/wt", project: { id: "project", directory: "/repo/.git/wt", canonical: "/repo" } },
+      }],
+      ["workspaceID present", { loc: { workspaceID: "ws_1" } }],
+      ["realpath throwing", { ops: (base) => ({ ...base, realpath: async (p) => { if (p === ADMIN) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return base.realpath(p); } }) }],
+      ["worktree root is the filesystem root", { nodes: { "/": "dir" }, loc: { directory: "/", project: { id: "project", directory: "/", canonical: "/repo" } } }],
+    ];
+    for (const [name, c] of cases) {
+      const { nodes, contents, wt } = linkedNodes({});
+      const merged: Record<string, Node> = { ...nodes };
+      for (const [k, v] of Object.entries(c.nodes ?? {})) {
+        if (v === undefined) delete merged[k];
+        else merged[k] = v;
+      }
+      const base = memFs(merged, c.links ?? {}, [], { ...contents, ...c.contents });
+      const ops = c.ops ? c.ops(base) : base;
+      expect([name, (await verifyProjectRoot({ ...linkedLocation(wt), ...c.loc }, ops)).ok]).toEqual([name, false]);
+    }
+  });
+
+  it("node port tags every result with its own verification", async () => {
+    const { nodes, contents, wt } = linkedNodes({});
+    const port = createNodeConfigReadPort({ location: linkedLocation(wt), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs({ ...nodes, "/cfg": "dir", "/cfg/opencode": "dir" }, {}, [], contents) });
+    expect((await port.read("global")).root).toBe("LINKED_WORKTREE");
+    expect(await port.read("project")).toMatchObject({ kind: "absent", root: "LINKED_WORKTREE" });
+    const present = createNodeConfigReadPort({
+      location: linkedLocation(wt), env: { home: "/home/u", xdgConfigHome: "/cfg" },
+      ops: memFs({ ...nodes, "/cfg": "dir", "/cfg/opencode": "dir", "/wt/.opencode": "dir", "/wt/.opencode/justice.jsonc": "file" }, {}, [], contents),
+    });
+    expect(await present.read("project")).toMatchObject({ kind: "present", root: "LINKED_WORKTREE" });
+    const mainPresent = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs({ ...verifiedNodes, "/cfg/opencode/justice.jsonc": "file" }) });
+    expect(await mainPresent.read("global")).toMatchObject({ kind: "present", root: "MAIN" });
+    const bad = createNodeConfigReadPort({ location: location({ directory: "/other" }), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes) });
+    expect(await bad.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" });
+  });
+
+  it("an unverified linked worktree reads no configuration file", async () => {
+    const reads: string[] = [];
+    const nodes: Record<string, Node> = {
+      ...verifiedNodes, "/forged": "dir", "/forged/.git": "file", "/forged/.opencode": "dir", "/forged/.opencode/justice.jsonc": "file",
+      "/cfg/opencode/justice.jsonc": "file", [ADMIN]: "dir", "/repo/.git/worktrees": "dir", [`${ADMIN}/commondir`]: "file", [`${ADMIN}/gitdir`]: "file",
+    };
+    const contents = { "/forged/.git": `gitdir: ${ADMIN}\n`, [`${ADMIN}/commondir`]: "../..\n", [`${ADMIN}/gitdir`]: "/wt/.git\n" };
+    const port = createNodeConfigReadPort({ location: linkedLocation("/forged"), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(nodes, {}, reads, contents) });
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" });
+    expect(await port.read("project")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" });
+    expect(configReads(reads)).toEqual([]);
+    expect(reads).toContain("/forged/.git");
+  });
+
+  it("verified root with undeterminable Global directory keeps ROOT_UNVERIFIED and tags MAIN", async () => {
+    const reads: string[] = [];
+    const port = createNodeConfigReadPort({ location: location(), env: {}, ops: memFs(verifiedNodes, {}, reads) });
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "MAIN" });
+    expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
+    expect(configReads(reads)).toEqual([]);
+
+    const { nodes, contents, wt } = linkedNodes({});
+    const linkedReads: string[] = [];
+    const linked = createNodeConfigReadPort({ location: linkedLocation(wt), env: {}, ops: memFs(nodes, {}, linkedReads, contents) });
+    expect(await linked.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "LINKED_WORKTREE" });
+    expect(await linked.read("project")).toEqual({ kind: "absent", root: "LINKED_WORKTREE" });
+    expect(configReads(linkedReads)).toEqual([]);
+  });
+
+  it("an exception before any verification outcome is READ_UNAVAILABLE without a tag", async () => {
+    const throwing = { get workspaceID(): never { throw new Error("boom"); }, directory: "/repo", project: { id: "p", directory: "/repo", canonical: "/repo" } };
+    const port = createNodeConfigReadPort({ location: throwing, env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes) });
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+  });
+
+  it("an exception after verification keeps the verified tag", async () => {
+    const ops: ConfigFsOps = { ...memFs(verifiedNodes), lstat: async (p) => { if (p === "/cfg/opencode") throw new Error("boom"); return memFs(verifiedNodes).lstat(p); } };
+    const port = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops });
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" });
   });
 
   it("rejects_unverified_project_root", async () => {
     const fs = memFs({ ...verifiedNodes, "/wt": "dir", "/wt/.git": "file", "/other": "dir", "/repo2": "dir" }, { "/alias": "/repo" });
     const cases: Array<[string, Record<string, unknown>]> = [
-      ["separate worktree (directory != canonical)", location({ directory: "/wt" }, { directory: "/wt" })],
+      ["worktree without admin metadata", location({ directory: "/wt" }, { directory: "/wt" })],
       ["worktree .git file", location({ directory: "/wt" }, { directory: "/wt", canonical: "/wt" })],
       ["workspace", location({ workspaceID: "ws_1" })],
       ["directory mismatch", location({ directory: "/other" })],
@@ -340,8 +490,8 @@ describe("Location / project root verification", () => {
   it("an unverified root stops the port with ROOT_UNVERIFIED before any file is read (never absent)", async () => {
     const reads: string[] = [];
     const port = createNodeConfigReadPort({ location: location({ directory: "/other" }), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes, {}, reads) });
-    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED" });
-    expect(await port.read("project")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED" });
+    expect(await port.read("global")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" });
+    expect(await port.read("project")).toEqual({ kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" });
     expect(reads).toEqual([]);
     expect(failure(await loadActivationInput(deps(port, { legacy: { kind: "valid", build: async () => legacyInput } })))).toBe("CONTEXT_UNAVAILABLE");
   });
@@ -363,10 +513,10 @@ describe("Location / project root verification", () => {
     expect((await port.read("project")).kind).toBe("present");
     expect(reads).toEqual(["/cfg/opencode/justice.jsonc", "/repo/.opencode/justice.jsonc"]);
     const absent = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes) });
-    expect(await absent.read("global")).toEqual({ kind: "absent" });
-    expect(await absent.read("project")).toEqual({ kind: "absent" });
+    expect(await absent.read("global")).toEqual({ kind: "absent", root: "MAIN" });
+    expect(await absent.read("project")).toEqual({ kind: "absent", root: "MAIN" });
     const noConfigDir = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs({ "/repo": "dir", "/repo/.git": "dir", "/cfg": "dir" }) });
-    expect(await noConfigDir.read("global")).toEqual({ kind: "absent" });
+    expect(await noConfigDir.read("global")).toEqual({ kind: "absent", root: "MAIN" });
   });
 
   it("enforces 256 KiB before reading; symlink/non-regular/access errors are unavailable, never absent", async () => {
@@ -375,15 +525,15 @@ describe("Location / project root verification", () => {
       location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" },
       ops: memFs({ ...verifiedNodes, "/cfg/opencode/justice.jsonc": { file: 256 * 1024 + 1 } }, {}, reads),
     });
-    expect(await big.read("global")).toEqual({ kind: "unavailable", reason: "LIMIT_EXCEEDED" });
+    expect(await big.read("global")).toEqual({ kind: "unavailable", reason: "LIMIT_EXCEEDED", root: "MAIN" });
     expect(reads).toEqual([]);
     const linked = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs({ ...verifiedNodes, "/repo/.opencode": "symlink" }, {}, reads) });
-    expect(await linked.read("project")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+    expect(await linked.read("project")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" });
     const dirAsFile = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs({ ...verifiedNodes, "/cfg/opencode/justice.jsonc": "dir" }, {}, reads) });
-    expect(await dirAsFile.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+    expect(await dirAsFile.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" });
     const denied: ConfigFsOps = { ...memFs(verifiedNodes), lstat: async (p) => { if (p === "/cfg/opencode") throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return memFs(verifiedNodes).lstat(p); } };
     const deniedPort = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: denied });
-    expect(await deniedPort.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE" });
+    expect(await deniedPort.read("global")).toEqual({ kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" });
     expect(reads).toEqual([]);
   });
 
@@ -391,12 +541,12 @@ describe("Location / project root verification", () => {
     const env = { home: "/home/u", xdgConfigHome: "/cfg" };
     const errno = (code: string): Error => Object.assign(new Error(code), { code });
     const globalPort = (ops: ConfigFsOps) => createNodeConfigReadPort({ location: location(), env, ops });
-    const UNAVAILABLE = { kind: "unavailable", reason: "READ_UNAVAILABLE" };
+    const UNAVAILABLE = { kind: "unavailable", reason: "READ_UNAVAILABLE", root: "MAIN" };
     const dangling = (): ConfigFsOps => memFs({ ...verifiedNodes, "/cfg/opencode": "symlink" }, { "/cfg/opencode": "/nowhere" });
     const parentOnly = { "/repo": "dir", "/repo/.git": "dir", "/cfg": "dir" } as Record<string, Node>;
 
     it("missing directory under a verified parent is absent", async () => {
-      expect(await globalPort(memFs(parentOnly)).read("global")).toEqual({ kind: "absent" });
+      expect(await globalPort(memFs(parentOnly)).read("global")).toEqual({ kind: "absent", root: "MAIN" });
     });
 
     it("dangling symlink (realpath ENOENT, lstat succeeds) is READ_UNAVAILABLE", async () => {
@@ -424,7 +574,7 @@ describe("Location / project root verification", () => {
     it("dangling global + absent project never falls back to legacy (CONTEXT_UNAVAILABLE)", async () => {
       const build = vi.fn(async () => legacyInput);
       const port = globalPort(dangling());
-      expect(await port.read("project")).toEqual({ kind: "absent" });
+      expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
       expect(failure(await loadActivationInput(deps(port, { legacy: { kind: "valid", build } })))).toBe("CONTEXT_UNAVAILABLE");
       expect(build).not.toHaveBeenCalled();
     });

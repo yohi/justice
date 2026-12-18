@@ -9,11 +9,16 @@ import {
   type ConfigResult,
   type RawLayer,
 } from "../../core/s4-model-config/schema";
+import type { VerifiedRootTag } from "../../core/s4-model-config/project-root";
 
+/**
+ * `root` is the outcome of the project-root verification performed for this read (spec §6.1),
+ * independent of `reason`. Ports that perform no verification (mocks, snapshots) omit it.
+ */
 export type ReadResult =
-  | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "present"; bytes: Uint8Array }>
-  | Readonly<{ kind: "unavailable"; reason: ConfigReason }>;
+  | Readonly<{ kind: "absent"; root?: VerifiedRootTag }>
+  | Readonly<{ kind: "present"; bytes: Uint8Array; root?: VerifiedRootTag }>
+  | Readonly<{ kind: "unavailable"; reason: ConfigReason; root?: VerifiedRootTag }>;
 
 /** Built from an already-verified location; never takes an arbitrary path. */
 export interface ConfigReadPort {
