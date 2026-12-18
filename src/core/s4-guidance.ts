@@ -1,5 +1,6 @@
 import { s4IdSchema, type Candidate } from "./s4-registry";
 import { resolveRequest, validateRequestBase, type RequestInput, type Resolution } from "./s4-resolution";
+import type { ProjectRootStatus } from "./s4-model-config/project-root";
 import type { SourceProjection } from "./s4-model-config/resolve-config";
 
 const notice = "Advisory only; not authorization or proof of native executability.";
@@ -28,7 +29,8 @@ export type S4NamedRequest = Readonly<{
 }>;
 export type S4NativeModel = Readonly<{ provider: string; model: string; variant?: string }>;
 /** Model configuration metadata recorded at activation (new format only); never read by guidance/resolution. */
-export type ModelConfigMeta = Readonly<{ profile: string; revision: string; source: SourceProjection }>;
+/** `projectRoot` is the root status of the activation read this snapshot was built from (never re-evaluated). */
+export type ModelConfigMeta = Readonly<{ profile: string; revision: string; source: SourceProjection; projectRoot?: ProjectRootStatus }>;
 export type S4MultiInput = Readonly<{
   /** Snapshot and policy shared by every request; per-request fields are supplied by `requests`. */
   base: Omit<RequestInput, "agent" | "category" | "explicit" | "allowFallback">;

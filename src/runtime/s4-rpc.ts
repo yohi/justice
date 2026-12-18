@@ -8,6 +8,7 @@
 // absolute paths, credentials, billing references or prompts.
 
 import type { S4MultiInput } from "../core/s4-guidance";
+import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
 
@@ -35,14 +36,23 @@ export type S4UnavailableReason =
 
 /** Activation failures exposed by the input loader: a subset of S4UnavailableReason (internal ConfigReason never leaks). */
 export type ActivationFailure = Extract<S4UnavailableReason, "CONFIG_INVALID" | "CONTEXT_UNAVAILABLE" | "NATIVE_READ_FAILED" | "ACTIVATION_FAILED">;
-export type ActivationResult = Readonly<{ ok: true; value: S4MultiInput }> | Readonly<{ ok: false; reason: ActivationFailure }>;
+/** A failure carries `projectRoot`, the root status of the activation read it was based on (absent = UNKNOWN). */
+export type ActivationResult =
+  | Readonly<{ ok: true; value: S4MultiInput }>
+  | Readonly<{ ok: false; reason: ActivationFailure; projectRoot?: ProjectRootStatus }>;
 const ACTIVATION_FAILURES = new Set<unknown>(["CONFIG_INVALID", "CONTEXT_UNAVAILABLE", "NATIVE_READ_FAILED", "ACTIVATION_FAILED"]);
 
-/** Read-only observation of the current configuration files (never applied to an active snapshot). */
+/**
+ * Read-only observation of the current configuration files (never applied to an active snapshot).
+ * `projectRoot` is the root status of the same read (absent = UNKNOWN).
+ */
 export type S4ConfigRevisionView =
-  | Readonly<{ state: "PRESENT"; revision: string }>
-  | Readonly<{ state: "ABSENT" }>
-  | Readonly<{ state: "UNKNOWN" }>;
+  | Readonly<{ state: "PRESENT"; revision: string; projectRoot?: ProjectRootStatus }>
+  | Readonly<{ state: "ABSENT"; projectRoot?: ProjectRootStatus }>
+  | Readonly<{ state: "UNKNOWN"; projectRoot?: ProjectRootStatus }>;
+
+/** Which response a STATUS block is rendered for: the ON success/OFF responses, or the STATUS response. */
+export type S4RenderContext = "ON" | "STATUS";
 
 /** Maximum response text in UTF-16 code units; larger output is UNAVAILABLE, never silently truncated. */
 export const S4_RPC_MAX_TEXT = 65536;
@@ -163,8 +173,12 @@ function revisionLabel(view: S4ConfigRevisionView | undefined): string {
   return view.state === "PRESENT" && typeof view.revision === "string" && DIGEST_PATTERN.test(view.revision) ? view.revision : "UNKNOWN";
 }
 
-/** Bounded projection of new-format metadata: safe IDs, digests, layer names and counts only. */
-function renderConfigMeta(meta: unknown, current: S4ConfigRevisionView | undefined): string[] {
+/**
+ * Bounded projection of new-format metadata: safe IDs, digests, layer names, counts and root statuses only.
+ * Snapshot Project Root (both contexts) is the stored activation read's status; Current Project Root
+ * (STATUS only, always) is the status of this response's revision read, UNKNOWN when there was none.
+ */
+function renderConfigMeta(meta: unknown, current: S4ConfigRevisionView | undefined, context: S4RenderContext): string[] {
   const m = isRecord(meta) ? meta : {};
   const active = typeof m.revision === "string" && DIGEST_PATTERN.test(m.revision) ? m.revision : "UNKNOWN";
   const source = isRecord(m.source) ? m.source : {};
@@ -188,6 +202,7 @@ function renderConfigMeta(meta: unknown, current: S4ConfigRevisionView | undefin
     countable
       ? `  Definition Sources: global=${counts.get("global") ?? 0} project=${counts.get("project") ?? 0} profile=${counts.get("profile") ?? 0} aliasRefs=${aliasRefs.size}`
       : "  Definition Sources: UNKNOWN",
+    `  Snapshot Project Root: ${toProjectRootStatus(m.projectRoot)}`,
   ];
   if (current !== undefined) {
     const file = revisionLabel(current);
@@ -195,6 +210,7 @@ function renderConfigMeta(meta: unknown, current: S4ConfigRevisionView | undefin
     lines.push(`  Current File Revision: ${file}`, `  Revision State: ${state}`);
     if (state === "CHANGED_REQUIRES_REON") lines.push("  Note: run justice-s4-on again to use the current files; this session keeps its snapshot.");
   }
+  if (context === "STATUS") lines.push(`  Current Project Root: ${toProjectRootStatus(isRecord(current) ? current.projectRoot : undefined)}`);
   return lines;
 }
 
@@ -212,12 +228,14 @@ function renderEntry(entry: S4StatusEntry): string[] {
 /**
  * Renders a STATUS snapshot; `ok` is false when the snapshot is inconsistent, UNAVAILABLE, or over budget.
  * Configuration lines are added only for a new-format snapshot (`configMeta`); legacy output is unchanged.
- * `current` is a read-only observation of the files, shown only when supplied.
+ * `current` is a read-only observation of the files, shown only when supplied. `context` selects the
+ * response: "ON" (ON success, OFF, formatS4Status) or "STATUS" (adds Current Project Root).
  */
 export function renderS4Status(
   snapshot: S4StatusSnapshot,
   version: string,
   current?: S4ConfigRevisionView,
+  context: S4RenderContext = "ON",
 ): Readonly<{ ok: boolean; text: string }> {
   const head = `${PREFIX} STATUS (version ${VERSION_PATTERN.test(version) ? version : "UNKNOWN"})`;
   const failed = (reason: string): Readonly<{ ok: boolean; text: string }> =>
@@ -231,7 +249,7 @@ export function renderS4Status(
     const lines = [
       head, "state=ON", NOTICE,
       `requests=${snapshot.entries.length} candidates=${snapshot.candidateCount} unavailable=${snapshot.unavailableCount} guidanceOmitted=${snapshot.guidanceOmitted}`,
-      ...("configMeta" in snapshot && snapshot.configMeta !== undefined ? renderConfigMeta(snapshot.configMeta, current) : []),
+      ...("configMeta" in snapshot && snapshot.configMeta !== undefined ? renderConfigMeta(snapshot.configMeta, current, context) : []),
       ...snapshot.entries.flatMap(renderEntry),
     ];
     const text = lines.join("\n");
@@ -255,11 +273,14 @@ function response(outcome: S4RpcOutcome, text: string): S4RpcResponse {
 const rejected = (reason: S4RejectReason): S4RpcResponse =>
   response("REJECTED", `${PREFIX}: REJECTED reason=${reason} (no change applied by this request; advisory only, not authorization)`);
 
-/** `state` is OFF only when this request confirmed OFF; UNKNOWN when it cannot be confirmed; omitted when unchanged. */
-const unavailable = (reason: S4UnavailableReason, state?: "OFF" | "UNKNOWN"): S4RpcResponse =>
+/**
+ * `state` is OFF only when this request confirmed OFF; UNKNOWN when it cannot be confirmed; omitted when unchanged.
+ * `projectRoot` is appended only when passed (ON failures produced by `loadInput`).
+ */
+const unavailable = (reason: S4UnavailableReason, state?: "OFF" | "UNKNOWN", projectRoot?: ProjectRootStatus): S4RpcResponse =>
   response("UNAVAILABLE", state === undefined
     ? `${PREFIX}: UNAVAILABLE reason=${reason} (no change applied by this request; advisory only, not authorization)`
-    : `${PREFIX}: UNAVAILABLE reason=${reason} state=${state} (advisory only, not authorization)`);
+    : `${PREFIX}: UNAVAILABLE reason=${reason} state=${state}${projectRoot === undefined ? "" : ` projectRoot=${projectRoot}`} (advisory only, not authorization)`);
 
 /** Fixed answer for a registered RPC that cannot serve S4 (invalid configuration, unsupported workspace). */
 export function createS4FixedResponder(
@@ -350,10 +371,10 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
 
   const current = (sessionID: string, order: number): boolean => !disposed && activeGeneration.get(sessionID) === order;
   const stale = (): S4RpcResponse => (disposed ? unavailable("DISPOSED") : rejected("SUPERSEDED"));
-  /** Only for the current generation: confirm OFF (never restore an older ON). */
-  const failOff = (sessionID: string, reason: S4UnavailableReason): S4RpcResponse => {
+  /** Only for the current generation: confirm OFF (never restore an older ON). `projectRoot` only from loadInput failures. */
+  const failOff = (sessionID: string, reason: S4UnavailableReason, projectRoot?: ProjectRootStatus): S4RpcResponse => {
     service.off(sessionID);
-    return unavailable(reason, "OFF");
+    return unavailable(reason, "OFF", projectRoot);
   };
 
   const readRevision = async (): Promise<S4ConfigRevisionView> => {
@@ -375,7 +396,8 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       // Re-read the committed state after the await; the active snapshot itself is never recomputed.
       snapshot = service.statusSnapshot(sessionID, directory);
     }
-    const rendered = renderS4Status(snapshot, version, current);
+    // No read here besides the revision read above: Current Project Root comes only from that read.
+    const rendered = renderS4Status(snapshot, version, current, "STATUS");
     return response(rendered.ok && snapshot.state !== "UNAVAILABLE" ? "OK" : "UNAVAILABLE", rendered.text);
   };
 
@@ -384,12 +406,12 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     try {
       result = await deps.loadInput();
     } catch {
-      return current(sessionID, order) ? failOff(sessionID, "NATIVE_READ_FAILED") : stale();
+      return current(sessionID, order) ? failOff(sessionID, "NATIVE_READ_FAILED", "UNKNOWN") : stale();
     }
     // Current generation first: an older result (success or failure) never turns a newer ON off.
     if (!current(sessionID, order)) return stale();
     if (!isRecord(result) || (result.ok !== true && !ACTIVATION_FAILURES.has(result.reason))) return failOff(sessionID, "ACTIVATION_FAILED");
-    if (!result.ok) return failOff(sessionID, result.reason);
+    if (!result.ok) return failOff(sessionID, result.reason, toProjectRootStatus(result.projectRoot));
     const input = result.value;
     // Final identity recheck after the awaited Native reads.
     const recheck = await validateSession(sessionID);

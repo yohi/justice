@@ -15,13 +15,14 @@ import {
   GITFILE_MAX_BYTES,
   parseGitPointer,
   type ProjectRootKind,
+  type ProjectRootStatus,
   type VerifiedRootTag,
 } from "../../core/s4-model-config/project-root";
 import { resolveConfig, type ParseConcrete } from "../../core/s4-model-config/resolve-config";
 import { CONFIG_LIMITS, type ConfigReason } from "../../core/s4-model-config/schema";
 import { createS1aReadOnlySource, S1aReadError } from "../s1a-read-only-fs";
 import type { ActivationFailure, ActivationResult, S4ConfigRevisionView } from "../s4-rpc";
-import { loadConfig, readConfigRevision, type ConfigReadPort, type ReadResult } from "./loader";
+import { loadConfigWithRoot, readConfigRevisionWithRoot, type ConfigReadPort, type ReadResult } from "./loader";
 
 /** §8.1: CONFIG_WIDE_INVALID -> CONFIG_INVALID; root/location/read uncertainty -> CONTEXT_UNAVAILABLE. */
 export function mapConfigReason(reason: ConfigReason): ActivationFailure {
@@ -47,33 +48,38 @@ export type ActivationDeps = Readonly<{
   parseConcrete: ParseConcrete;
 }>;
 
-const failed = (reason: ActivationFailure): ActivationResult => Object.freeze({ ok: false as const, reason });
+const failedWith = (reason: ActivationFailure, projectRoot: ProjectRootStatus): ActivationResult =>
+  Object.freeze({ ok: false as const, reason, projectRoot });
 
-async function activateLegacy(legacy: LegacySource): Promise<ActivationResult> {
-  if (legacy.kind !== "valid") return failed("CONFIG_INVALID");
+async function activateLegacy(legacy: LegacySource, projectRoot: ProjectRootStatus): Promise<ActivationResult> {
+  if (legacy.kind !== "valid") return failedWith("CONFIG_INVALID", projectRoot);
   let input: S4MultiInput | undefined;
   try {
     input = await legacy.build();
   } catch {
-    return failed("NATIVE_READ_FAILED");
+    return failedWith("NATIVE_READ_FAILED", projectRoot);
   }
   // Legacy input is returned as-is (no configMeta): existing STATUS/Guidance stay byte-identical.
-  return input === undefined ? failed("ACTIVATION_FAILED") : Object.freeze({ ok: true as const, value: input });
+  return input === undefined ? failedWith("ACTIVATION_FAILED", projectRoot) : Object.freeze({ ok: true as const, value: input });
 }
 
 /**
  * Reads both layers on every ON (no registration-time caching), resolves and compiles the new format,
  * or defers to the legacy builder only when both files are verified absent.
+ * The activation read's root status goes into `configMeta.projectRoot` and onto every failure after the
+ * load; a thrown load has no verification outcome (UNKNOWN).
  */
 export async function loadActivationInput(deps: ActivationDeps): Promise<ActivationResult> {
-  let loaded: Awaited<ReturnType<typeof loadConfig>>;
+  let read: Awaited<ReturnType<typeof loadConfigWithRoot>>;
   try {
-    loaded = await loadConfig(deps.configPort, deps.legacy.kind !== "unspecified");
+    read = await loadConfigWithRoot(deps.configPort, deps.legacy.kind !== "unspecified");
   } catch {
-    return failed("CONTEXT_UNAVAILABLE");
+    return failedWith("CONTEXT_UNAVAILABLE", "UNKNOWN");
   }
+  const { result: loaded, root: projectRoot } = read;
+  const failed = (reason: ActivationFailure): ActivationResult => failedWith(reason, projectRoot);
   if (!loaded.ok) return failed(mapConfigReason(loaded.reason));
-  if (loaded.value.kind === "legacy") return activateLegacy(deps.legacy);
+  if (loaded.value.kind === "legacy") return activateLegacy(deps.legacy, projectRoot);
 
   let effective: ReturnType<typeof resolveConfig>;
   try {
@@ -102,13 +108,18 @@ export async function loadActivationInput(deps: ActivationDeps): Promise<Activat
     profile: effective.value.profile,
     revision: effective.value.revision,
     source: effective.value.source,
+    projectRoot,
   });
   return Object.freeze({ ok: true as const, value: Object.freeze({ ...compiled.value, configMeta }) });
 }
 
-/** Read-only observation of the current two-layer revision for STATUS; never applied to a snapshot. */
-export function readCurrentRevision(port: ConfigReadPort): Promise<S4ConfigRevisionView> {
-  return readConfigRevision(port);
+/**
+ * Read-only observation of the current two-layer revision for STATUS; never applied to a snapshot.
+ * `projectRoot` is the root status of this same read.
+ */
+export async function readCurrentRevision(port: ConfigReadPort): Promise<S4ConfigRevisionView> {
+  const { revision, root } = await readConfigRevisionWithRoot(port);
+  return Object.freeze({ ...revision, projectRoot: root });
 }
 
 // ---------------------------------------------------------------------------------------------

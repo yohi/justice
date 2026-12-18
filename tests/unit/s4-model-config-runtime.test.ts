@@ -3,6 +3,7 @@ import { relative as relativePath } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { S4MultiInput } from "../../src/core/s4-guidance";
 import { formatS4MultiGuidance } from "../../src/core/s4-guidance";
+import type { VerifiedRootTag } from "../../src/core/s4-model-config/project-root";
 import type { ConfigReason } from "../../src/core/s4-model-config/schema";
 import type { ParseConcrete } from "../../src/core/s4-model-config/resolve-config";
 import { layerRevision, loadConfig, type ConfigReadPort, type ReadResult } from "../../src/runtime/s4-model-config/loader";
@@ -623,7 +624,7 @@ function expectSafe(text: string): void {
   }
 }
 
-function controllerHarness(port: MemPort, options: { gate?: () => Promise<void> } = {}) {
+function controllerHarness(port: ConfigReadPort, options: { gate?: () => Promise<void> } = {}) {
   const service = createS4Advisory();
   const controller = createS4CommandController({
     service,
@@ -760,7 +761,8 @@ describe("Session snapshot per ON", () => {
     port.project = `{ "schemaVersion": 1, "activeProfile": "missing" }`;
     const failed = await h.send("justice-s4-on", "sessionA");
     expect(failed.outcome).toBe("UNAVAILABLE");
-    expect(failed.text).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONFIG_INVALID state=OFF (advisory only, not authorization)");
+    // An ON failure produced by loadInput carries projectRoot (spec §7); MemPort has no tags, so UNKNOWN.
+    expect(failed.text).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONFIG_INVALID state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
     expect(h.service.statusSnapshot("sessionA", DIRECTORY).state).toBe("OFF");
     expect(await h.controller.contextGuidance("sessionA")).toBeUndefined();
     port.project = { unavailable: "ROOT_UNVERIFIED" };
@@ -1023,5 +1025,135 @@ describe("Configuration guide new-format example", () => {
       new MemPort(block("s4-model-config-example:global"), block("s4-model-config-example:project")), { agents, models })));
     expect(economy.configMeta?.profile).toBe("economy");
     expect(entries(economy)).toEqual({ implementer: "UNAVAILABLE:UNKNOWN_AVAILABILITY", reviewer: "UNAVAILABLE:UNKNOWN_AVAILABILITY" });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Project root of each read (linked worktree spec §6.1, §7, §7.1). Expected text is fixed literals.
+// ---------------------------------------------------------------------------------------------
+
+/** Tags every result of `inner` with the tag current when the read starts; an optional gate holds the read. */
+class TaggedPort implements ConfigReadPort {
+  reads = 0;
+  gate: Promise<void> | undefined;
+  constructor(public inner: ConfigReadPort, public tag: VerifiedRootTag) {}
+  async read(scope: "global" | "project"): Promise<ReadResult> {
+    this.reads++;
+    const tag = this.tag;
+    const gate = this.gate;
+    if (gate !== undefined) await gate;
+    return { ...(await this.inner.read(scope)), root: tag };
+  }
+}
+
+describe("S4 project root of each read", () => {
+  const rootOf = (r: Awaited<ReturnType<typeof loadActivationInput>>): unknown => (r.ok ? r.value.configMeta?.projectRoot : r.projectRoot);
+
+  it("loadActivationInput records the activation read's root in configMeta and on every later failure", async () => {
+    const ok = await loadActivationInput(deps(new TaggedPort(new MemPort(GLOBAL), "LINKED_WORKTREE")));
+    expect(ok.ok).toBe(true);
+    expect(rootOf(ok)).toBe("LINKED_WORKTREE");
+    const unverified = await loadActivationInput(deps(new TaggedPort(new MemPort({ unavailable: "ROOT_UNVERIFIED" }), "UNVERIFIED")));
+    expect(unverified).toEqual({ ok: false, reason: "CONTEXT_UNAVAILABLE", projectRoot: "UNVERIFIED" });
+    const baseInvalid = await loadActivationInput(deps(new TaggedPort(new MemPort(GLOBAL), "MAIN"), { agents: nativeAgents.filter((a) => a.id !== "reviewer") }));
+    expect(baseInvalid).toEqual({ ok: false, reason: "CONFIG_INVALID", projectRoot: "MAIN" });
+    const nativeThrow = await loadActivationInput(deps(new TaggedPort(new MemPort(GLOBAL), "MAIN"), { readNative: async () => { throw new Error("boom"); } }));
+    expect(nativeThrow).toEqual({ ok: false, reason: "NATIVE_READ_FAILED", projectRoot: "MAIN" });
+    const mismatch = await loadActivationInput(deps(new TaggedPort(new MemPort(GLOBAL), "MAIN"), { readNative: async () => undefined }));
+    expect(mismatch).toEqual({ ok: false, reason: "ACTIVATION_FAILED", projectRoot: "MAIN" });
+    const absentBoth = new TaggedPort(new MemPort(), "LINKED_WORKTREE");
+    expect(await loadActivationInput(deps(absentBoth))).toEqual({ ok: false, reason: "CONFIG_INVALID", projectRoot: "LINKED_WORKTREE" });
+    expect(await loadActivationInput(deps(absentBoth, { legacy: { kind: "valid", build: async () => undefined } })))
+      .toEqual({ ok: false, reason: "ACTIVATION_FAILED", projectRoot: "LINKED_WORKTREE" });
+    // Legacy success is returned unchanged (no configMeta, no root).
+    const legacy = await loadActivationInput(deps(absentBoth, { legacy: { kind: "valid", build: async () => legacyInput } }));
+    expect(legacy).toEqual({ ok: true, value: legacyInput });
+    // A throwing port has no verification outcome: UNKNOWN; an untagged port is UNKNOWN too.
+    expect(await loadActivationInput(deps(new MemPort("THROW")))).toEqual({ ok: false, reason: "CONTEXT_UNAVAILABLE", projectRoot: "UNKNOWN" });
+    expect(rootOf(await loadActivationInput(deps(new MemPort(GLOBAL))))).toBe("UNKNOWN");
+  });
+
+  it("readCurrentRevision reports the root of the same read", async () => {
+    const port = new MemPort(GLOBAL);
+    const rev = await revisionOf(port);
+    expect(await readCurrentRevision(new TaggedPort(port, "LINKED_WORKTREE"))).toEqual({ state: "PRESENT", revision: rev, projectRoot: "LINKED_WORKTREE" });
+    expect(await readCurrentRevision(new TaggedPort(new MemPort(), "MAIN"))).toEqual({ state: "ABSENT", projectRoot: "MAIN" });
+    expect(await readCurrentRevision(new TaggedPort(new MemPort({ unavailable: "ROOT_UNVERIFIED" }), "UNVERIFIED"))).toEqual({ state: "UNKNOWN", projectRoot: "UNVERIFIED" });
+    expect(await readCurrentRevision(new MemPort("THROW"))).toEqual({ state: "UNKNOWN", projectRoot: "UNKNOWN" });
+  });
+
+  it("current and snapshot statuses come from their own reads", async () => {
+    const port = new TaggedPort(new MemPort(GLOBAL), "LINKED_WORKTREE");
+    const h = controllerHarness(port);
+    expect((await h.send("justice-s4-on", "sessionA")).outcome).toBe("OK");
+    // A re-ON (another session) whose activation read is pending with LINKED_WORKTREE ...
+    const gate = deferred<void>();
+    port.gate = gate.promise;
+    const reOn = h.send("justice-s4-on", "sessionB");
+    await flush();
+    // ... while STATUS reads with MAIN.
+    port.gate = undefined;
+    port.tag = "MAIN";
+    const status = await h.send("justice-s4-status", "sessionA");
+    expect(status.text).toContain("\n  Snapshot Project Root: LINKED_WORKTREE\n");
+    expect(status.text).toContain("\n  Current Project Root: MAIN\n");
+    port.tag = "LINKED_WORKTREE";
+    gate.resolve();
+    const b = await reOn;
+    expect(b.outcome).toBe("OK");
+    expect(b.text).toContain("\n  Snapshot Project Root: LINKED_WORKTREE\n");
+    port.tag = "UNVERIFIED";
+    const again = await h.send("justice-s4-status", "sessionA");
+    expect(again.text).toContain("\n  Snapshot Project Root: LINKED_WORKTREE\n");
+    expect(again.text).toContain("\n  Current Project Root: UNVERIFIED\n");
+  });
+
+  it("STATUS performs no read beyond the existing current revision read", async () => {
+    const port = new MemPort(GLOBAL);
+    const h = controllerHarness(port);
+    await h.send("justice-s4-on", "sessionA");
+    const before = port.reads;
+    await h.send("justice-s4-status", "sessionA");
+    expect(port.reads - before).toBe(2);
+    await h.send("justice-s4-status", "sessionOff");
+    expect(port.reads - before).toBe(2);
+
+    const bare = new MemPort(GLOBAL);
+    const controller = createS4CommandController({
+      service: createS4Advisory(), directory: DIRECTORY, projectID: "project", version: "6.3.0",
+      getSession: async (id: string) => validSession(id),
+      loadInput: () => loadActivationInput(deps(bare)),
+    });
+    await controller.handle({ command: "justice-s4-on", sessionID: "s", directory: DIRECTORY });
+    const afterOn = bare.reads;
+    const status = await controller.handle({ command: "justice-s4-status", sessionID: "s", directory: DIRECTORY });
+    expect(bare.reads).toBe(afterOn);
+    expect(status.text).toContain("\n  Current Project Root: UNKNOWN\n");
+  });
+
+  it("ON failure carries the activation read's root", async () => {
+    const h = controllerHarness(new TaggedPort(new MemPort({ unavailable: "ROOT_UNVERIFIED" }), "UNVERIFIED"));
+    expect((await h.send("justice-s4-on", "s")).text)
+      .toBe("Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=UNVERIFIED (advisory only, not authorization)");
+  });
+
+  it("ON failure from an undeterminable Global directory says projectRoot=MAIN", async () => {
+    const port = createNodeConfigReadPort({ location: location(), env: {}, ops: memFs(verifiedNodes) });
+    const h = controllerHarness(port);
+    const text = (await h.send("justice-s4-on", "s")).text;
+    expect(text).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=MAIN (advisory only, not authorization)");
+  });
+
+  it("a legacy ON failure produced by loadInput carries projectRoot", async () => {
+    const port = createNodeConfigReadPort({ location: location(), env: { home: "/home/u", xdgConfigHome: "/cfg" }, ops: memFs(verifiedNodes) });
+    expect(await port.read("global")).toEqual({ kind: "absent", root: "MAIN" });
+    expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
+    const controller = createS4CommandController({
+      service: createS4Advisory(), directory: DIRECTORY, projectID: "project", version: "6.3.0",
+      getSession: async (id: string) => validSession(id),
+      loadInput: () => loadActivationInput(deps(port, { legacy: { kind: "valid", build: async () => { throw new Error("boom"); } } })),
+    });
+    expect((await controller.handle({ command: "justice-s4-on", sessionID: "s", directory: DIRECTORY })).text)
+      .toBe("Justice S4 Advisory: UNAVAILABLE reason=NATIVE_READ_FAILED state=OFF projectRoot=MAIN (advisory only, not authorization)");
   });
 });

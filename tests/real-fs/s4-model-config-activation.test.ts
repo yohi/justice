@@ -122,7 +122,7 @@ describe("S4 model configuration activation (real FS)", () => {
     expect(await port.read("global")).toEqual({ kind: "absent", root: "MAIN" });
     expect(await port.read("project")).toEqual({ kind: "absent", root: "MAIN" });
     expect(reason(await loadActivationInput(deps(port)))).toBe("CONFIG_INVALID");
-    expect(await readCurrentRevision(port)).toEqual({ state: "ABSENT" });
+    expect(await readCurrentRevision(port)).toEqual({ state: "ABSENT", projectRoot: "MAIN" });
   });
 
   it("a dangling global opencode symlink is never absent: no legacy fallback (CONTEXT_UNAVAILABLE)", async () => {

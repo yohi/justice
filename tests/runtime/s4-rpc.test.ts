@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { S4MultiInput } from "../../src/core/s4-guidance";
+import type { ModelConfigMeta, S4MultiInput } from "../../src/core/s4-guidance";
 import { ADVISORY_RPC_DEFINITION } from "../../src/runtime/advisory-rpc";
-import { createS4Advisory, type S4StatusSnapshot } from "../../src/runtime/s4-advisory";
+import { createS4Advisory, type S4AdvisoryService, type S4StatusSnapshot } from "../../src/runtime/s4-advisory";
 import {
   S4_COMMAND_NAMES,
   S4_RPC_DEFINITION,
@@ -11,8 +11,10 @@ import {
   formatS4Status,
   parseS4RpcRequest,
   parseS4RpcResponse,
+  renderS4Status,
   type ActivationResult,
   type S4CommandName,
+  type S4ConfigRevisionView,
   type S4RpcResponse,
 } from "../../src/runtime/s4-rpc";
 
@@ -625,6 +627,235 @@ describe("S4 context guidance", () => {
       await h.controller.supplyContextGuidance("parent", g => { seen.push(g); });
       expect(seen).toHaveLength(1);
       expect(seen[0]).toContain("Request: impl");
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Project root display (linked worktree spec §6.1, §7, §7.1). Expected lines are fixed literals.
+// ---------------------------------------------------------------------------------------------
+
+const DIGEST_A = "a".repeat(64);
+const DIGEST_B = "b".repeat(64);
+const STATUS_NOTICE =
+  "Advisory only; not authorization. Native execution NOT_VERIFIED. Configured and recommended models " +
+  "reflect the settings snapshot recorded at the most recent activation and are never re-read by this " +
+  "command. The shown state is the committed state at the time of this response (UNKNOWN means it " +
+  "cannot be confirmed); later state is not guaranteed.";
+const EXISTING_META_LINES = [
+  "Configuration: justice.jsonc (schemaVersion 1)",
+  "  Profile: standard",
+  "  Profile Source: global",
+  "  Active Snapshot Revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "  Definition Sources: global=1 project=0 profile=0 aliasRefs=0",
+];
+const metaSource = Object.freeze({
+  profile: "standard",
+  profileLayer: "global" as const,
+  aliases: new Map(),
+  agents: new Map(),
+  categories: new Map(),
+  requests: new Map([["impl", Object.freeze({ layer: "global" as const, aliasRefs: Object.freeze([]) })]]),
+});
+const modern = (projectRoot?: unknown): S4MultiInput => ({
+  ...input,
+  configMeta: { profile: "standard", revision: DIGEST_A, source: metaSource, ...(projectRoot === undefined ? {} : { projectRoot }) } as ModelConfigMeta,
+});
+/** Lines from `Configuration:` up to (not including) the first request entry. */
+const configBlock = (text: string): string[] => {
+  const lines = text.split("\n");
+  const start = lines.indexOf("Configuration: justice.jsonc (schemaVersion 1)");
+  const end = lines.findIndex(line => line.startsWith("Request: "));
+  return start < 0 || end < 0 ? [] : lines.slice(start, end);
+};
+
+function rootController(opts: {
+  load?: () => Promise<ActivationResult>;
+  revision?: () => Promise<S4ConfigRevisionView>;
+  session?: (sessionID: string, call: number) => Promise<unknown>;
+  service?: Partial<S4AdvisoryService>;
+} = {}) {
+  const real = createS4Advisory();
+  let sessionCalls = 0;
+  const session = opts.session ?? (async (id: string) => validSession(id));
+  const controller = createS4CommandController({
+    service: Object.freeze({ ...real, ...opts.service }),
+    directory: DIRECTORY,
+    projectID: "project",
+    version: "6.1.0",
+    getSession: (id: string) => session(id, ++sessionCalls),
+    loadInput: opts.load ?? (async () => ({ ok: true, value: modern("LINKED_WORKTREE") })),
+    ...(opts.revision === undefined ? {} : { currentConfigRevision: opts.revision }),
+    isSessionNotFound: (error: unknown): boolean => error === NOT_FOUND,
+  });
+  const send = (command: S4CommandName): Promise<S4RpcResponse> => controller.handle({ command, sessionID: "parent", directory: DIRECTORY });
+  return { real, controller, send };
+}
+
+describe("S4 project root display", () => {
+  it("ON success response shows only the Snapshot line", async () => {
+    const h = rootController({ revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }) });
+    const on = await h.send("justice-s4-on");
+    expect(on.outcome).toBe("OK");
+    expect(configBlock(on.text)).toEqual([...EXISTING_META_LINES, "  Snapshot Project Root: LINKED_WORKTREE"]);
+    expect(on.text).not.toContain("Current ");
+    // formatS4Status keeps the ON context: the Snapshot line only.
+    const snapshot = h.real.statusSnapshot("parent", DIRECTORY);
+    expect(configBlock(formatS4Status(snapshot, "6.1.0"))).toEqual([...EXISTING_META_LINES, "  Snapshot Project Root: LINKED_WORKTREE"]);
+  });
+
+  it("STATUS with a revision dependency shows Snapshot, current revision lines, then Current", async () => {
+    const h = rootController({ revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "LINKED_WORKTREE" }) });
+    await h.send("justice-s4-on");
+    const status = await h.send("justice-s4-status");
+    expect(status.outcome).toBe("OK");
+    expect(configBlock(status.text)).toEqual([
+      ...EXISTING_META_LINES,
+      "  Snapshot Project Root: LINKED_WORKTREE",
+      "  Current File Revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "  Revision State: CURRENT",
+      "  Current Project Root: LINKED_WORKTREE",
+    ]);
+    const changed = rootController({ revision: async () => ({ state: "PRESENT", revision: DIGEST_B, projectRoot: "MAIN" }) });
+    await changed.send("justice-s4-on");
+    expect(configBlock((await changed.send("justice-s4-status")).text)).toEqual([
+      ...EXISTING_META_LINES,
+      "  Snapshot Project Root: LINKED_WORKTREE",
+      "  Current File Revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "  Revision State: CHANGED_REQUIRES_REON",
+      "  Note: run justice-s4-on again to use the current files; this session keeps its snapshot.",
+      "  Current Project Root: MAIN",
+    ]);
+  });
+
+  it("STATUS without a revision dependency shows Current Project Root: UNKNOWN and no current revision lines", async () => {
+    const h = rootController();
+    await h.send("justice-s4-on");
+    const status = await h.send("justice-s4-status");
+    expect(configBlock(status.text)).toEqual([
+      ...EXISTING_META_LINES,
+      "  Snapshot Project Root: LINKED_WORKTREE",
+      "  Current Project Root: UNKNOWN",
+    ]);
+  });
+
+  it("STATUS whose revision read throws shows Current File Revision: UNKNOWN and Current Project Root: UNKNOWN", async () => {
+    const h = rootController({ revision: async () => { throw new Error("boom /home/secret"); } });
+    await h.send("justice-s4-on");
+    const status = await h.send("justice-s4-status");
+    expectSafe(status);
+    expect(configBlock(status.text)).toEqual([
+      ...EXISTING_META_LINES,
+      "  Snapshot Project Root: LINKED_WORKTREE",
+      "  Current File Revision: UNKNOWN",
+      "  Revision State: UNKNOWN",
+      "  Current Project Root: UNKNOWN",
+    ]);
+  });
+
+  it("STATUS separates the activation snapshot root from the current read root", async () => {
+    const h = rootController({ revision: async () => ({ state: "UNKNOWN", projectRoot: "UNVERIFIED" }) });
+    await h.send("justice-s4-on");
+    expect(configBlock((await h.send("justice-s4-status")).text)).toEqual([
+      ...EXISTING_META_LINES,
+      "  Snapshot Project Root: LINKED_WORKTREE",
+      "  Current File Revision: UNKNOWN",
+      "  Revision State: UNKNOWN",
+      "  Current Project Root: UNVERIFIED",
+    ]);
+  });
+
+  it("missing or invalid values render UNKNOWN, never UNVERIFIED", () => {
+    const real = createS4Advisory();
+    for (const [name, meta, current] of [
+      ["missing", undefined, { state: "PRESENT", revision: DIGEST_A }],
+      ["invalid", "bogus", { state: "PRESENT", revision: DIGEST_A, projectRoot: "bogus" }],
+      ["wrong type", 1, { state: "PRESENT", revision: DIGEST_A, projectRoot: null }],
+    ] as const) {
+      expect(real.onMulti(name, DIRECTORY, modern(meta))).toBe(true);
+      const snapshot = real.statusSnapshot(name, DIRECTORY);
+      const rendered = renderS4Status(snapshot, "6.1.0", current as unknown as S4ConfigRevisionView, "STATUS");
+      expect(rendered.ok).toBe(true);
+      expect([name, configBlock(rendered.text)]).toEqual([name, [
+        ...EXISTING_META_LINES,
+        "  Snapshot Project Root: UNKNOWN",
+        "  Current File Revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "  Revision State: CURRENT",
+        "  Current Project Root: UNKNOWN",
+      ]]);
+      expect(rendered.text).not.toContain("UNVERIFIED");
+    }
+  });
+
+  it("ON failure carries the activation read's root", async () => {
+    const carried = rootController({ load: async () => ({ ok: false, reason: "CONTEXT_UNAVAILABLE", projectRoot: "UNVERIFIED" }) });
+    const onText = (await carried.send("justice-s4-on")).text;
+    expect(onText).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=UNVERIFIED (advisory only, not authorization)");
+    const thrown = rootController({ load: async () => { throw new Error("boom /home/secret"); } });
+    const thrownText = (await thrown.send("justice-s4-on")).text;
+    expect(thrownText).toBe("Justice S4 Advisory: UNAVAILABLE reason=NATIVE_READ_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
+    const absent = rootController({ load: async () => ({ ok: false, reason: "CONFIG_INVALID" }) });
+    expect((await absent.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONFIG_INVALID state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
+    const invalid = rootController({ load: async () => ({ ok: false, reason: "ACTIVATION_FAILED", projectRoot: "bogus" } as unknown as ActivationResult) });
+    expect((await invalid.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
+  });
+
+  it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS / ON success output are byte-identical to master", async () => {
+    const off = rootController({ revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }) });
+    expect(await off.send("justice-s4-status")).toEqual({
+      outcome: "OK",
+      text: `Justice S4 Advisory STATUS (version 6.1.0)\nstate=OFF\n${STATUS_NOTICE}`,
+    });
+    expect(await off.send("justice-s4-off")).toEqual({
+      outcome: "OK",
+      text: `Justice S4 Advisory: OFF applied for this session.\nJustice S4 Advisory STATUS (version 6.1.0)\nstate=OFF\n${STATUS_NOTICE}`,
+    });
+    const unavailableStatus = rootController({
+      revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }),
+      service: { statusSnapshot: () => ({ state: "UNAVAILABLE", advisoryOnly: true, reason: "SNAPSHOT_INVALID" }) },
+    });
+    expect(await unavailableStatus.send("justice-s4-status")).toEqual({
+      outcome: "UNAVAILABLE",
+      text: `Justice S4 Advisory STATUS (version 6.1.0)\nstate=UNAVAILABLE reason=SNAPSHOT_INVALID\n${STATUS_NOTICE}`,
+    });
+    const legacyBody = [
+      "Justice S4 Advisory STATUS (version 6.1.0)",
+      "state=ON",
+      STATUS_NOTICE,
+      "requests=1 candidates=1 unavailable=0 guidanceOmitted=0",
+      "Request: impl",
+      "  Native Agent: coder",
+      "  State: CANDIDATE_ONLY",
+      "  Configured Model: fixture/model-a",
+      "  Recommended Model: fixture/model-a",
+      "  Binding: MATCHING",
+    ].join("\n");
+    const legacy = rootController({
+      load: async () => ({ ok: true, value: input }),
+      revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }),
+    });
+    expect(await legacy.send("justice-s4-on")).toEqual({ outcome: "OK", text: `Justice S4 Advisory: ON applied for this session.\n${legacyBody}` });
+    expect(await legacy.send("justice-s4-status")).toEqual({ outcome: "OK", text: legacyBody });
+  });
+
+  it("ON failures not produced by loadInput are byte-identical to master", async () => {
+    const recheckRead = rootController({ session: async (id, call) => { if (call === 2) throw new Error("boom"); return validSession(id); } });
+    expect((await recheckRead.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=NATIVE_READ_FAILED state=OFF (advisory only, not authorization)");
+    const recheckMoved = rootController({ session: async (id, call) => (call === 2 ? { id, projectID: "project", location: { directory: "/other" } } : validSession(id)) });
+    expect((await recheckMoved.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF (advisory only, not authorization)");
+    const commit = rootController({ service: { onMulti: () => false } });
+    expect((await commit.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF (advisory only, not authorization)");
+    const snapshot = rootController({ service: { statusSnapshot: () => ({ state: "OFF", advisoryOnly: true }) } });
+    expect((await snapshot.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=SNAPSHOT_INVALID state=OFF (advisory only, not authorization)");
+    const rejected = rootController({ session: async () => null });
+    expect(await rejected.send("justice-s4-on")).toEqual({
+      outcome: "REJECTED",
+      text: "Justice S4 Advisory: REJECTED reason=SESSION_MISMATCH (no change applied by this request; advisory only, not authorization)",
+    });
+    const fixed = createS4FixedResponder("CONTEXT_UNAVAILABLE");
+    expect(await fixed({ command: "justice-s4-on", sessionID: "parent", directory: DIRECTORY })).toEqual({
+      outcome: "UNAVAILABLE",
+      text: "Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE (no change applied by this request; advisory only, not authorization)",
     });
   });
 });
