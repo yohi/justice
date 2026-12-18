@@ -32,7 +32,7 @@ export function parseGitPointer(bytes: Uint8Array, form: "gitfile" | "line"): st
   if (bytes.byteLength === 0 || bytes.byteLength > max) return undefined;
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: form === "gitfile" }).decode(bytes);
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return undefined;
   }

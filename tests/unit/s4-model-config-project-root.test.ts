@@ -28,7 +28,7 @@ describe("s4 model config project root vocabulary", () => {
     expect(parseGitPointer(b("gitdir: ../r/.git/worktrees/wt"), "gitfile")).toBe("../r/.git/worktrees/wt");
     expect(parseGitPointer(b("../../wt/.git\n"), "line")).toBe("../../wt/.git");
     expect(parseGitPointer(b("\uFEFFgitdir: /r/.git/worktrees/wt\n"), "gitfile")).toBeUndefined();
-    expect(parseGitPointer(b("\uFEFF../../wt/.git\n"), "line")).toBe("../../wt/.git");
+    expect(parseGitPointer(b("\uFEFF../../wt/.git\n"), "line")).toBe("\uFEFF../../wt/.git");
     for (const bad of ["gitdir:/x\n", "GITDIR: /x", "gitdir: \n", "gitdir: /x\r\n", "gitdir: /x\n\n", "gitdir: /x\nmore", "gitdir: /x\0", ""])
       expect([bad, parseGitPointer(b(bad), "gitfile")]).toEqual([bad, undefined]);
     for (const bad of ["", "\n", "/x\r\n", "/x\n/y", "/x\0"]) expect([bad, parseGitPointer(b(bad), "line")]).toEqual([bad, undefined]);
