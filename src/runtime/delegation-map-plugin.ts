@@ -1,9 +1,10 @@
 import { buildDelegationEntries, hasDelegationMarker, renderDelegationMap } from "../core/delegation-map/map";
 import type { AgentListing, AgentMode, MapRequest } from "../core/delegation-map/map";
 import { parseDelegationOptions } from "../core/delegation-map/options";
+import { PROJECT_ROOT_STATUSES, toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { resolveConfig, type ParseConcrete } from "../core/s4-model-config/resolve-config";
 import { loadPolicySkill, type PolicySkillSource } from "./delegation-policy-skill";
-import { loadConfig, type ConfigReadPort } from "./s4-model-config/loader";
+import { loadConfigWithRoot, type ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
 import { defaultObservationIdentity, type ObservationIdentity } from "./observation-identity";
 import { createNodeConfigReadPort } from "./s4-model-config/service";
@@ -60,6 +61,8 @@ export type DelegationMapCounts = Readonly<{
   since: string;
   injected: number;
   suppressed: Readonly<Partial<Record<MapSuppression, number>>>;
+  /** Root status of this session's latest configuration read (spec 7.2). */
+  projectRoot: ProjectRootStatus;
 }>;
 export type DelegationDiagnostics = Readonly<{
   config: DelegationConfigState;
@@ -109,6 +112,7 @@ export const DELEGATION_LINE_PATTERNS: readonly RegExp[] = Object.freeze([
   new RegExp(
     `^delegation\\.map: (?:aggregation=NOT_VERIFIABLE|map=NOT_OBSERVED_IN_THIS_INSTANCE|since=(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ|UNKNOWN) injected=\\d+ suppressed=${SUPPRESSED_PATTERN}) evictedSessions=\\d+$`,
   ),
+  new RegExp(`^delegation\\.projectRoot: (?:${PROJECT_ROOT_STATUSES.join("|")})$`),
   new RegExp(`^${NOTE_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
   new RegExp(`^${PROVIDER_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
 ]);
@@ -207,7 +211,7 @@ async function registerPolicySkill(
 const isSafeCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const bump = (value: number): number => (value >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : value + 1);
 
-/** Returns the five Delegation lines, or `["delegation: UNKNOWN"]` for an undefined or invalid value. Never throws. */
+/** Returns the six Delegation lines, or `["delegation: UNKNOWN"]` for an undefined or invalid value. Never throws. */
 export function formatDelegationDiagnostics(d: DelegationDiagnostics | undefined): readonly string[] {
   const unknown = ["delegation: UNKNOWN"] as const;
   try {
@@ -217,6 +221,7 @@ export function formatDelegationDiagnostics(d: DelegationDiagnostics | undefined
     if (d.aggregation !== "OK" && d.aggregation !== "NOT_VERIFIABLE") return unknown;
     if (!isSafeCount(d.evictedSessions)) return unknown;
     let mapText: string;
+    let projectRoot: ProjectRootStatus = "UNKNOWN";
     if (d.aggregation === "NOT_VERIFIABLE") {
       mapText = "aggregation=NOT_VERIFIABLE";
     } else if (d.map === null) {
@@ -233,12 +238,15 @@ export function formatDelegationDiagnostics(d: DelegationDiagnostics | undefined
         const n = suppressed[key];
         return typeof n === "number" && n > 0 ? [`${key}:${n}`] : [];
       });
+      // An invalid or missing root is normalized here, before the lines are built; it never triggers the fallback.
+      projectRoot = toProjectRootStatus(map.projectRoot);
       mapText = `since=${map.since} injected=${map.injected} suppressed=${parts.length === 0 ? "NONE" : parts.join(",")}`;
     }
     const lines = [
       `delegation: config=${d.config} registration=${d.registration}`,
       `delegation.policySkill: add=${d.skillAdd} transform=${d.skillTransform} load=NOT_OBSERVED`,
       `delegation.map: ${mapText} evictedSessions=${d.evictedSessions}`,
+      `delegation.projectRoot: ${projectRoot}`,
       NOTE_LINE,
       PROVIDER_LINE,
     ];
@@ -264,7 +272,12 @@ export async function registerDelegationMapPlugin(
   let skillTransformState: PolicySkillTransform = "NOT_CALLED";
   let aggregation: "OK" | "NOT_VERIFIABLE" = "OK";
   let evictedSessions = 0;
-  type MutableCounts = { since: string; injected: number; suppressed: Partial<Record<MapSuppression, number>> };
+  type MutableCounts = {
+    since: string;
+    injected: number;
+    suppressed: Partial<Record<MapSuppression, number>>;
+    projectRoot: ProjectRootStatus;
+  };
   const counts = new Map<string, MutableCounts>();
   const identity = options?.identity ?? defaultObservationIdentity;
   const maxSessions =
@@ -272,8 +285,12 @@ export async function registerDelegationMapPlugin(
       ? Math.min(options.maxSessions, HARD_MAX_SESSIONS)
       : DEFAULT_MAX_SESSIONS;
 
-  /** Own try boundary: a failure clears the aggregation and makes it permanently NOT_VERIFIABLE; never throws. */
-  const record = (sessionID: string, outcome: "injected" | MapSuppression): void => {
+  /**
+   * Own try boundary: a failure clears the aggregation and makes it permanently NOT_VERIFIABLE; never throws.
+   * `root` is the tag of the configuration read this outcome followed. Without it (no read reached), an existing
+   * entry keeps its latest-read root and a new entry starts with UNKNOWN.
+   */
+  const record = (sessionID: string, outcome: "injected" | MapSuppression, root?: ProjectRootStatus): void => {
     try {
       if (aggregation !== "OK") return;
       const key = identity.internalKey(sessionID);
@@ -288,9 +305,10 @@ export async function registerDelegationMapPlugin(
             evictedSessions = bump(evictedSessions);
           }
         }
-        entry = { since, injected: 0, suppressed: {} };
+        entry = { since, injected: 0, suppressed: {}, projectRoot: "UNKNOWN" };
         counts.set(key, entry);
       }
+      if (root !== undefined) entry.projectRoot = root;
       if (outcome === "injected") entry.injected = bump(entry.injected);
       else entry.suppressed[outcome] = bump(entry.suppressed[outcome] ?? 0);
     } catch {
@@ -309,7 +327,12 @@ export async function registerDelegationMapPlugin(
           const key = identity.internalKey(sessionId);
           const entry = key === null ? undefined : counts.get(key);
           if (entry !== undefined) {
-            map = Object.freeze({ since: entry.since, injected: entry.injected, suppressed: Object.freeze({ ...entry.suppressed }) });
+            map = Object.freeze({
+              since: entry.since,
+              injected: entry.injected,
+              suppressed: Object.freeze({ ...entry.suppressed }),
+              projectRoot: entry.projectRoot,
+            });
           }
         }
       } catch {
@@ -378,11 +401,19 @@ export async function registerDelegationMapPlugin(
       return session.parentID === undefined;
     };
 
-    /** Everything after a verified root; each early return records its suppression reason. */
-    const injectVerified = async (sessionID: string, system: unknown[]): Promise<void> => {
-      const loaded = await loadConfig(port, legacySpecified);
+    /**
+     * Everything after a verified root; each early return records its suppression reason.
+     * `onLoaded` reports the configuration read's root tag as soon as the load returns.
+     */
+    const injectVerified = async (
+      sessionID: string,
+      system: unknown[],
+      onLoaded: (root: ProjectRootStatus) => void,
+    ): Promise<void> => {
+      const { result: loaded, root } = await loadConfigWithRoot(port, legacySpecified);
+      onLoaded(root);
       if (!loaded.ok) {
-        record(sessionID, "CONFIG_UNAVAILABLE");
+        record(sessionID, "CONFIG_UNAVAILABLE", root);
         return;
       }
       let requests: ReadonlyMap<string, MapRequest> = new Map();
@@ -390,7 +421,7 @@ export async function registerDelegationMapPlugin(
       if (loaded.value.kind === "modern") {
         const effective = resolveConfig(loaded.value, await getParse());
         if (!effective.ok) {
-          record(sessionID, "MODEL_CONFIG_INVALID");
+          record(sessionID, "MODEL_CONFIG_INVALID", root);
           return;
         }
         requests = effective.value.requests;
@@ -399,25 +430,25 @@ export async function registerDelegationMapPlugin(
       // Decision (b): agent.list is re-read on every injected request; no snapshot is reused.
       const agents = agentListingFromList(await context.agent.list(), directory);
       if (agents === undefined) {
-        record(sessionID, "AGENT_LIST_UNAVAILABLE");
+        record(sessionID, "AGENT_LIST_UNAVAILABLE", root);
         return;
       }
       const built = buildDelegationEntries({ roles, requests, categoryAgents, agents });
       if (!built.ok) {
-        record(sessionID, "MAP_BUILD_FAILED");
+        record(sessionID, "MAP_BUILD_FAILED", root);
         return;
       }
       const text = renderDelegationMap(built.entries, { skillAvailable: skillAdded });
       if (disposed) {
-        record(sessionID, "DISPOSED_BEFORE_ADD");
+        record(sessionID, "DISPOSED_BEFORE_ADD", root);
         return;
       }
       if (hasDelegationMarker(system)) {
-        record(sessionID, "MARKER_RACE");
+        record(sessionID, "MARKER_RACE", root);
         return;
       }
       system.push({ type: "text", text });
-      record(sessionID, "injected");
+      record(sessionID, "injected", root);
     };
 
     const handle = async (event: DelegationContextEvent): Promise<void> => {
@@ -428,10 +459,14 @@ export async function registerDelegationMapPlugin(
       if (hasDelegationMarker(system)) return;
       if (!(await isVerifiedRoot(event.sessionID))) return;
       const sessionID = event.sessionID;
+      // Root of this call's configuration read; undefined when the load was never reached.
+      let loadedRoot: ProjectRootStatus | undefined;
       try {
-        await injectVerified(sessionID, system);
+        await injectVerified(sessionID, system, (root) => {
+          loadedRoot = root;
+        });
       } catch (error) {
-        record(sessionID, "ERROR");
+        record(sessionID, "ERROR", loadedRoot);
         throw error;
       }
     };

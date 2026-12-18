@@ -158,6 +158,6 @@ describe("V2 Daily Advisory wiring", () => {
     await h.commands.get("justice-status")?.execute({ sessionID: "S" });
     const lines = h.shown.join("\n").split("\n");
     expect(lines).toContain(expected);
-    expect(lines.filter((l) => l.startsWith("delegation")).length).toBe(5);
+    expect(lines.filter((l) => l.startsWith("delegation")).length).toBe(6);
   });
 });

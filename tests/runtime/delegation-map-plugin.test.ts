@@ -753,19 +753,251 @@ describe("delegation diagnostics", () => {
       const lines = formatDelegationDiagnostics(Object.freeze({ ...good, aggregation: "NOT_VERIFIABLE" as const }));
       expect(lines[2]).toBe("delegation.map: aggregation=NOT_VERIFIABLE evictedSessions=0");
     });
-    it("every line matches the allow-list, <=5 lines, <=320 chars, and never echoes raw values", async () => {
+    it("every line matches the allow-list, <=6 lines, <=320 chars, and never echoes raw values", async () => {
       const { h, plugin } = await diag();
       await h.hooks[0]!(ev([]));
       const lines = formatDelegationDiagnostics(plugin.diagnostics("s1"));
-      expect(lines).toHaveLength(5);
+      expect(lines).toHaveLength(6);
       lines.forEach((line, i) => {
         expect(line.length).toBeLessThanOrEqual(320);
         expect(line).toMatch(DELEGATION_LINE_PATTERNS[i]!);
       });
       const text = JSON.stringify(plugin.diagnostics("s1")) + lines.join("\n");
       expect(text).not.toContain("/fixture");
-      expect(text).not.toContain("project");
+      expect(text).not.toMatch(/\bproject\b/);
       expect(text).not.toContain("s1");
+    });
+  });
+
+  describe("delegation.projectRoot", () => {
+    const NOTE =
+      "delegation.note=Counts cover only verified root requests while this session's record is retained; not cumulative since instance start; a context addition is not provider delivery.";
+    const PROVIDER = "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED";
+    const LINE1 = "delegation: config=ENABLED registration=REGISTERED";
+    const LINE2_PLUGIN = "delegation.policySkill: add=UNSUPPORTED transform=NOT_CALLED load=NOT_OBSERVED";
+    const SIX = [
+      "delegation: config=ENABLED registration=REGISTERED",
+      "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED",
+      "delegation.map: since=2026-12-18T00:00:00Z injected=1 suppressed=NONE evictedSessions=0",
+      "delegation.projectRoot: LINKED_WORKTREE",
+      NOTE,
+      PROVIDER,
+    ];
+    const base = (map: unknown, over: Record<string, unknown> = {}) =>
+      Object.freeze({
+        config: "ENABLED",
+        registration: "REGISTERED",
+        skillAdd: "ADDED",
+        skillTransform: "COMPLETED",
+        aggregation: "OK",
+        map,
+        evictedSessions: 0,
+        ...over,
+      }) as unknown as Parameters<typeof formatDelegationDiagnostics>[0];
+    const linkedMap = (over: Record<string, unknown> = {}) =>
+      Object.freeze({ since: "2026-12-18T00:00:00Z", injected: 1, suppressed: Object.freeze({}), projectRoot: "LINKED_WORKTREE", ...over });
+
+    type Tag = "MAIN" | "LINKED_WORKTREE" | "UNVERIFIED" | undefined;
+    /** Wraps MemPort, tagging every read with `tag` and counting reads; `broken` resolves a malformed result. */
+    class RootPort implements ConfigReadPort {
+      reads = 0;
+      broken = false;
+      constructor(
+        public tag: Tag,
+        public inner: MemPort = new MemPort(),
+      ) {}
+      async read(scope: "global" | "project"): Promise<ReadResult> {
+        this.reads += 1;
+        if (this.broken) return null as unknown as ReadResult;
+        const r = await this.inner.read(scope);
+        return this.tag === undefined ? r : ({ ...r, root: this.tag } as ReadResult);
+      }
+    }
+    async function rooted(port: RootPort, opts: DelegationPluginOptions = {}) {
+      const h = harness();
+      const plugin = await registerDelegationMapPlugin(h.context, { configReadPort: port, identity: fakeIdentity(), ...opts });
+      return { h, plugin };
+    }
+    const run = async (h: Harness, id = "s1"): Promise<void> => {
+      h.state.session = okSession({ id });
+      await h.hooks[0]!(ev([], { sessionID: id }));
+    };
+
+    it("formats all six lines in order", () => {
+      expect(formatDelegationDiagnostics(base(linkedMap()))).toEqual([
+        "delegation: config=ENABLED registration=REGISTERED",
+        "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED",
+        "delegation.map: since=2026-12-18T00:00:00Z injected=1 suppressed=NONE evictedSessions=0",
+        "delegation.projectRoot: LINKED_WORKTREE",
+        "delegation.note=Counts cover only verified root requests while this session's record is retained; not cumulative since instance start; a context addition is not provider delivery.",
+        "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED",
+      ]);
+    });
+
+    it("a linked-worktree port records injected=1 and LINKED_WORKTREE", async () => {
+      const { h, plugin } = await rooted(new RootPort("LINKED_WORKTREE"));
+      await run(h);
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:00Z injected=1 suppressed=NONE evictedSessions=0",
+        "delegation.projectRoot: LINKED_WORKTREE",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
+    it("a ROOT_UNVERIFIED port records CONFIG_UNAVAILABLE:1 and UNVERIFIED", async () => {
+      const { h, plugin } = await rooted(new RootPort("UNVERIFIED", new MemPort({ unavailable: "ROOT_UNVERIFIED" })));
+      await run(h);
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:00Z injected=0 suppressed=CONFIG_UNAVAILABLE:1 evictedSessions=0",
+        "delegation.projectRoot: UNVERIFIED",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
+    it("no processing yet -> NOT_OBSERVED_IN_THIS_INSTANCE and UNKNOWN", async () => {
+      const { plugin } = await rooted(new RootPort("MAIN"));
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: map=NOT_OBSERVED_IN_THIS_INSTANCE evictedSessions=0",
+        "delegation.projectRoot: UNKNOWN",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
+    it("projectRoot is UNKNOWN after eviction and after NOT_VERIFIABLE", async () => {
+      const { h, plugin } = await rooted(new RootPort("LINKED_WORKTREE"), { maxSessions: 2 });
+      for (const id of ["s1", "s2", "s3"]) await run(h, id);
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: map=NOT_OBSERVED_IN_THIS_INSTANCE evictedSessions=1",
+        "delegation.projectRoot: UNKNOWN",
+        NOTE,
+        PROVIDER,
+      ]);
+      expect(formatDelegationDiagnostics(base(linkedMap(), { aggregation: "NOT_VERIFIABLE" }))).toEqual([
+        "delegation: config=ENABLED registration=REGISTERED",
+        "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED",
+        "delegation.map: aggregation=NOT_VERIFIABLE evictedSessions=0",
+        "delegation.projectRoot: UNKNOWN",
+        NOTE,
+        PROVIDER,
+      ]);
+      const broken = await rooted(new RootPort("LINKED_WORKTREE"), {
+        identity: fakeIdentity({
+          internalKey: () => {
+            throw new Error("x");
+          },
+        }),
+      });
+      await run(broken.h);
+      expect(formatDelegationDiagnostics(broken.plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: aggregation=NOT_VERIFIABLE evictedSessions=0",
+        "delegation.projectRoot: UNKNOWN",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
+    it("an exception after the config load records ERROR with that load's tag", async () => {
+      const after = await rooted(new RootPort("LINKED_WORKTREE"));
+      after.h.state.agentThrows = true;
+      await run(after.h);
+      expect(formatDelegationDiagnostics(after.plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:00Z injected=0 suppressed=ERROR:1 evictedSessions=0",
+        "delegation.projectRoot: LINKED_WORKTREE",
+        NOTE,
+        PROVIDER,
+      ]);
+
+      const port = new RootPort("MAIN");
+      const before = await rooted(port);
+      await run(before.h);
+      port.broken = true;
+      await run(before.h);
+      expect(formatDelegationDiagnostics(before.plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:00Z injected=1 suppressed=ERROR:1 evictedSessions=0",
+        "delegation.projectRoot: MAIN",
+        NOTE,
+        PROVIDER,
+      ]);
+
+      const fresh = new RootPort("MAIN");
+      fresh.broken = true;
+      const none = await rooted(fresh);
+      await run(none.h);
+      expect(formatDelegationDiagnostics(none.plugin.diagnostics("s1"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:00Z injected=0 suppressed=ERROR:1 evictedSessions=0",
+        "delegation.projectRoot: UNKNOWN",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
+    it("a later read replaces the session's projectRoot", async () => {
+      const port = new RootPort("MAIN");
+      const { h, plugin } = await rooted(port);
+      await run(h);
+      port.tag = "LINKED_WORKTREE";
+      await run(h);
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))[3]).toBe("delegation.projectRoot: LINKED_WORKTREE");
+    });
+
+    it("an invalid projectRoot value keeps six lines with line 4 UNKNOWN", () => {
+      const expected = [
+        "delegation: config=ENABLED registration=REGISTERED",
+        "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED",
+        "delegation.map: since=2026-12-18T00:00:00Z injected=1 suppressed=NONE evictedSessions=0",
+        "delegation.projectRoot: UNKNOWN",
+        "delegation.note=Counts cover only verified root requests while this session's record is retained; not cumulative since instance start; a context addition is not provider delivery.",
+        "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED",
+      ];
+      expect(formatDelegationDiagnostics(base(linkedMap({ projectRoot: "bogus" })))).toEqual(expected);
+      const missing = Object.freeze({ since: "2026-12-18T00:00:00Z", injected: 1, suppressed: Object.freeze({}) });
+      expect(formatDelegationDiagnostics(base(missing))).toEqual(expected);
+      expect(SIX.filter((_, i) => i !== 3)).toEqual(expected.filter((_, i) => i !== 3));
+    });
+
+    it("a shape check failure falls back to the single UNKNOWN line", () => {
+      expect(formatDelegationDiagnostics(base(linkedMap(), { evictedSessions: -1 }))).toEqual(["delegation: UNKNOWN"]);
+      expect(formatDelegationDiagnostics(base(linkedMap(), { config: "WEIRD" }))).toEqual(["delegation: UNKNOWN"]);
+      expect(formatDelegationDiagnostics(base(linkedMap({ since: "yesterday" })))).toEqual(["delegation: UNKNOWN"]);
+    });
+
+    it("the projectRoot pattern sits at index 3 of six allow-list entries", () => {
+      expect(DELEGATION_LINE_PATTERNS).toHaveLength(6);
+      for (const v of ["MAIN", "LINKED_WORKTREE", "UNVERIFIED", "UNKNOWN"]) {
+        expect(DELEGATION_LINE_PATTERNS[3]!.test(`delegation.projectRoot: ${v}`)).toBe(true);
+      }
+      expect(DELEGATION_LINE_PATTERNS[3]!.test("delegation.projectRoot: bogus")).toBe(false);
+      expect(DELEGATION_LINE_PATTERNS[4]!.test(NOTE)).toBe(true);
+      expect(DELEGATION_LINE_PATTERNS[5]!.test(PROVIDER)).toBe(true);
+    });
+
+    it("STATUS rendering causes zero port reads", async () => {
+      const port = new RootPort("LINKED_WORKTREE");
+      const { h, plugin } = await rooted(port);
+      await run(h);
+      const reads = port.reads;
+      const lines = formatDelegationDiagnostics(plugin.diagnostics("s1"));
+      expect(lines[3]).toBe("delegation.projectRoot: LINKED_WORKTREE");
+      expect(port.reads).toBe(reads);
     });
   });
 });

@@ -1704,19 +1704,54 @@ describe("STATUS Delegation block", () => {
     return t;
   }
 
-  it("appends the five Delegation lines after the Daily block", async () => {
+  it("appends the six Delegation lines after the Daily block", async () => {
     const d = diag();
     const t = await boot({ delegationDiagnostics: () => d });
     await t.run("justice-on", "s1");
     await t.run("justice-status", "s1");
     const lines = t.last().split("\n");
     const expected = formatDelegationDiagnostics(d);
-    expect(expected).toHaveLength(5);
-    expect(lines.slice(-5)).toEqual([...expected]);
+    expect(expected).toHaveLength(6);
+    expect(lines.slice(-6)).toEqual([...expected]);
     const continuityIdx = lines.findIndex((l) => l.startsWith("continuity="));
     expect(continuityIdx).toBeGreaterThan(-1);
-    expect(continuityIdx).toBeLessThan(lines.length - 5);
-    for (const l of lines.slice(-5)) expect(DELEGATION_LINE_PATTERNS.some((p) => p.test(l))).toBe(true);
+    expect(continuityIdx).toBeLessThan(lines.length - 6);
+    for (const l of lines.slice(-6)) expect(DELEGATION_LINE_PATTERNS.some((p) => p.test(l))).toBe(true);
+  });
+
+  it("Daily STATUS ends with the six fixed Delegation lines", async () => {
+    const NOTE =
+      "delegation.note=Counts cover only verified root requests while this session's record is retained; not cumulative since instance start; a context addition is not provider delivery.";
+    const PROVIDER = "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED";
+    const linked = diag({
+      map: Object.freeze({
+        since: "2026-12-18T00:00:00Z",
+        injected: 1,
+        suppressed: Object.freeze({}),
+        projectRoot: "LINKED_WORKTREE",
+      }) as DelegationDiagnostics["map"],
+    });
+    const t = await boot({ delegationDiagnostics: () => linked });
+    await t.run("justice-on", "s1");
+    await t.run("justice-status", "s1");
+    expect(t.last().split("\n").slice(-6)).toEqual([
+      "delegation: config=ENABLED registration=REGISTERED",
+      "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED",
+      "delegation.map: since=2026-12-18T00:00:00Z injected=1 suppressed=NONE evictedSessions=0",
+      "delegation.projectRoot: LINKED_WORKTREE",
+      NOTE,
+      PROVIDER,
+    ]);
+    const unobserved = await boot({ delegationDiagnostics: () => diag() });
+    await unobserved.run("justice-status", "s1");
+    expect(unobserved.last().split("\n").slice(-6)).toEqual([
+      "delegation: config=ENABLED registration=REGISTERED",
+      "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED",
+      "delegation.map: map=NOT_OBSERVED_IN_THIS_INSTANCE evictedSessions=0",
+      "delegation.projectRoot: UNKNOWN",
+      NOTE,
+      PROVIDER,
+    ]);
   });
 
   it("prints delegation: UNKNOWN when no getter is supplied", async () => {
@@ -1736,7 +1771,7 @@ describe("STATUS Delegation block", () => {
     });
     await t.run("justice-on", "s1");
     await t.run("justice-status", "s1");
-    const baseline = t.last().split("\n").slice(0, -5);
+    const baseline = t.last().split("\n").slice(0, -6);
     fail = true;
     await t.run("justice-status", "s1");
     const lines = t.last().split("\n");
@@ -1757,14 +1792,14 @@ describe("STATUS Delegation block", () => {
     const d = diag();
     const t = await boot({ delegationDiagnostics: () => d });
     await t.run("justice-status", "s1");
-    const off = t.last().split("\n").slice(-5);
+    const off = t.last().split("\n").slice(-6);
     expect(off).toEqual([...formatDelegationDiagnostics(d)]);
     await t.run("justice-on", "s1");
     await t.run("justice-status", "s1");
-    expect(t.last().split("\n").slice(-5)).toEqual(off);
+    expect(t.last().split("\n").slice(-6)).toEqual(off);
     await t.run("justice-off", "s1");
     await t.run("justice-status", "s1");
-    expect(t.last().split("\n").slice(-5)).toEqual(off);
+    expect(t.last().split("\n").slice(-6)).toEqual(off);
   });
 
   it("a getter failure does not change the Daily continuity line", async () => {
