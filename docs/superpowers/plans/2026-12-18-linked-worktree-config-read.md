@@ -335,7 +335,9 @@ it("ON failures not produced by loadInput are byte-identical to master", async (
   // each a fixed literal without "projectRoot="
 });
 it("a legacy ON failure produced by loadInput carries projectRoot", async () => {
-  // legacy builder failure after a MAIN-tagged load → "... reason=CONFIG_INVALID state=OFF projectRoot=MAIN (advisory only, not authorization)"
+  // after a MAIN-tagged read where both layers are verified absent, a valid legacy source whose builder throws →
+  // "Justice S4 Advisory: UNAVAILABLE reason=NATIVE_READ_FAILED state=OFF projectRoot=MAIN (advisory only, not authorization)"
+  // (existing reason mapping in activateLegacy is unchanged)
 });
 ```
 
