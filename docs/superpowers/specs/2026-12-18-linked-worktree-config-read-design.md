@@ -273,8 +273,8 @@ ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さ
 
 ### 9.2 real-fs（指定例外スイート: `tests/real-fs/`）
 
-- **実際の `git worktree add` で生成した Worktree** を使う: 通常の絶対パス形式、`-c worktree.useRelativePaths=true`、repo 内 `.worktrees/<name>`、repo の隣、detached HEAD。相対形式のケースでは、生成された `.git` ファイルと管理側の `gitdir` が実際に相対パスであることを先に確認する。絶対パスで生成された場合は、そのまま通過させずテストを失敗させる（Git 2.48 未満では相対形式が生成されない）。Project 設定の present／absent それぞれで S4 の activation と Map の設定読取が成立すること。
-- `git worktree move` 後の旧パス、手動削除による prunable、`.git` ファイルの手書き偽造、bare repo 由来の Worktree が `UNVERIFIED` になること。
+- **実際の `git worktree add` で生成した Worktree** を使う: 通常の絶対パス形式、`-c worktree.useRelativePaths=true`、repo 内 `.worktrees/<name>`、repo の隣、detached HEAD、Worktree への symlink 経由。symlink 経由のケースでは、canonical path に正規化した後に `LINKED_WORKTREE` として検証されることを確認する。相対形式のケースでは、生成された `.git` ファイルと管理側の `gitdir` が実際に相対パスであることを先に確認する。絶対パスで生成された場合は、そのまま通過させずテストを失敗させる（Git 2.48 未満では相対形式が生成されない）。Project 設定の present／absent それぞれで S4 の activation と Map の設定読取が成立すること。
+- `git worktree move` 後の旧パスは、移動先の Worktree ディレクトリを plain `mv` で移動し、`.git` の参照先は有効なまま管理側 `gitdir` が旧パスを指す fixture で検証する。prunable 相当の fixture は Worktree ディレクトリと `.git` ファイルを残し、管理側 `gitdir` の戻り参照を削除または別パスに変更する。いずれも戻り参照不一致を通って `UNVERIFIED` となり、`justice.jsonc` を読まないことを確認する。`.git` ファイルの手書き偽造、bare repo 由来の Worktree も `UNVERIFIED` になること。
 - 手作りの異常系 fixture（管理ファイルの改変）も併用する。
 - real-fs スイートは `bun run test:integration`（`vitest.integration.config.ts`）で実行し、既定の `bun run test` には含まれない。devcontainer には `git` がある。実 Git を使うテストは、`git` が見つからない場合に skip せず失敗させる（黙って skip しない）。
 
@@ -338,8 +338,8 @@ ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さ
 
 ### 実装者に委ねる事項
 
-- 上限値（§5.4）、純粋な文法判定を core に置くかどうか。
-- なし（行の配置と文言は §7.1・§7.2 で確定した）。
+- 設計時点では、上限値（§5.4）と純粋な文法判定を core に置くかどうかを実装計画で具体化する事項としていた。実装計画では上限を 4 KiB、文法判定を `src/core/` に置くと決定済みである。
+- 行の配置と文言は §7.1・§7.2 で確定しており、実装者に委ねる事項はない。
 
 ## 11. Owner 判断 Checkpoint
 

@@ -262,7 +262,7 @@ it("wrappers are unchanged", async () => { /* loadConfig(...) deep-equals loadCo
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/unit/s4-model-config-loader.test.ts` → FAIL (functions not exported)
 - [ ] **Step 3: Implement** per Interfaces.
 - [ ] **Step 4: Run to verify it passes** — same command → PASS
-- [ ] **Step 5: Commit** — `git commit -m "feat(s4): 設定読込と同じ読取の Project root 状態を返す"`
+- [ ] **Step 5: Commit** — `git add src/runtime/s4-model-config/loader.ts tests/unit/s4-model-config-loader.test.ts && git commit -m "feat(s4): 設定読込と同じ読取の Project root 状態を返す"`
 
 ---
 
@@ -311,7 +311,8 @@ it("STATUS with a revision dependency shows Snapshot, current revision lines, th
 it("STATUS without a revision dependency shows Current Project Root: UNKNOWN and no current revision lines", async () => {});
 it("STATUS whose revision read throws shows Current File Revision: UNKNOWN and Current Project Root: UNKNOWN", async () => {});
 it("STATUS separates the activation snapshot root from the current read root", async () => {
-  // snapshot LINKED_WORKTREE, current read UNVERIFIED → "  Snapshot Project Root: LINKED_WORKTREE", "  Current Project Root: UNVERIFIED", "  Current File Revision: UNKNOWN"
+  // snapshot LINKED_WORKTREE, current read UNVERIFIED → "  Snapshot Project Root: LINKED_WORKTREE",
+  // "  Current File Revision: UNKNOWN", "  Current Project Root: UNVERIFIED"
 });
 it("current and snapshot statuses come from their own reads", async () => {
   // deferred port: STATUS resolves with MAIN while a re-ON is pending with LINKED_WORKTREE → Current MAIN, Snapshot = committed value
@@ -344,7 +345,7 @@ it("a legacy ON failure produced by loadInput carries projectRoot", async () => 
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/runtime/s4-rpc.test.ts tests/unit/s4-model-config-runtime.test.ts` → FAIL on the new tests
 - [ ] **Step 3: Implement** per Interfaces. `renderConfigMeta(meta, current, context)` receives the context from `renderS4Status`. `unavailable(reason, state, projectRoot?)` appends `projectRoot=<V>` (preceded by one space) before the `(advisory only…` suffix only when `projectRoot` is passed. `failOff` forwards it only from the two `loadInput` failure sites.
 - [ ] **Step 4: Run to verify it passes** — same command plus `tests/runtime/s4-advisory.test.ts` → PASS
-- [ ] **Step 5: Commit** — `git commit -m "feat(s4): STATUS に有効化時と現在の Project root を分けて表示"`
+- [ ] **Step 5: Commit** — `git add src/core/s4-guidance.ts src/runtime/s4-advisory.ts src/runtime/s4-model-config/service.ts src/runtime/s4-rpc.ts tests/unit/s4-model-config-runtime.test.ts tests/runtime/s4-rpc.test.ts tests/runtime/s4-advisory.test.ts && git commit -m "feat(s4): STATUS に有効化時と現在の Project root を分けて表示"`
 
 ---
 
@@ -376,7 +377,7 @@ it("a legacy ON failure produced by loadInput carries projectRoot", async () => 
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/unit/s4-model-config-store.test.ts tests/unit/s4-model-config-manager-rpc.test.ts tests/unit/s4-model-config-tui.test.ts` → FAIL
 - [ ] **Step 3: Implement** per Interfaces.
 - [ ] **Step 4: Run to verify it passes** — same command → PASS
-- [ ] **Step 5: Commit** — `git commit -m "feat(model-manager): 読取に対応する Project root を表示"`
+- [ ] **Step 5: Commit** — `git add src/runtime/s4-model-config/store.ts src/runtime/s4-model-config/manager-rpc.ts src/runtime/s4-model-tui.ts tests/unit/s4-model-config-store.test.ts tests/unit/s4-model-config-manager-rpc.test.ts tests/unit/s4-model-config-tui.test.ts && git commit -m "feat(model-manager): 読取に対応する Project root を表示"`
 
 ---
 
@@ -455,14 +456,14 @@ it("a legacy ON failure produced by loadInput carries projectRoot", async () => 
 
 - [ ] **Step 1: Write the tests.**
   - `beforeAll` asserts that `git --version` succeeds. If it does not, the suite fails with `"git is required for the linked worktree real-fs suite"`; it never skips.
-  - Run each repository through `execFileSync("git", [...], { env: { PATH, HOME: <temp>, GIT_CONFIG_NOGLOBAL: "1", GIT_CONFIG_NOSYSTEM: "1" } })`, so that user Git config cannot leak in.
+  - Run each repository through `execFileSync("git", [...], { env: { PATH, HOME: <temp>, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Justice Test", GIT_AUTHOR_EMAIL: "justice-test@example.invalid", GIT_COMMITTER_NAME: "Justice Test", GIT_COMMITTER_EMAIL: "justice-test@example.invalid" } })`, so user/system Git config cannot leak in and fixture commits have an explicit identity. The `env` object replaces the process environment; include every variable the child commands need.
   - Build the Location objects by hand in the shape observed in spec §2.2.
   - Cases:
     - `absolute-path worktree next to the repo is LINKED_WORKTREE` — Project present: activation OK, `Snapshot Project Root: LINKED_WORKTREE`, and the Project layer comes from the worktree file.
     - `relative-path worktree (worktree.useRelativePaths=true)`. Before asserting the outcome, read the generated `<wt>/.git` and `<G>/worktrees/<name>/gitdir`, and assert that both pointers are relative (`.git` content does not match `/^gitdir: \//`; the admin `gitdir` does not start with `/`). If Git produced absolute pointers, fail with `"git did not produce relative worktree pointers (requires git >= 2.48)"`. Never let the case pass as an absolute-form worktree.
-    - `nested .worktrees/<name> worktree`.
-    - `detached HEAD worktree`.
-    - `worktree created through a symlinked path`.
+    - `nested .worktrees/<name> worktree` — activation OK, `Snapshot Project Root: LINKED_WORKTREE`, and the Project layer comes from `<wt>/.opencode/justice.jsonc`.
+    - `detached HEAD worktree` — activation OK, `Snapshot Project Root: LINKED_WORKTREE`, and the Project layer comes from `<wt>/.opencode/justice.jsonc`.
+    - `worktree created through a symlinked path` — resolve the opened path with `realpath`; expect activation OK, `Snapshot Project Root: LINKED_WORKTREE`, and the Project layer from the canonical worktree's `.opencode/justice.jsonc`. This case must verify as `LINKED_WORKTREE` after realpath canonicalization.
     - `verified-absent worktree Project uses Global only while the main repo has an untracked Project file`. This pins non-inheritance.
     - `main root session next to a nested worktree is MAIN`.
     - `Delegation Map reads the worktree config` — config read OK, no `CONFIG_UNAVAILABLE`.
@@ -473,8 +474,8 @@ it("a legacy ON failure produced by loadInput carries projectRoot", async () => 
     - both port reads returning `ROOT_UNVERIFIED` with `root: "UNVERIFIED"`.
 
     The counts of configuration-file reads versus Git-metadata reads are pinned by the Task 2 unit tests; this suite asserts the outcomes. The cases:
-    - the old path after `git worktree move`;
-    - a worktree directory deleted by hand (prunable);
+    - a worktree directory relocated with plain `mv` (not `git worktree move`), leaving its `.git` file pointing at the existing admin directory whose `gitdir` still names the old path; assert both scope reads return `ROOT_UNVERIFIED` and no `justice.jsonc` is read;
+    - a prunable-style fixture with the worktree directory still present and its `.git` file intact, but the admin `gitdir` back-reference removed or changed to another path; assert both scope reads return `ROOT_UNVERIFIED` and no `justice.jsonc` is read;
     - a hand-written forged `.git` file pointing to another worktree's admin dir;
     - a bare-repository-derived worktree;
     - an admin `gitdir` file edited to another path;
