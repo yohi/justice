@@ -13,7 +13,7 @@ For role-based model choices and subscription-capacity trade-offs, see the [mode
 | Layer | Path |
 | --- | --- |
 | Global | `$XDG_CONFIG_HOME/opencode/justice.jsonc` or `~/.config/opencode/justice.jsonc` if unset/empty |
-| Project | `<verified-project-root>/.opencode/justice.jsonc` |
+| Project | `<verified-project-root>/.opencode/justice.jsonc` (in a verified linked worktree, that worktree's own file) |
 
 Both use JSONC with schemaVersion: 1. Same-ID project definitions replace global definitions as a whole. There is no deep merge. Project activeProfile wins; the selected overlay applies once, without inheritance. The implicit default is standard. Only Global can define policy.
 
@@ -23,7 +23,11 @@ The server environment determines Global. For the same environment, inspect the 
 printf '%s/opencode/justice.jsonc\n' "${XDG_CONFIG_HOME:-$HOME/.config}"
 ```
 
-Workspace, linked worktree, unverifiable root, symlink, unreadable file or missing Global base directory are not verified file absence. See [operations](operations.md#model-configuration).
+A Git linked worktree can be read when its structure is verified: the main worktree has a real `.git` directory; the linked root's `.git` is a regular gitfile whose administrative directory sits directly under the main `.git/worktrees`; `commondir` resolves to the main `.git`; `gitdir` points back to the linked root's `.git`; and the linked root is not inside the main `.git`. This shows structural consistency, not authenticity or authorization. Both Global and Project layers are then read as usual. The Project layer is the worktree's own `.opencode/justice.jsonc`: there is no inheritance from the main repository and no ancestor search. Bare-repository-derived and prunable worktrees are unavailable.
+
+Workspace contexts are unsupported. Workspace, unverifiable root, symlink, unreadable file or missing Global base directory are not verified file absence. See [operations](operations.md#model-configuration).
+
+S4 and Model Manager show which root verification a value came from: `MAIN`, `LINKED_WORKTREE`, `UNVERIFIED` (verification ran and failed) or `UNKNOWN` (no verification result available). The value is shown on the S4 `Snapshot Project Root` and `Current Project Root` lines, as `projectRoot=` on an S4 ON failure, on the Model Manager `Project Root` line and as Daily `delegation.projectRoot`. Model Manager Save remains unavailable.
 
 ### Fields
 
