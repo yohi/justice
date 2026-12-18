@@ -285,16 +285,12 @@ export async function registerDelegationMapPlugin(
       ? Math.min(options.maxSessions, HARD_MAX_SESSIONS)
       : DEFAULT_MAX_SESSIONS;
 
-  /**
-   * Own try boundary: a failure clears the aggregation and makes it permanently NOT_VERIFIABLE; never throws.
-   * `root` is the tag of the configuration read this outcome followed. Without it (no read reached), an existing
-   * entry keeps its latest-read root and a new entry starts with UNKNOWN.
-   */
-  const record = (sessionID: string, outcome: "injected" | MapSuppression, root?: ProjectRootStatus): void => {
+  /** Creates or returns the retained session record. A failure clears aggregation and never throws. */
+  const entryFor = (sessionID: string): MutableCounts | undefined => {
     try {
-      if (aggregation !== "OK") return;
+      if (aggregation !== "OK") return undefined;
       const key = identity.internalKey(sessionID);
-      if (key === null) return;
+      if (key === null) return undefined;
       let entry = counts.get(key);
       if (entry === undefined) {
         const since = identity.nowIso();
@@ -308,7 +304,25 @@ export async function registerDelegationMapPlugin(
         entry = { since, injected: 0, suppressed: {}, projectRoot: "UNKNOWN" };
         counts.set(key, entry);
       }
-      if (root !== undefined) entry.projectRoot = root;
+      return entry;
+    } catch {
+      counts.clear();
+      aggregation = "NOT_VERIFIABLE";
+      return undefined;
+    }
+  };
+
+  /** Root tags update at read completion, independently from later map/counter work. */
+  const recordRoot = (sessionID: string, root: ProjectRootStatus): void => {
+    const entry = entryFor(sessionID);
+    if (entry !== undefined) entry.projectRoot = root;
+  };
+
+  /** Counts are independent from root-read recency; later work cannot overwrite a newer read tag. */
+  const record = (sessionID: string, outcome: "injected" | MapSuppression): void => {
+    const entry = entryFor(sessionID);
+    if (entry === undefined) return;
+    try {
       if (outcome === "injected") entry.injected = bump(entry.injected);
       else entry.suppressed[outcome] = bump(entry.suppressed[outcome] ?? 0);
     } catch {
@@ -413,7 +427,7 @@ export async function registerDelegationMapPlugin(
       const { result: loaded, root } = await loadConfigWithRoot(port, legacySpecified);
       onLoaded(root);
       if (!loaded.ok) {
-        record(sessionID, "CONFIG_UNAVAILABLE", root);
+        record(sessionID, "CONFIG_UNAVAILABLE");
         return;
       }
       let requests: ReadonlyMap<string, MapRequest> = new Map();
@@ -421,7 +435,7 @@ export async function registerDelegationMapPlugin(
       if (loaded.value.kind === "modern") {
         const effective = resolveConfig(loaded.value, await getParse());
         if (!effective.ok) {
-          record(sessionID, "MODEL_CONFIG_INVALID", root);
+          record(sessionID, "MODEL_CONFIG_INVALID");
           return;
         }
         requests = effective.value.requests;
@@ -430,25 +444,25 @@ export async function registerDelegationMapPlugin(
       // Decision (b): agent.list is re-read on every injected request; no snapshot is reused.
       const agents = agentListingFromList(await context.agent.list(), directory);
       if (agents === undefined) {
-        record(sessionID, "AGENT_LIST_UNAVAILABLE", root);
+        record(sessionID, "AGENT_LIST_UNAVAILABLE");
         return;
       }
       const built = buildDelegationEntries({ roles, requests, categoryAgents, agents });
       if (!built.ok) {
-        record(sessionID, "MAP_BUILD_FAILED", root);
+        record(sessionID, "MAP_BUILD_FAILED");
         return;
       }
       const text = renderDelegationMap(built.entries, { skillAvailable: skillAdded });
       if (disposed) {
-        record(sessionID, "DISPOSED_BEFORE_ADD", root);
+        record(sessionID, "DISPOSED_BEFORE_ADD");
         return;
       }
       if (hasDelegationMarker(system)) {
-        record(sessionID, "MARKER_RACE", root);
+        record(sessionID, "MARKER_RACE");
         return;
       }
       system.push({ type: "text", text });
-      record(sessionID, "injected", root);
+      record(sessionID, "injected");
     };
 
     const handle = async (event: DelegationContextEvent): Promise<void> => {
@@ -459,14 +473,12 @@ export async function registerDelegationMapPlugin(
       if (hasDelegationMarker(system)) return;
       if (!(await isVerifiedRoot(event.sessionID))) return;
       const sessionID = event.sessionID;
-      // Root of this call's configuration read; undefined when the load was never reached.
-      let loadedRoot: ProjectRootStatus | undefined;
       try {
         await injectVerified(sessionID, system, (root) => {
-          loadedRoot = root;
+          recordRoot(sessionID, root);
         });
       } catch (error) {
-        record(sessionID, "ERROR", loadedRoot);
+        record(sessionID, "ERROR");
         throw error;
       }
     };

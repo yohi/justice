@@ -959,6 +959,40 @@ describe("delegation diagnostics", () => {
       expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))[3]).toBe("delegation.projectRoot: LINKED_WORKTREE");
     });
 
+    it("keeps the last completed read tag when an earlier agent.list finishes later", async () => {
+      const port = new RootPort("LINKED_WORKTREE");
+      const { h, plugin } = await rooted(port);
+      let releaseFirstList!: (value: unknown) => void;
+      let markFirstListStarted!: () => void;
+      const firstListStarted = new Promise<void>((resolve) => {
+        markFirstListStarted = resolve;
+      });
+      const firstList = new Promise<unknown>((resolve) => {
+        releaseFirstList = resolve;
+      });
+      let listCalls = 0;
+      (h.context.agent as { list: unknown }).list = async (): Promise<unknown> => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          markFirstListStarted();
+          return firstList;
+        }
+        return listOf(AGENTS);
+      };
+
+      const earlier = run(h);
+      await firstListStarted;
+      port.tag = "UNVERIFIED";
+      port.inner.global = { unavailable: "ROOT_UNVERIFIED" };
+      await run(h);
+      releaseFirstList(listOf(AGENTS));
+      await earlier;
+
+      expect(formatDelegationDiagnostics(plugin.diagnostics("s1"))[3]).toBe("delegation.projectRoot: UNVERIFIED");
+      expect(plugin.diagnostics("s1").map?.injected).toBe(1);
+      expect(listCalls).toBe(1);
+    });
+
     it("an invalid projectRoot value keeps six lines with line 4 UNKNOWN", () => {
       const expected = [
         "delegation: config=ENABLED registration=REGISTERED",
