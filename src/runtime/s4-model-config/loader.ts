@@ -9,7 +9,7 @@ import {
   type ConfigResult,
   type RawLayer,
 } from "../../core/s4-model-config/schema";
-import type { VerifiedRootTag } from "../../core/s4-model-config/project-root";
+import { combineRootTags, type ProjectRootStatus, type VerifiedRootTag } from "../../core/s4-model-config/project-root";
 
 /**
  * `root` is the outcome of the project-root verification performed for this read (spec §6.1),
@@ -149,19 +149,38 @@ export function layerRevision(scope: "global" | "project", r: Exclude<ReadResult
   }
 }
 
+/** Root status of the two reads a result is based on (pair rule: spec §6.1). */
+export const rootStatusOf = (global: ReadResult, project: ReadResult): ProjectRootStatus =>
+  combineRootTags(global.root, project.root);
+
 /**
  * Load both layers. Unreadable is never treated as absent. Both absent defers to the legacy path.
  * Any new-format file combined with a specified legacy `options.s4` is a mixed format.
+ * `root` is derived only from the same reads; a throwing read yields UNKNOWN.
  */
-export async function loadConfig(port: ConfigReadPort, legacySpecified: boolean): Promise<ConfigResult<LoadedConfig>> {
+export async function loadConfigWithRoot(
+  port: ConfigReadPort,
+  legacySpecified: boolean,
+): Promise<Readonly<{ result: ConfigResult<LoadedConfig>; root: ProjectRootStatus }>> {
   let globalRead: ReadResult;
   let projectRead: ReadResult;
   try {
     globalRead = await port.read("global");
     projectRead = await port.read("project");
   } catch {
-    return fail("READ_UNAVAILABLE");
+    return Object.freeze({ result: fail("READ_UNAVAILABLE"), root: "UNKNOWN" as const });
   }
+  return Object.freeze({
+    result: decodeReads(globalRead, projectRead, legacySpecified),
+    root: rootStatusOf(globalRead, projectRead),
+  });
+}
+
+export async function loadConfig(port: ConfigReadPort, legacySpecified: boolean): Promise<ConfigResult<LoadedConfig>> {
+  return (await loadConfigWithRoot(port, legacySpecified)).result;
+}
+
+function decodeReads(globalRead: ReadResult, projectRead: ReadResult, legacySpecified: boolean): ConfigResult<LoadedConfig> {
   if (globalRead.kind === "unavailable") return fail(globalRead.reason);
   if (projectRead.kind === "unavailable") return fail(projectRead.reason);
   if (globalRead.kind === "absent" && projectRead.kind === "absent") {
@@ -206,16 +225,28 @@ export const twoLayerRevision = (globalRevision: string, projectRevision: string
 /**
  * Read-only observation of the current two-layer revision (same digest as {@link loadConfig}),
  * computed from raw bytes whether or not the content is valid. Unreadable is UNKNOWN, never absent.
+ * `root` is derived only from the same reads; a throwing read yields UNKNOWN.
  */
-export async function readConfigRevision(port: ConfigReadPort): Promise<FileRevision> {
+export async function readConfigRevisionWithRoot(
+  port: ConfigReadPort,
+): Promise<Readonly<{ revision: FileRevision; root: ProjectRootStatus }>> {
   try {
     const globalRead = await port.read("global");
     const projectRead = await port.read("project");
-    if (globalRead.kind === "unavailable" || projectRead.kind === "unavailable") return Object.freeze({ state: "UNKNOWN" as const });
-    if (globalRead.kind === "absent" && projectRead.kind === "absent") return Object.freeze({ state: "ABSENT" as const });
+    const root = rootStatusOf(globalRead, projectRead);
+    if (globalRead.kind === "unavailable" || projectRead.kind === "unavailable") {
+      return Object.freeze({ revision: Object.freeze({ state: "UNKNOWN" as const }), root });
+    }
+    if (globalRead.kind === "absent" && projectRead.kind === "absent") {
+      return Object.freeze({ revision: Object.freeze({ state: "ABSENT" as const }), root });
+    }
     const revision = twoLayerRevision(layerRevision("global", globalRead), layerRevision("project", projectRead));
-    return Object.freeze({ state: "PRESENT" as const, revision });
+    return Object.freeze({ revision: Object.freeze({ state: "PRESENT" as const, revision }), root });
   } catch {
-    return Object.freeze({ state: "UNKNOWN" as const });
+    return Object.freeze({ revision: Object.freeze({ state: "UNKNOWN" as const }), root: "UNKNOWN" as const });
   }
+}
+
+export async function readConfigRevision(port: ConfigReadPort): Promise<FileRevision> {
+  return (await readConfigRevisionWithRoot(port)).revision;
 }

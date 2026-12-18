@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { loadConfig, type ConfigReadPort, type ReadResult } from "../../src/runtime/s4-model-config/loader";
+import {
+  loadConfig,
+  loadConfigWithRoot,
+  readConfigRevision,
+  readConfigRevisionWithRoot,
+  rootStatusOf,
+  type ConfigReadPort,
+  type ReadResult,
+} from "../../src/runtime/s4-model-config/loader";
+import type { VerifiedRootTag } from "../../src/core/s4-model-config/project-root";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const absent: ReadResult = { kind: "absent" };
@@ -136,5 +145,75 @@ describe("loadConfig", () => {
   it("does not leak raw paths in failures", async () => {
     const r = await loadConfig(port(present('{"schemaVersion":1,"/home/u/x":1}')), false);
     expect(JSON.stringify(r)).not.toContain("/home/u");
+  });
+});
+
+describe("loadConfigWithRoot / readConfigRevisionWithRoot", () => {
+  const tport = (g: ReadResult, p: ReadResult): ConfigReadPort => ({ read: async (s) => (s === "global" ? g : p) });
+  const tagged = (root?: VerifiedRootTag): ReadResult => ({
+    kind: "present",
+    bytes: enc('{ "schemaVersion": 1 }'),
+    ...(root ? { root } : {}),
+  });
+  const throwing: ConfigReadPort = {
+    read: async () => {
+      throw new Error("x");
+    },
+  };
+
+  it("linked worktree with an unavailable project never loads Global alone", async () => {
+    const r = await loadConfigWithRoot(
+      tport(tagged("LINKED_WORKTREE"), { kind: "unavailable", reason: "READ_UNAVAILABLE", root: "LINKED_WORKTREE" }),
+      false,
+    );
+    expect(r.result).toMatchObject({ ok: false, reason: "READ_UNAVAILABLE" });
+    expect(r.root).toBe("LINKED_WORKTREE");
+  });
+
+  it("linked worktree with a verified-absent project loads Global only", async () => {
+    const r = await loadConfigWithRoot(tport(tagged("LINKED_WORKTREE"), { kind: "absent", root: "LINKED_WORKTREE" }), false);
+    expect(r.result.ok).toBe(true);
+    expect(r.root).toBe("LINKED_WORKTREE");
+  });
+
+  it("root unverified is UNVERIFIED and fails as before", async () => {
+    const u: ReadResult = { kind: "unavailable", reason: "ROOT_UNVERIFIED", root: "UNVERIFIED" };
+    expect(await loadConfigWithRoot(tport(u, u), false)).toMatchObject({
+      result: { ok: false, reason: "ROOT_UNVERIFIED" },
+      root: "UNVERIFIED",
+    });
+  });
+
+  it("untagged ports and thrown reads are UNKNOWN, never UNVERIFIED", async () => {
+    expect((await loadConfigWithRoot(tport(tagged(), { kind: "absent" }), false)).root).toBe("UNKNOWN");
+    expect((await loadConfigWithRoot(throwing, false)).root).toBe("UNKNOWN");
+    expect((await readConfigRevisionWithRoot(throwing)).root).toBe("UNKNOWN");
+  });
+
+  it("mixed kinds are UNKNOWN; any UNVERIFIED wins", () => {
+    expect(rootStatusOf(tagged("MAIN"), { kind: "absent", root: "LINKED_WORKTREE" })).toBe("UNKNOWN");
+    expect(rootStatusOf(tagged("MAIN"), { kind: "absent", root: "UNVERIFIED" })).toBe("UNVERIFIED");
+    expect(rootStatusOf(tagged("MAIN"), { kind: "absent", root: "MAIN" })).toBe("MAIN");
+  });
+
+  it("revision carries the same read's root", async () => {
+    const r = await readConfigRevisionWithRoot(tport(tagged("MAIN"), { kind: "absent", root: "MAIN" }));
+    expect(r.revision.state).toBe("PRESENT");
+    expect(r.root).toBe("MAIN");
+    const a = await readConfigRevisionWithRoot(tport({ kind: "absent", root: "MAIN" }, { kind: "absent", root: "MAIN" }));
+    expect(a).toEqual({ revision: { state: "ABSENT" }, root: "MAIN" });
+  });
+
+  it("wrappers are unchanged", async () => {
+    const ports = [
+      tport(tagged("LINKED_WORKTREE"), { kind: "unavailable", reason: "READ_UNAVAILABLE", root: "LINKED_WORKTREE" }),
+      tport(tagged("MAIN"), { kind: "absent", root: "MAIN" }),
+      tport({ kind: "absent" }, { kind: "absent" }),
+      throwing,
+    ];
+    for (const p of ports) {
+      expect(await loadConfig(p, false)).toEqual((await loadConfigWithRoot(p, false)).result);
+      expect(await readConfigRevision(p)).toEqual((await readConfigRevisionWithRoot(p)).revision);
+    }
   });
 });
