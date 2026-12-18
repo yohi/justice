@@ -108,6 +108,7 @@ Expected: PASS
 - Modify: `src/runtime/s4-model-config/service.ts` (`RootVerification`, `verifyProjectRoot`, `createNodeConfigReadPort`, doc comments at the verification block)
 - Modify: `src/runtime/s4-model-config/loader.ts` (`ReadResult` gains `root?`)
 - Test: `tests/unit/s4-model-config-runtime.test.ts`
+- Test: `tests/real-fs/s4-model-config-activation.test.ts` (the Table E tag additions only; labels change in Task 7)
 
 **Interfaces:**
 
@@ -195,8 +196,8 @@ it("an exception before any verification outcome is READ_UNAVAILABLE without a t
 The existing `reads` assertions (`…runtime.test.ts:364`, `:379`, `:387`) stay unchanged, because the main path reads no Git metadata. Also rename the `rejects_unverified_project_root` case label `"separate worktree (directory != canonical)"` → `"worktree without admin metadata"`. If another exact-equality assertion on a Node-port result fails, append only the tag the spec §6.1 table defines and list the line in the task report. Change nothing else.
 
 - [ ] **Step 3: Run to verify they fail**
-Run: `bun run vitest run tests/unit/s4-model-config-runtime.test.ts`
-Expected: FAIL on the new tests only.
+Run: `bun run vitest run tests/unit/s4-model-config-runtime.test.ts` and `bun run test:integration tests/real-fs/s4-model-config-activation.test.ts`
+Expected: FAIL on the new tests and on the Table E rows, whose expectations now include the tag the current code does not produce.
 
 - [ ] **Step 4: Implement.** In `verifyProjectRoot`, keep the current body as the `root === canonicalRoot` branch, returning `kind: "MAIN"`. For `root !== canonicalRoot`, add `verifyLinkedWorktree(P, C, S, ops): Promise<boolean>` implementing spec §5.3 steps 1–7 in order:
   - Read the files with `ops.readFile(P, ".git", GITFILE_MAX_BYTES)`, `ops.readFile(A, "commondir", ADMIN_MAX_BYTES)` and `ops.readFile(A, "gitdir", ADMIN_MAX_BYTES)`. Resolve relative pointers with `path.resolve(base, pointer)`, where the base is `P` for `.git` and `A` for the admin files.
@@ -211,7 +212,7 @@ Run: `bun run vitest run tests/unit/s4-model-config-runtime.test.ts tests/unit/s
 Expected: PASS (the Table E rows included)
 
 - [ ] **Step 6: Commit**
-`git commit -m "feat(s4): linked Worktree を Git 管理ファイルの相互照合で検証"` (stage the changed source and test files)
+`git commit -m "feat(s4): linked Worktree を Git 管理ファイルの相互照合で検証"` (stage `service.ts`, `loader.ts`, `tests/unit/s4-model-config-runtime.test.ts` and `tests/real-fs/s4-model-config-activation.test.ts`)
 
 ---
 
@@ -292,7 +293,7 @@ it("wrappers are unchanged", async () => { /* loadConfig(...) deep-equals loadCo
     3. existing `Current File Revision` / `Revision State` / `Note`, only when `current` is supplied (unchanged condition)
     4. **new** `Current Project Root: <toProjectRootStatus(current?.projectRoot)>` (indented 2 spaces), only in context `"STATUS"` and always there. It is `UNKNOWN` when `current` is `undefined` (no revision dependency), or when the read threw (`readRevision` returns no `projectRoot`), or when the value is invalid.
   - `statusResponse` performs no read besides the existing `currentConfigRevision` call.
-  - OFF, UNAVAILABLE and legacy outputs (STATUS and ON responses) are byte-identical to master.
+  - Byte-identical to master: OFF and UNAVAILABLE STATUS, legacy STATUS, the OFF response, the legacy ON success response, and every ON failure **not** produced by `loadInput` (session recheck, commit, snapshot, REJECTED, `createS4FixedResponder`). The single explicit exception is an ON failure produced by `loadInput` (a returned failure or a throw, new-format or legacy). It carries the `projectRoot=` annotation below.
   - ON failure from `loadInput` (returned failure or thrown): the text becomes `Justice S4 Advisory: UNAVAILABLE reason=<R> state=OFF projectRoot=<V> (advisory only, not authorization)`. `V` is the carried value, or `UNKNOWN` when it is absent or `loadInput` threw. Failures not produced by `loadInput` (session recheck, commit, snapshot) are unchanged.
 
 - [ ] **Step 1: Write the failing tests**
@@ -326,8 +327,15 @@ it("ON failure carries the activation read's root", async () => {
 it("ON failure from an undeterminable Global directory says projectRoot=MAIN", async () => {
   expect(text).toBe("Justice S4 Advisory: UNAVAILABLE reason=CONTEXT_UNAVAILABLE state=OFF projectRoot=MAIN (advisory only, not authorization)");
 });
-it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS/ON output are byte-identical to master", () => {
+it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS / ON success output are byte-identical to master", () => {
   // separate expectations per output, each a fixed literal copied from master behavior
+});
+it("ON failures not produced by loadInput are byte-identical to master", async () => {
+  // session recheck failure, commit failure (onMulti false), SNAPSHOT_INVALID, REJECTED SESSION_MISMATCH, fixed responder CONTEXT_UNAVAILABLE:
+  // each a fixed literal without "projectRoot="
+});
+it("a legacy ON failure produced by loadInput carries projectRoot", async () => {
+  // legacy builder failure after a MAIN-tagged load → "... reason=CONFIG_INVALID state=OFF projectRoot=MAIN (advisory only, not authorization)"
 });
 ```
 
@@ -399,7 +407,8 @@ it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS/ON output are
     - `V = toProjectRootStatus(map.projectRoot)` when `aggregation === "OK"` and `map !== null`; otherwise `UNKNOWN`.
     - `DELEGATION_LINE_PATTERNS` becomes 6 entries, with the new entry at index 3: `new RegExp(\`^delegation\\.projectRoot: (?:${PROJECT_ROOT_STATUSES.join("|")})$\`)`. NOTE and PROVIDER move to indices 4 and 5.
     - The positional check `DELEGATION_LINE_PATTERNS[i].test(lines[i])` and the 320-character limit stay.
-    - Any failure still returns the single line `delegation: UNKNOWN`.
+    - An invalid or missing root value never triggers the fallback. It is normalized to `UNKNOWN` before the lines are built, so line 4 reads `delegation.projectRoot: UNKNOWN` and lines 1–3, 5 and 6 are emitted as usual.
+    - A failure of the whole-diagnostics shape check (the existing state, aggregation, count and map checks, or any line failing its positional pattern or the 320-character limit) still returns the single line `delegation: UNKNOWN`.
 
 - [ ] **Step 1: Write the failing tests.** In each case, the expected 6 lines are a **fixed string array literal**. Never build the expected value with `formatDelegationDiagnostics`.
   - `formats all six lines in order`: a frozen diagnostics object with `map.projectRoot: "LINKED_WORKTREE"` gives exactly `["delegation: config=ENABLED registration=REGISTERED", "delegation.policySkill: add=ADDED transform=COMPLETED load=NOT_OBSERVED", "delegation.map: since=2026-12-18T00:00:00Z injected=1 suppressed=NONE evictedSessions=0", "delegation.projectRoot: LINKED_WORKTREE", "<NOTE_LINE literal copied from master>", "delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED"]`.
@@ -408,16 +417,20 @@ it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS/ON output are
   - No processing yet: `map=NOT_OBSERVED_IN_THIS_INSTANCE` and `delegation.projectRoot: UNKNOWN`.
   - `projectRoot is UNKNOWN after eviction and after NOT_VERIFIABLE`.
   - `an exception after the config load records ERROR with that load's tag`: `agent.list` throws after a `LINKED_WORKTREE` load → `suppressed=ERROR:1` and `delegation.projectRoot: LINKED_WORKTREE`. An exception before the load, after an earlier `MAIN` read → still `delegation.projectRoot: MAIN` (not overwritten). An exception before the load in a session with no read record → `UNKNOWN`.
-  - `an invalid projectRoot value falls back to the single UNKNOWN line`, and `a pattern mismatch on any line falls back to the single UNKNOWN line`.
+  - `an invalid projectRoot value keeps six lines with line 4 UNKNOWN`: with `map.projectRoot: "bogus"` (and, separately, with the field missing), the output is the fixed six-line literal of `formats all six lines in order`, except that line 4 is `delegation.projectRoot: UNKNOWN`.
+  - `a shape check failure falls back to the single UNKNOWN line`: `evictedSessions: -1`, an invalid `config` state, and an invalid `map.since` each give exactly `["delegation: UNKNOWN"]`.
   - STATUS rendering causes zero port reads (read counter unchanged across `diagnostics()` + `formatDelegationDiagnostics()`).
 
-  **Table D — existing assertions that assume 5 Delegation lines** (`tests/runtime/daily-advisory-commands.test.ts` at master `76cec634`). Change only the count, from 5 to 6:
+  **Table D — existing assertions that assume 5 Delegation lines** (line numbers at master `76cec634`). Change only the count, from 5 to 6:
 
-  | Line | Change |
+  | File:line | Change |
   | --- | --- |
-  | `:1715`, `:1719`, `:1760`, `:1764`, `:1767` | `slice(-5)` → `slice(-6)` |
-  | `:1718` | `lines.length - 5` → `lines.length - 6` |
-  | `:1739` | `slice(0, -5)` → `slice(0, -6)` |
+  | `tests/runtime/daily-advisory-commands.test.ts:1714` | `expect(expected).toHaveLength(5)` → `toHaveLength(6)` |
+  | `…daily-advisory-commands.test.ts:1715`, `:1719`, `:1760`, `:1764`, `:1767` | `slice(-5)` → `slice(-6)` |
+  | `…daily-advisory-commands.test.ts:1718` | `lines.length - 5` → `lines.length - 6` |
+  | `…daily-advisory-commands.test.ts:1739` | `slice(0, -5)` → `slice(0, -6)` |
+  | `tests/runtime/delegation-map-plugin.test.ts:760` | `expect(lines).toHaveLength(5)` → `toHaveLength(6)` |
+  | test titles `appends the five Delegation lines after the Daily block` (`daily-advisory-commands.test.ts:1707`) and `every line matches the allow-list, <=5 lines, …` (`delegation-map-plugin.test.ts:756`) | `five` → `six`, `<=5` → `<=6` (title text only) |
 
   The single-line fallback assertions (`:1725`, `:1744`, `:1753`: `slice(-1)` equal to `["delegation: UNKNOWN"]`) stay. The `[2]` index assertions in `tests/runtime/delegation-map-plugin.test.ts` (`:732`, `:737`, `:754`) stay, because the map line remains at index 2. Add a fixed-literal assertion that the Daily STATUS text ends with the 6 expected lines.
 - [ ] **Step 2: Run to verify it fails** — `bun run vitest run tests/runtime/delegation-map-plugin.test.ts tests/runtime/daily-advisory-commands.test.ts` → FAIL
@@ -432,7 +445,7 @@ it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS/ON output are
 **Files:**
 
 - Create: `tests/real-fs/s4-linked-worktree.test.ts`
-- Modify: `tests/real-fs/s4-model-config-activation.test.ts` (case labels only: `"separate worktree"` → `"worktree without admin metadata"`; expectations unchanged)
+- Modify: `tests/real-fs/s4-model-config-activation.test.ts` (case labels only: `"separate worktree"` → `"worktree without admin metadata"`; the expectation tags were added in Task 2; do not change any expectation)
 
 **Interfaces:**
 

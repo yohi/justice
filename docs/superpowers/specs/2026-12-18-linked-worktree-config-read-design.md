@@ -212,7 +212,16 @@ S = realpath(location.directory)
 4. `Current File Revision: …` / `Revision State: …` / `Note: …`（いずれも 2 桁インデント）。現行どおり、STATUS で `current` が渡されたときだけ出す。
 5. **新規** `Current Project Root: <値>`（2 桁インデント）。**STATUS のときだけ、常に出す**。値は同じ STATUS 応答の revision 読取の組の結果。revision 依存が無い（読取をしない）、読取が例外、値が無い・不正のいずれかなら `UNKNOWN`。この行のために読取をすることはない。
 
-ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さない。OFF、UNAVAILABLE、legacy Snapshot の出力（STATUS と ON 応答）は、現行とバイト単位で一致させる。
+ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さない。
+
+新形式の設定ブロック以外の出力は、次のとおり扱う。
+
+| 出力 | 扱い |
+| --- | --- |
+| STATUS の OFF / UNAVAILABLE、legacy Snapshot の STATUS | 現行とバイト単位で一致 |
+| OFF 応答、legacy Snapshot の ON 成功応答 | 現行とバイト単位で一致 |
+| `loadInput` に由来する ON 失敗応答（返された失敗、または例外。新形式・legacy を問わない） | **明示的な例外**。`projectRoot=<値>` を付記する（§7 の表） |
+| その他の ON 失敗応答（Session 再検証、commit、Snapshot、REJECTED、固定応答 `createS4FixedResponder`） | 現行とバイト単位で一致 |
 
 ### 7.2 Daily STATUS の Delegation ブロック
 
@@ -225,7 +234,10 @@ ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さ
 5. `delegation.note=…`（現行と同一）
 6. `delegation.provider=NOT_VERIFIABLE subagent=NOT_OBSERVED`（現行と同一）
 
-検証に失敗したときの 1 行 fallback `delegation: UNKNOWN` は現行のまま（6 行目までは出さない）。
+不正値と形式検査の失敗は、次のように分けて扱う。
+
+- **root 値だけが不正**（4 値以外、または欠落）: 4 行目を `delegation.projectRoot: UNKNOWN` に正規化し、他の 5 行は通常どおり出す（6 行を保持する）。正規化は行の組立ての前に行うので、4 行目はいつも許可パターンを満たす。
+- **診断全体の形式検査に失敗**（既存の state、集計、件数、map の検査に失敗した場合、または行のいずれかが許可パターンか 320 文字の上限を満たさない場合）: 現行どおり 1 行 fallback `delegation: UNKNOWN` だけを出す。
 
 値は、当該 Session の**直近の設定読取**（設定読込みまで到達した Map 処理）の結果で、Session 別集計の記録に保持する。
 
@@ -257,7 +269,7 @@ ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さ
 - 通常 repo: 現行テストの reason と状態の期待値を保ったまま、オブジェクト全体を比較している既存のアサーションに、期待タグだけを追記する（対象箇所は実装計画に列挙する）。それ以外の既存アサーションは変えない。
 - タグと reason の分離: §6.1 の表の各行（特に「root 検証は成立したが Global 設定先を決定できない」と「検証結果が出る前の例外」）を RED で固定する。
 - Fallback 禁止: linked で Project が `unavailable` のとき `loadConfig` が失敗し、Global だけでは成立しないこと。Project が `absent` のときは Global のみで成立すること。
-- 表示: S4（§7.1。ON 成功応答、revision 依存ありの STATUS、依存なしの STATUS、読取が例外の STATUS、OFF/legacy の完全一致を、それぞれ別の RED にする）、S4 ON 失敗応答、Daily の Delegation ブロック（§7.2。6 行全体を固定文字列で検証する。期待値の生成に実装と同じ formatter を使わない）、Model Manager。4 値の帰属が §6.1 どおりであること。特に、未評価や記録なしが `UNVERIFIED` にならず、検証失敗が `UNKNOWN` にならないこと。STATUS 表示で追加の読取や検証が起きないこと。パスが出力に含まれないこと（禁止パターンの検査）。
+- 表示: S4（§7.1。次をそれぞれ別の RED にする: ON 成功応答、revision 依存ありの STATUS、依存なしの STATUS、読取が例外の STATUS、STATUS の UNAVAILABLE（不変）、`loadInput` 由来の ON 失敗（付記あり）、その他の ON 失敗（不変）、OFF/legacy（不変））、Daily の Delegation ブロック（§7.2。6 行全体を固定文字列で検証する。期待値の生成に実装と同じ formatter を使わない。root 値だけが不正な場合の 6 行保持と、形式検査失敗時の 1 行 fallback を別々に検証する）、Model Manager。4 値の帰属が §6.1 どおりであること。特に、未評価や記録なしが `UNVERIFIED` にならず、検証失敗が `UNKNOWN` にならないこと。STATUS 表示で追加の読取や検証が起きないこと。パスが出力に含まれないこと（禁止パターンの検査）。
 
 ### 9.2 real-fs（指定例外スイート: `tests/real-fs/`）
 
@@ -315,6 +327,7 @@ ON 成功応答の差分は 3 の 1 行だけで、`Current …` の行は出さ
 - F-003: 既存の完全一致アサーションには期待タグだけを追記すること、設定ファイルの読取と Git 管理ファイルの読取を分けて数えること、相対形式が実際に生成されたことの確認を定めた（§9.1、§9.2）。
 - F-004: ON 成功応答と STATUS を `context` で区別し、`Current Project Root` を STATUS では常に出す（未読・例外は `UNKNOWN`）ことにした。行順と、隔離 TUI で照合する文字列を揃えた（§7.1、§9.3）。
 - Model Manager で、reason が `ROOT_UNVERIFIED` かつタグが検証成立の場合の理由文を追加した（§7）。F-001 の帰結として表示が矛盾するのを避けるため。
+- 限定再レビュー（2026-12-18）の残件: F-002 では、root 値だけが不正な場合（6 行保持、4 行目のみ `UNKNOWN`）と、形式検査失敗の場合（1 行 fallback）を分けた（§7.2）。F-004 では、「完全一致」の対象から `loadInput` 由来の ON 失敗を明示的な例外として外した（§7.1）。F-003 は実装計画のタスク境界の修正のみ。
 
 ### Owner 判断（2026-12-18、文書是正の報告に対して）
 
