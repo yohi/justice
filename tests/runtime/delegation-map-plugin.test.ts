@@ -993,6 +993,93 @@ describe("delegation diagnostics", () => {
       expect(listCalls).toBe(1);
     });
 
+    it("does not restore an evicted session after its pending agent.list finishes", async () => {
+      const port = new RootPort("LINKED_WORKTREE");
+      const { h, plugin } = await rooted(port, { maxSessions: 1 });
+      let releaseFirstList!: (value: unknown) => void;
+      let markFirstListStarted!: () => void;
+      const firstListStarted = new Promise<void>((resolve) => {
+        markFirstListStarted = resolve;
+      });
+      const firstList = new Promise<unknown>((resolve) => {
+        releaseFirstList = resolve;
+      });
+      let listCalls = 0;
+      (h.context.agent as { list: unknown }).list = async (): Promise<unknown> => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          markFirstListStarted();
+          return firstList;
+        }
+        return listOf(AGENTS);
+      };
+
+      const earlier = run(h, "A");
+      await firstListStarted;
+      port.tag = "UNVERIFIED";
+      port.inner.global = { unavailable: "ROOT_UNVERIFIED" };
+      await run(h, "B");
+      releaseFirstList(listOf(AGENTS));
+      await earlier;
+
+      expect(formatDelegationDiagnostics(plugin.diagnostics("B"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:01Z injected=0 suppressed=CONFIG_UNAVAILABLE:1 evictedSessions=1",
+        "delegation.projectRoot: UNVERIFIED",
+        NOTE,
+        PROVIDER,
+      ]);
+      expect(formatDelegationDiagnostics(plugin.diagnostics("A"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: map=NOT_OBSERVED_IN_THIS_INSTANCE evictedSessions=1",
+        "delegation.projectRoot: UNKNOWN",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
+    it("does not add a stale result to a new record with the same session ID", async () => {
+      const port = new RootPort("LINKED_WORKTREE");
+      const { h, plugin } = await rooted(port, { maxSessions: 1 });
+      let releaseFirstList!: (value: unknown) => void;
+      let markFirstListStarted!: () => void;
+      const firstListStarted = new Promise<void>((resolve) => {
+        markFirstListStarted = resolve;
+      });
+      const firstList = new Promise<unknown>((resolve) => {
+        releaseFirstList = resolve;
+      });
+      let listCalls = 0;
+      (h.context.agent as { list: unknown }).list = async (): Promise<unknown> => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          markFirstListStarted();
+          return firstList;
+        }
+        return listOf(AGENTS);
+      };
+
+      const earlier = run(h, "same");
+      await firstListStarted;
+      await run(h, "other");
+      port.tag = "UNVERIFIED";
+      port.inner.global = { unavailable: "ROOT_UNVERIFIED" };
+      await run(h, "same");
+      releaseFirstList(listOf(AGENTS));
+      await earlier;
+
+      expect(formatDelegationDiagnostics(plugin.diagnostics("same"))).toEqual([
+        LINE1,
+        LINE2_PLUGIN,
+        "delegation.map: since=2026-01-01T00:00:02Z injected=0 suppressed=CONFIG_UNAVAILABLE:1 evictedSessions=2",
+        "delegation.projectRoot: UNVERIFIED",
+        NOTE,
+        PROVIDER,
+      ]);
+    });
+
     it("an invalid projectRoot value keeps six lines with line 4 UNKNOWN", () => {
       const expected = [
         "delegation: config=ENABLED registration=REGISTERED",

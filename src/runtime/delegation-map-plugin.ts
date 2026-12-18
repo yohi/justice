@@ -278,6 +278,8 @@ export async function registerDelegationMapPlugin(
     suppressed: Partial<Record<MapSuppression, number>>;
     projectRoot: ProjectRootStatus;
   };
+  type RetainedCounts = Readonly<{ key: string; entry: MutableCounts }>;
+  type ReadCompletion = Readonly<{ retained: RetainedCounts | undefined }>;
   const counts = new Map<string, MutableCounts>();
   const identity = options?.identity ?? defaultObservationIdentity;
   const maxSessions =
@@ -286,7 +288,7 @@ export async function registerDelegationMapPlugin(
       : DEFAULT_MAX_SESSIONS;
 
   /** Creates or returns the retained session record. A failure clears aggregation and never throws. */
-  const entryFor = (sessionID: string): MutableCounts | undefined => {
+  const entryFor = (sessionID: string): RetainedCounts | undefined => {
     try {
       if (aggregation !== "OK") return undefined;
       const key = identity.internalKey(sessionID);
@@ -304,7 +306,7 @@ export async function registerDelegationMapPlugin(
         entry = { since, injected: 0, suppressed: {}, projectRoot: "UNKNOWN" };
         counts.set(key, entry);
       }
-      return entry;
+      return { key, entry };
     } catch {
       counts.clear();
       aggregation = "NOT_VERIFIABLE";
@@ -313,14 +315,26 @@ export async function registerDelegationMapPlugin(
   };
 
   /** Root tags update at read completion, independently from later map/counter work. */
-  const recordRoot = (sessionID: string, root: ProjectRootStatus): void => {
-    const entry = entryFor(sessionID);
-    if (entry !== undefined) entry.projectRoot = root;
+  const recordRoot = (sessionID: string, root: ProjectRootStatus): ReadCompletion => {
+    const retained = entryFor(sessionID);
+    if (retained !== undefined) retained.entry.projectRoot = root;
+    return { retained };
   };
 
   /** Counts are independent from root-read recency; later work cannot overwrite a newer read tag. */
-  const record = (sessionID: string, outcome: "injected" | MapSuppression): void => {
-    const entry = entryFor(sessionID);
+  const record = (
+    sessionID: string,
+    outcome: "injected" | MapSuppression,
+    completion?: ReadCompletion,
+  ): void => {
+    let retained: RetainedCounts | undefined;
+    if (completion === undefined) {
+      retained = entryFor(sessionID);
+    } else {
+      retained = completion.retained;
+      if (retained === undefined || counts.get(retained.key) !== retained.entry) return;
+    }
+    const entry = retained?.entry;
     if (entry === undefined) return;
     try {
       if (outcome === "injected") entry.injected = bump(entry.injected);
@@ -422,12 +436,12 @@ export async function registerDelegationMapPlugin(
     const injectVerified = async (
       sessionID: string,
       system: unknown[],
-      onLoaded: (root: ProjectRootStatus) => void,
+      onLoaded: (root: ProjectRootStatus) => ReadCompletion,
     ): Promise<void> => {
       const { result: loaded, root } = await loadConfigWithRoot(port, legacySpecified);
-      onLoaded(root);
+      const completion = onLoaded(root);
       if (!loaded.ok) {
-        record(sessionID, "CONFIG_UNAVAILABLE");
+        record(sessionID, "CONFIG_UNAVAILABLE", completion);
         return;
       }
       let requests: ReadonlyMap<string, MapRequest> = new Map();
@@ -435,7 +449,7 @@ export async function registerDelegationMapPlugin(
       if (loaded.value.kind === "modern") {
         const effective = resolveConfig(loaded.value, await getParse());
         if (!effective.ok) {
-          record(sessionID, "MODEL_CONFIG_INVALID");
+          record(sessionID, "MODEL_CONFIG_INVALID", completion);
           return;
         }
         requests = effective.value.requests;
@@ -444,25 +458,25 @@ export async function registerDelegationMapPlugin(
       // Decision (b): agent.list is re-read on every injected request; no snapshot is reused.
       const agents = agentListingFromList(await context.agent.list(), directory);
       if (agents === undefined) {
-        record(sessionID, "AGENT_LIST_UNAVAILABLE");
+        record(sessionID, "AGENT_LIST_UNAVAILABLE", completion);
         return;
       }
       const built = buildDelegationEntries({ roles, requests, categoryAgents, agents });
       if (!built.ok) {
-        record(sessionID, "MAP_BUILD_FAILED");
+        record(sessionID, "MAP_BUILD_FAILED", completion);
         return;
       }
       const text = renderDelegationMap(built.entries, { skillAvailable: skillAdded });
       if (disposed) {
-        record(sessionID, "DISPOSED_BEFORE_ADD");
+        record(sessionID, "DISPOSED_BEFORE_ADD", completion);
         return;
       }
       if (hasDelegationMarker(system)) {
-        record(sessionID, "MARKER_RACE");
+        record(sessionID, "MARKER_RACE", completion);
         return;
       }
       system.push({ type: "text", text });
-      record(sessionID, "injected");
+      record(sessionID, "injected", completion);
     };
 
     const handle = async (event: DelegationContextEvent): Promise<void> => {
@@ -473,12 +487,14 @@ export async function registerDelegationMapPlugin(
       if (hasDelegationMarker(system)) return;
       if (!(await isVerifiedRoot(event.sessionID))) return;
       const sessionID = event.sessionID;
+      let completion: ReadCompletion | undefined;
       try {
         await injectVerified(sessionID, system, (root) => {
-          recordRoot(sessionID, root);
+          completion = recordRoot(sessionID, root);
+          return completion;
         });
       } catch (error) {
-        record(sessionID, "ERROR");
+        record(sessionID, "ERROR", completion);
         throw error;
       }
     };
