@@ -13,6 +13,8 @@ describe("s4 model config project root vocabulary", () => {
     expect(combineRootTags("MAIN", "MAIN")).toBe("MAIN");
     expect(combineRootTags("LINKED_WORKTREE", "LINKED_WORKTREE")).toBe("LINKED_WORKTREE");
     expect(combineRootTags("MAIN", "LINKED_WORKTREE")).toBe("UNKNOWN");
+    expect(combineRootTags(undefined, "UNVERIFIED")).toBe("UNVERIFIED");
+    expect(combineRootTags("UNVERIFIED", undefined)).toBe("UNVERIFIED");
     expect(combineRootTags(undefined, "MAIN")).toBe("UNKNOWN");
     expect(combineRootTags(undefined, undefined)).toBe("UNKNOWN");
   });

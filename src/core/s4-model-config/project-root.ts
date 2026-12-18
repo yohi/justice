@@ -22,8 +22,8 @@ export function combineRootTags(
   a: VerifiedRootTag | undefined,
   b: VerifiedRootTag | undefined,
 ): ProjectRootStatus {
-  if (a === undefined || b === undefined) return "UNKNOWN";
   if (a === "UNVERIFIED" || b === "UNVERIFIED") return "UNVERIFIED";
+  if (a === undefined || b === undefined) return "UNKNOWN";
   return a === b ? a : "UNKNOWN";
 }
 

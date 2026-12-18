@@ -149,7 +149,7 @@ describe("S4 model configuration activation (real FS)", () => {
 
     const cases: Array<[string, Record<string, unknown>]> = [
       ["session directory outside root", location({ directory: outside })],
-      ["worktree without admin metadata",location({ directory: worktree }, { directory: worktree })],
+      ["worktree without admin metadata", location({ directory: worktree }, { directory: worktree })],
       ["worktree root with .git file", location({ directory: worktree }, { directory: worktree, canonical: worktree })],
       ["unpublished root", { directory: repo, project: { id: "project" } }],
     ];

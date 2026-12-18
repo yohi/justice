@@ -191,9 +191,9 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 
 /justice-s4-offで以後のGuidanceを停止します。既に供給されたContextは消えません。設定編集後は明示的にONし直します。Active Snapshotは自動更新されず、再有効化失敗時も以前のSnapshotは復活しません。
 
-S4はAgent起動・Native Model上書き・Provider失敗時の再試行・利用枠取得を行いません。推薦に従うかは親Agentが判断します。Git linked worktreeでは、Gitの管理ファイルの構造検査に通った場合に限り、S4・Delegation Map・Model ManagerがGlobalとProjectの`justice.jsonc`を読みます。この検査が示すのは構造的整合性（structural consistency）であり、真正性（authenticity）や認可（authorization）ではありません。Project層はWorktree自身の`.opencode/justice.jsonc`で、メインリポジトリからの継承も上位ディレクトリの探索もありません。bare repository由来・prunableなWorktreeは利用不可で、それ以外も安全側（fail closed）で停止します。Workspaceは対応外で、Model ManagerのSaveも引き続き利用できません。
+S4はAgent起動・Native Model上書き・Provider失敗時の再試行・利用枠取得を行いません。推薦に従うかは親Agentが判断します。Git linked worktreeでは、Gitの管理ファイルの構造検査に通った場合に限り、S4・Delegation Map・Model ManagerがGlobalとProjectの`justice.jsonc`を読みます。この検査が示すのは構造的整合性（structural consistency）であり、真正性（authenticity）や認可（authorization）ではありません。Project層はWorktree自身の`.opencode/justice.jsonc`で、メインリポジトリからの継承も上位ディレクトリの探索もありません。bare repository由来・prunable・移動済み（`git worktree move`後の旧パス）のWorktreeは利用不可で、それ以外も安全側（fail closed）で停止します。Workspaceは対応外で、Model ManagerのSaveも引き続き利用できません。
 
-各値の根拠となるroot検証は`MAIN`・`LINKED_WORKTREE`・`UNVERIFIED`・`UNKNOWN`で表示されます。表示箇所はS4の`Snapshot Project Root`と`Current Project Root`（STATUS）行、ON失敗時の`projectRoot=`、Model Managerの`Project Root`行、Dailyの`delegation.projectRoot`です。`UNKNOWN`はその出力に対応する検証結果が無いことを意味します。`projectRoot=MAIN`または`LINKED_WORKTREE`を伴う`CONTEXT_UNAVAILABLE`などの失敗は、rootは検証できたがGlobal設定ディレクトリを決められなかったことを示します。
+各値の根拠となるroot検証は`MAIN`・`LINKED_WORKTREE`・`UNVERIFIED`・`UNKNOWN`で表示されます。表示箇所はS4の`Snapshot Project Root`と`Current Project Root`（STATUS）行、ON失敗時の`projectRoot=`、Model Managerの`Project Root`行、Dailyの`delegation.projectRoot`です。`UNKNOWN`はその出力に対応する検証結果が無いことを意味します。`projectRoot=MAIN`または`LINKED_WORKTREE`を伴う`CONTEXT_UNAVAILABLE`などの失敗は、rootは検証できたが、Global設定の場所の特定または設定ファイルの読取で失敗したことを示します（XDG/HOMEとGlobalのbase、シンボリックリンクや読取不能のファイルを確認してください）。
 
 ## Model Manager
 
