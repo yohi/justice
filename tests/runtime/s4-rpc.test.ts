@@ -800,6 +800,15 @@ describe("S4 project root display", () => {
     expect((await invalid.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
   });
 
+  it("a malformed loadInput result also carries projectRoot", async () => {
+    const nonRecord = rootController({ load: async () => null as unknown as ActivationResult });
+    expect((await nonRecord.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
+    const unknownReason = rootController({ load: async () => ({ ok: false, reason: "BOGUS", projectRoot: "LINKED_WORKTREE" }) as unknown as ActivationResult });
+    expect((await unknownReason.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF projectRoot=LINKED_WORKTREE (advisory only, not authorization)");
+    const invalidRoot = rootController({ load: async () => ({ ok: false, reason: "BOGUS", projectRoot: "bogus" }) as unknown as ActivationResult });
+    expect((await invalidRoot.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
+  });
+
   it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS / ON success output are byte-identical to master", async () => {
     const off = rootController({ revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }) });
     expect(await off.send("justice-s4-status")).toEqual({

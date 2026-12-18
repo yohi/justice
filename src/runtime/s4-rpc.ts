@@ -410,7 +410,9 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
     // Current generation first: an older result (success or failure) never turns a newer ON off.
     if (!current(sessionID, order)) return stale();
-    if (!isRecord(result) || (result.ok !== true && !ACTIVATION_FAILURES.has(result.reason))) return failOff(sessionID, "ACTIVATION_FAILED");
+    if (!isRecord(result) || (result.ok !== true && !ACTIVATION_FAILURES.has(result.reason))) {
+      return failOff(sessionID, "ACTIVATION_FAILED", isRecord(result) ? toProjectRootStatus(result.projectRoot) : "UNKNOWN");
+    }
     if (!result.ok) return failOff(sessionID, result.reason, toProjectRootStatus(result.projectRoot));
     const input = result.value;
     // Final identity recheck after the awaited Native reads.

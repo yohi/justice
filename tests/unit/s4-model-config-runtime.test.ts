@@ -624,7 +624,7 @@ function expectSafe(text: string): void {
   }
 }
 
-function controllerHarness(port: ConfigReadPort, options: { gate?: () => Promise<void> } = {}) {
+function controllerHarness(port: ConfigReadPort, options: { gate?: () => Promise<void>; revisionGate?: () => Promise<void> } = {}) {
   const service = createS4Advisory();
   const controller = createS4CommandController({
     service,
@@ -637,7 +637,11 @@ function controllerHarness(port: ConfigReadPort, options: { gate?: () => Promise
       await options.gate?.();
       return result;
     },
-    currentConfigRevision: () => readCurrentRevision(port),
+    currentConfigRevision: async () => {
+      const view = await readCurrentRevision(port);
+      await options.revisionGate?.();
+      return view;
+    },
   });
   const send = (command: "justice-s4-on" | "justice-s4-off" | "justice-s4-status", sessionID: string): Promise<S4RpcResponse> =>
     controller.handle({ command, sessionID, directory: DIRECTORY });
@@ -1032,16 +1036,13 @@ describe("Configuration guide new-format example", () => {
 // Project root of each read (linked worktree spec §6.1, §7, §7.1). Expected text is fixed literals.
 // ---------------------------------------------------------------------------------------------
 
-/** Tags every result of `inner` with the tag current when the read starts; an optional gate holds the read. */
+/** Tags every result of `inner` with the tag current when the read starts. */
 class TaggedPort implements ConfigReadPort {
   reads = 0;
-  gate: Promise<void> | undefined;
   constructor(public inner: ConfigReadPort, public tag: VerifiedRootTag) {}
   async read(scope: "global" | "project"): Promise<ReadResult> {
     this.reads++;
     const tag = this.tag;
-    const gate = this.gate;
-    if (gate !== undefined) await gate;
     return { ...(await this.inner.read(scope)), root: tag };
   }
 }
@@ -1083,29 +1084,32 @@ describe("S4 project root of each read", () => {
   });
 
   it("current and snapshot statuses come from their own reads", async () => {
-    const port = new TaggedPort(new MemPort(GLOBAL), "LINKED_WORKTREE");
-    const h = controllerHarness(port);
+    // Three distinct values: A's activation read MAIN, A's STATUS read UNVERIFIED, B's activation read
+    // LINKED_WORKTREE (completed while A's STATUS read is pending, i.e. the most recent read), and the
+    // port's tag at render time is MAIN again. Only per-read attribution yields the expected lines.
+    const port = new TaggedPort(new MemPort(GLOBAL), "MAIN");
+    let held: Deferred<void> | undefined;
+    const h = controllerHarness(port, { revisionGate: async () => held?.promise });
     expect((await h.send("justice-s4-on", "sessionA")).outcome).toBe("OK");
-    // A re-ON (another session) whose activation read is pending with LINKED_WORKTREE ...
+    // A's STATUS revision read completes with UNVERIFIED and is held before rendering ...
     const gate = deferred<void>();
-    port.gate = gate.promise;
-    const reOn = h.send("justice-s4-on", "sessionB");
+    held = gate;
+    port.tag = "UNVERIFIED";
+    const status = h.send("justice-s4-status", "sessionA");
     await flush();
-    // ... while STATUS reads with MAIN.
-    port.gate = undefined;
-    port.tag = "MAIN";
-    const status = await h.send("justice-s4-status", "sessionA");
-    expect(status.text).toContain("\n  Snapshot Project Root: LINKED_WORKTREE\n");
-    expect(status.text).toContain("\n  Current Project Root: MAIN\n");
+    expect(port.reads).toBe(4);
+    held = undefined;
+    // ... while B's activation read (the most recent read) completes with LINKED_WORKTREE.
     port.tag = "LINKED_WORKTREE";
-    gate.resolve();
-    const b = await reOn;
+    const b = await h.send("justice-s4-on", "sessionB");
     expect(b.outcome).toBe("OK");
     expect(b.text).toContain("\n  Snapshot Project Root: LINKED_WORKTREE\n");
-    port.tag = "UNVERIFIED";
-    const again = await h.send("justice-s4-status", "sessionA");
-    expect(again.text).toContain("\n  Snapshot Project Root: LINKED_WORKTREE\n");
-    expect(again.text).toContain("\n  Current Project Root: UNVERIFIED\n");
+    port.tag = "MAIN";
+    gate.resolve();
+    const text = (await status).text;
+    expect(text).toContain("\n  Snapshot Project Root: MAIN\n");
+    expect(text).toContain("\n  Current Project Root: UNVERIFIED\n");
+    expect(text).not.toContain("LINKED_WORKTREE");
   });
 
   it("STATUS performs no read beyond the existing current revision read", async () => {
