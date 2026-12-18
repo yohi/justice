@@ -1675,3 +1675,31 @@ describe("renderStatus Model Preset lines", () => {
     expect(render(snapshot({ state: "NOT_OBSERVED" }, "DISABLED"))).toContain("Model Preset: DISABLED");
   });
 });
+
+describe("renderStatus Project Root", () => {
+  const rootLine = (over: Record<string, unknown>): string | undefined =>
+    renderStatus(readData(over), emptyDraft()).find((l) => l.includes("Project Root:"));
+
+  it("shows the Project Root line right after the Global/Project file line", () => {
+    const lines = renderStatus(readData({ projectRoot: "LINKED_WORKTREE" }), emptyDraft());
+    const i = lines.findIndex((l) => l.startsWith("  Global file:"));
+    expect(lines[i + 1]).toBe("  Project Root: LINKED_WORKTREE");
+  });
+
+  it("shows UNKNOWN for an absent or invalid value", () => {
+    expect(rootLine({})).toBe("  Project Root: UNKNOWN");
+    expect(rootLine({ projectRoot: "bogus" })).toBe("  Project Root: UNKNOWN");
+  });
+
+  it("ROOT_UNVERIFIED with a verified tag shows the Global directory message", () => {
+    for (const projectRoot of ["MAIN", "LINKED_WORKTREE"]) {
+      const text = renderStatus(readData({ format: "UNAVAILABLE", formatReason: "ROOT_UNVERIFIED", projectRoot }), emptyDraft()).join("\n");
+      expect(text).toContain("The Global configuration directory could not be determined.");
+      expect(text).not.toContain("The project root could not be verified.");
+    }
+    for (const projectRoot of ["UNVERIFIED", "UNKNOWN", undefined]) {
+      const text = renderStatus(readData({ format: "UNAVAILABLE", formatReason: "ROOT_UNVERIFIED", projectRoot }), emptyDraft()).join("\n");
+      expect(text).toContain("The project root could not be verified.");
+    }
+  });
+});

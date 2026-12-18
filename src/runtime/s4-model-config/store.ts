@@ -23,7 +23,8 @@ import { s4IdSchema } from "../../core/s4-registry";
 import { compileConfig, type NativeSnapshot } from "../../core/s4-model-config/compile";
 import { resolveConfig, type ConcreteModel, type EffectiveConfig, type ParseConcrete } from "../../core/s4-model-config/resolve-config";
 import { CONFIG_LIMITS, RESERVED_KEYS, safeAt, type ConfigReason, type RawLayer } from "../../core/s4-model-config/schema";
-import { layerRevision, loadConfig, twoLayerRevision, type ConfigReadPort, type ReadResult } from "./loader";
+import type { ProjectRootStatus } from "../../core/s4-model-config/project-root";
+import { layerRevision, loadConfig, rootStatusOf, twoLayerRevision, type ConfigReadPort, type ReadResult } from "./loader";
 
 export type ConfigScope = "global" | "project";
 export const EDIT_SECTIONS = ["modelAliases", "agents", "categories"] as const;
@@ -166,6 +167,8 @@ export type Observation = Readonly<{
   reason?: ConfigReason;
   at?: string;
   files: Readonly<Record<ConfigScope, FileState>>;
+  /** Project root status of the same reads this observation is based on; UNKNOWN when they could not be taken. */
+  projectRoot: ProjectRootStatus;
   /** Present whenever both layers were readable (valid content or not). */
   revision?: Readonly<{ global: string; project: string; combined: string }>;
   layers?: Readonly<{ global?: RawLayer; project?: RawLayer }>;
@@ -620,7 +623,7 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
 
   async function observeFrom(global: ReadResult, project: ReadResult, legacySpecified: boolean, native: NativeSnapshot | undefined): Promise<Observation> {
     const files = Object.freeze({ global: fileState(global), project: fileState(project) });
-    const base = { files, ...(native === undefined ? {} : { native }) };
+    const base = { files, projectRoot: rootStatusOf(global, project), ...(native === undefined ? {} : { native }) };
     if (global.kind === "unavailable") {
       return Object.freeze({ ...base, format: "UNAVAILABLE" as const, reason: global.reason });
     }
@@ -670,7 +673,7 @@ export function createModelConfigStore(deps: ModelConfigStoreDeps): ModelConfigS
     async observe(legacySpecified: boolean): Promise<Observation> {
       const reads = await readBoth();
       if (reads === undefined) {
-        return Object.freeze({ format: "UNAVAILABLE" as const, reason: "READ_UNAVAILABLE" as const, files: { global: "UNAVAILABLE" as const, project: "UNAVAILABLE" as const } });
+        return Object.freeze({ format: "UNAVAILABLE" as const, reason: "READ_UNAVAILABLE" as const, files: { global: "UNAVAILABLE" as const, project: "UNAVAILABLE" as const }, projectRoot: "UNKNOWN" as const });
       }
       return observeFrom(reads.global, reads.project, legacySpecified, await nativeOrUndefined());
     },

@@ -13,6 +13,7 @@
 // credentials or billing references. No `@opencode/*` import (bundled into both entry points).
 
 import { randomBytes } from "node:crypto";
+import type { ProjectRootStatus } from "../../core/s4-model-config/project-root";
 import type { NativeSnapshot } from "../../core/s4-model-config/compile";
 import type { ConcreteModel, EffectiveConfig } from "../../core/s4-model-config/resolve-config";
 import { CONFIG_LIMITS, type AgentDef, type AliasDef, type CategoryDef, type ConfigReason, type ModelRef, type ModelSpec, type RawLayer, type RequestDef } from "../../core/s4-model-config/schema";
@@ -170,6 +171,8 @@ export type ManagerProjection =
       formatReason?: ConfigReason;
       formatAt?: string;
       files: Observation["files"];
+      /** Project root status of the same reads the observation is based on. */
+      projectRoot: ProjectRootStatus;
       revision?: Readonly<{ global: string; project: string; combined: string }>;
       layers: Readonly<{ global?: LayerView; project?: LayerView }>;
       effective?: EffectiveView;
@@ -572,6 +575,7 @@ export function createModelConfigManager(deps: ManagerDeps): ModelConfigManager 
       ...(observed.format === "INVALID" || observed.format === "UNAVAILABLE" ? { formatReason: observed.reason ?? "READ_UNAVAILABLE" } : {}),
       ...(observed.at === undefined ? {} : { formatAt: observed.at }),
       files: observed.files,
+      projectRoot: observed.projectRoot,
       ...(observed.revision === undefined ? {} : { revision: observed.revision }),
       layers,
       ...(observed.effective === undefined ? {} : { effective: effectiveView(observed.effective, observed.native) }),

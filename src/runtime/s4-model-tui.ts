@@ -17,6 +17,7 @@
 //    `dialog.show` needs a JSX element (a new runtime dependency), so menus keep the Native search box;
 //  - Provider / Model / Catalog / long candidate lists rely on that search box.
 
+import { toProjectRootStatus } from "../core/s4-model-config/project-root";
 import { showPagedDialog } from "./dialog-pager";
 import type { ModelRef, ModelSpec } from "../core/s4-model-config/schema";
 import {
@@ -378,8 +379,12 @@ export function configProblemLines(read: ReadData): readonly string[] {
   if (reason === undefined) return [];
   const at = read.format === "INVALID" || read.format === "UNAVAILABLE" ? read.formatAt : read.effectiveAt;
   const hint = problemHint(reason, at);
+  const rootTag = toProjectRootStatus(read.projectRoot);
+  const text = reason === "ROOT_UNVERIFIED" && (rootTag === "MAIN" || rootTag === "LINKED_WORKTREE")
+    ? "The Global configuration directory could not be determined."
+    : REASON_TEXT[reason];
   return [
-    `Configuration problem: ${REASON_TEXT[reason] ?? "The saved configuration is not usable."} [${reason}${at === undefined ? "" : ` at ${at}`}]`,
+    `Configuration problem: ${text ?? "The saved configuration is not usable."} [${reason}${at === undefined ? "" : ` at ${at}`}]`,
     ...(hint === undefined ? [] : [`  Next: ${hint}`]),
   ];
 }
@@ -450,6 +455,7 @@ export function renderStatus(read: ReadData, draft: Draft): readonly string[] {
     "Saved Configuration",
     `  format: ${read.format}${read.formatReason === undefined ? "" : ` (${read.formatReason}${read.formatAt === undefined ? "" : ` at ${read.formatAt}`})`}`,
     `  Global file: ${read.files.global}   Project file: ${read.files.project}`,
+    `  Project Root: ${toProjectRootStatus(read.projectRoot)}`,
     `  revision: ${short(read.revision?.combined)} (global ${short(read.revision?.global)}, project ${short(read.revision?.project)})`,
     ...configProblemLines(read),
     "",

@@ -759,3 +759,20 @@ describe("Model Preset visibility (MP-05)", () => {
     });
   });
 });
+
+describe("read projection projectRoot", () => {
+  const tagged = (root: "MAIN" | "LINKED_WORKTREE" | "UNVERIFIED"): Files => ({
+    global: { ...enc(GLOBAL), root },
+    project: { kind: "absent", root },
+  });
+
+  it("passes the observed project root through and keeps Save unavailable", async () => {
+    const data = await readOk(setup(tagged("LINKED_WORKTREE")));
+    expect(data.projectRoot).toBe("LINKED_WORKTREE");
+    expect(data.capability).toMatchObject({ save: false, saveReason: "NO_SAFE_CONDITIONAL_UPDATE" });
+  });
+
+  it("projects UNKNOWN when the port carries no tag", async () => {
+    expect((await readOk(setup())).projectRoot).toBe("UNKNOWN");
+  });
+});

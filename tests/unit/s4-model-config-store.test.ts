@@ -498,3 +498,31 @@ describe("store capability — no write path without a proven conditional-update
     expect(store.capability).toEqual({ save: true });
   });
 });
+
+describe("observe projectRoot", () => {
+  const portOf = (root: "MAIN" | "LINKED_WORKTREE" | "UNVERIFIED" | undefined, throwing = false, unavailable = false): ConfigReadPort => ({
+    read: async (scope): Promise<ReadResult> => {
+      if (throwing) throw new Error("boom");
+      if (unavailable) return { kind: "unavailable", reason: "ROOT_UNVERIFIED", ...(root === undefined ? {} : { root }) };
+      return scope === "global" ? { ...enc(GLOBAL), ...(root === undefined ? {} : { root }) } : { kind: "absent", ...(root === undefined ? {} : { root }) };
+    },
+  });
+  const storeOf = (port: ConfigReadPort): ModelConfigStore =>
+    createModelConfigStore({ configPort: port, parseConcrete: async () => parseConcreteRefBounded, readNative: async () => NATIVE });
+
+  it("reports LINKED_WORKTREE for a port tagged LINKED_WORKTREE and keeps Save unavailable", async () => {
+    const store = storeOf(portOf("LINKED_WORKTREE"));
+    expect((await store.observe(false)).projectRoot).toBe("LINKED_WORKTREE");
+    expect(store.capability).toEqual({ save: false, reason: "NO_SAFE_CONDITIONAL_UPDATE" });
+  });
+
+  it("reports UNVERIFIED with format UNAVAILABLE for a ROOT_UNVERIFIED read", async () => {
+    const o = await storeOf(portOf("UNVERIFIED", false, true)).observe(false);
+    expect(o).toMatchObject({ format: "UNAVAILABLE", reason: "ROOT_UNVERIFIED", projectRoot: "UNVERIFIED" });
+  });
+
+  it("reports UNKNOWN when the port throws or carries no tag", async () => {
+    expect((await storeOf(portOf("MAIN", true)).observe(false)).projectRoot).toBe("UNKNOWN");
+    expect((await storeOf(portOf(undefined)).observe(false)).projectRoot).toBe("UNKNOWN");
+  });
+});
