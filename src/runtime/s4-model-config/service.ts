@@ -7,7 +7,7 @@
 // Host details (paths, Location, Native list shapes) stay here; Pure Core receives only data.
 
 import { lstat as nodeLstat, realpath as nodeRealpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, parse as parsePath, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse as parsePath, resolve, sep } from "node:path";
 import type { ModelConfigMeta, S4MultiInput, S4NativeModel } from "../../core/s4-guidance";
 import { compileConfig, type NativeCatalogModel, type NativeSnapshot } from "../../core/s4-model-config/compile";
 import {
@@ -239,7 +239,7 @@ async function verifyLinkedWorktree(P: string, C: string, S: string, ops: Config
 
     const admin = await ops.lstat(A);
     if (admin.isSymbolicLink() || !admin.isDirectory()) return false;
-    if (dirname(A) !== join(G, "worktrees") || basename(A) === "") return false;
+    if (dirname(A) !== join(G, "worktrees")) return false;
 
     const commondir = parseGitPointer(await ops.readFile(A, "commondir", ADMIN_MAX_BYTES), "line");
     if (commondir === undefined || (await ops.realpath(resolve(A, commondir))) !== G) return false;
