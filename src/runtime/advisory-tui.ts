@@ -1,11 +1,16 @@
 // src/runtime/advisory-tui.ts
 //
-// TUI-side logic for the five Daily Advisory slash commands and the three S4 Advisory commands
-// (`/justice-s4-on|off|status`, Native TUI only). Human interface only: it registers the
-// slash commands / palette entries, calls the Server plugin over Native RPC and displays the returned
-// text verbatim in a Toast (on/off) or Dialog (status/review/report). It keeps NO diagnostic logic and
-// NO ON/OFF state: the Server plugin is the single source of truth. It never uses prompt, synthetic or
-// any client API other than `client.rpc`, and never falls back to the LLM when the Server is unreachable.
+// TUI-side logic for the five Daily Advisory slash commands, the three S4 Advisory commands
+// (`/justice-s4-on|off|status`, Native TUI only) and the Workflow Launcher `/justice-run <target>`.
+// Human interface only: it registers the slash commands / palette entries, calls the Server plugin over
+// Native RPC and displays the returned text verbatim in a Toast (on/off) or Dialog (status/review/report).
+// It keeps NO diagnostic logic and NO ON/OFF state: the Server plugin is the single source of truth. It
+// never uses synthetic or any client API other than `client.rpc` and `client.session.create`, and never
+// falls back to the LLM when the Server is unreachable. The single exception is `/justice-run`: per
+// invocation it sends exactly one `client.session.prompt` with the `brainstorming` skill attached to the
+// fixed session, never retries it, never uses `session.command`, and sends nothing when the TUI observes
+// that the screen or the worktree location changed immediately before sending (a Host-side session move
+// the TUI has not observed is not guaranteed to stop the send).
 // Structural typing only (no `@opencode/*` runtime import).
 import {
   ADVISORY_COMMAND_NAMES,
@@ -16,6 +21,18 @@ import {
   type AdvisoryRpcRequest,
 } from "./advisory-rpc";
 import { showPagedDialog as sharedShowPagedDialog } from "./dialog-pager";
+import {
+  WORKFLOW_LAUNCH_COMMAND,
+  WORKFLOW_LAUNCH_SKILL_ID,
+  WORKFLOW_LAUNCH_TITLE,
+  classifyPromptError,
+  renderLaunchReport,
+  renderTargetRejection,
+  stepOutcomeOf,
+  validateLaunchTarget,
+  type SendOutcome,
+  type StepOutcome,
+} from "./workflow-launch";
 import {
   S4_COMMAND_NAMES,
   S4_RPC_DEFINITION,
@@ -36,6 +53,15 @@ export interface AdvisoryTuiContext {
     /** Public V2.3.2 client: `session.create({ location })` resolves to the created SessionInfo. */
     readonly session?: {
       create(input: { readonly location: { readonly directory: string } }): Promise<unknown>;
+      /** Used only by `/justice-run`: one prompt with the brainstorming skill attached. */
+      prompt?(
+        input: {
+          readonly sessionID: string;
+          readonly text: string;
+          readonly skills: ReadonlyArray<{ readonly id: string }>;
+        },
+        requestOptions?: { readonly signal?: AbortSignal },
+      ): Promise<unknown>;
     };
     rpc(definition: typeof ADVISORY_RPC_DEFINITION): {
       execute(
@@ -66,8 +92,8 @@ export interface AdvisoryTuiContext {
           readonly description?: string;
           readonly group?: string;
           readonly palette?: true;
-          readonly slash?: { readonly name: string };
-          readonly run: () => void | false | Promise<void>;
+          readonly slash?: { readonly name: string; readonly arguments?: true };
+          readonly run: (input?: string) => void | false | Promise<void>;
         }>;
       },
     ): void;
@@ -109,6 +135,8 @@ export interface AdvisoryTuiPlugin {
 export const ADVISORY_TUI_PLUGIN_ID = "justice-daily-advisory-tui";
 /** `/justice-on` takes up to two Git snapshots (15 s each on the Server side). */
 const RPC_TIMEOUT_MS = 45_000;
+/** `/justice-run` prompt timeout. The spec does not fix it; a timeout means "unknown" and is never resent. */
+const PROMPT_TIMEOUT_MS = 30_000;
 const TOAST_MS = 10_000;
 
 type Presentation = "toast" | "dialog";
@@ -580,6 +608,133 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }
       };
 
+      // --- Workflow Launcher (/justice-run) --------------------------------------------------------
+      /** True only while the TUI still shows the fixed session at the start location. */
+      const expectedLaunchState = (sessionID: string, directory: string): boolean => {
+        if (disposed) return false;
+        try {
+          const route = ctx.ui.router.current();
+          return route.type === "session" && route.sessionID === sessionID && ctx.location?.directory === directory;
+        } catch {
+          return false;
+        }
+      };
+
+      /**
+       * Steps 4-9 on the fixed session: Daily ON, S4 ON, one prompt, one result dialog. The caller has
+       * already acquired the exclusion locks flagged in `owns`; they are released here, and only those.
+       */
+      const launchOnFixedSession = async (
+        sessionID: string,
+        directory: string,
+        target: string,
+        owns: Readonly<{ daily: boolean; s4: boolean }>,
+      ): Promise<void> => {
+        let report: string | null = null;
+        try {
+          let daily: StepOutcome;
+          try {
+            const raw = await ctx.client
+              .rpc(ADVISORY_RPC_DEFINITION)
+              .execute(
+                { command: "justice-on", sessionID, directory },
+                { signal: AbortSignal.timeout(RPC_TIMEOUT_MS), location: { directory } },
+              );
+            daily = stepOutcomeOf(parseAdvisoryRpcResponse(raw));
+          } catch {
+            daily = "UNKNOWN";
+          }
+          if (disposed) return;
+          let s4: StepOutcome;
+          const s4Request = parseS4RpcRequest({ command: "justice-s4-on", sessionID, directory });
+          if (s4Request === null) {
+            s4 = "NOT_ESTABLISHED";
+          } else {
+            try {
+              const raw = await ctx.client
+                .rpc(S4_RPC_DEFINITION)
+                .execute(s4Request, {
+                  signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+                  location: { directory: s4Request.directory },
+                });
+              s4 = stepOutcomeOf(parseS4RpcResponse(raw));
+            } catch {
+              s4 = "UNKNOWN";
+            }
+          }
+          if (disposed) return;
+          let send: SendOutcome;
+          if (!expectedLaunchState(sessionID, directory)) {
+            send = { kind: "NOT_SENT_STATE_CHANGED" };
+          } else {
+            const session = ctx.client.session;
+            if (session === undefined || typeof session.prompt !== "function") {
+              send = { kind: "FAILED", tag: "PROMPT_UNAVAILABLE" };
+            } else {
+              // Exactly one call: there is no retry path and no other route (never `session.command`).
+              try {
+                await session.prompt(
+                  { sessionID, text: target, skills: [{ id: WORKFLOW_LAUNCH_SKILL_ID }] },
+                  { signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS) },
+                );
+                send = { kind: "SENT" };
+              } catch (error) {
+                const classified = classifyPromptError(error);
+                send = classified.kind === "FAILED" ? { kind: "FAILED", tag: classified.tag } : { kind: "UNKNOWN" };
+              }
+            }
+          }
+          if (disposed) return;
+          report = renderLaunchReport({ sessionID, daily, s4, send });
+        } finally {
+          if (owns.daily) inFlight.delete(sessionID);
+          if (owns.s4) s4InFlight.delete(sessionID);
+        }
+        if (report !== null && !disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, report, () => !disposed, report);
+      };
+
+      const runLaunch = async (input?: string): Promise<void> => {
+        try {
+          // 1. Validate before reading the route, creating a session or calling any RPC.
+          const validated = validateLaunchTarget(input);
+          if (!validated.ok) {
+            await showPagedDialog(
+              WORKFLOW_LAUNCH_TITLE,
+              renderTargetRejection(validated.reason),
+              () => !disposed,
+              renderTargetRejection(validated.reason),
+            );
+            return;
+          }
+          const target = validated.target;
+          const route = ctx.ui.router.current();
+          const directory = ctx.location?.directory;
+          if (typeof directory !== "string" || directory.length === 0) {
+            await showPagedDialog(WORKFLOW_LAUNCH_TITLE, ADVISORY_RPC_UNAVAILABLE_TEXT, () => !disposed, ADVISORY_RPC_UNAVAILABLE_TEXT);
+            return;
+          }
+          if (route.type === "home") {
+            // Home path: implemented with the Home launcher task.
+            await showPagedDialog(WORKFLOW_LAUNCH_TITLE, ADVISORY_RPC_UNAVAILABLE_TEXT, () => !disposed, ADVISORY_RPC_UNAVAILABLE_TEXT);
+            return;
+          }
+          const sessionID = route.type === "session" ? route.sessionID : undefined;
+          if (typeof sessionID !== "string" || !SESSION_ID_RE.test(sessionID)) {
+            toast(NO_SESSION_TEXT, "warning");
+            return;
+          }
+          if (inFlight.has(sessionID) || s4InFlight.has(sessionID)) {
+            toast(BUSY_TEXT, "warning");
+            return;
+          }
+          inFlight.add(sessionID);
+          s4InFlight.add(sessionID);
+          await launchOnFixedSession(sessionID, directory, target, { daily: true, s4: true });
+        } catch {
+          /* fail-open: a launcher failure must never reach the Host */
+        }
+      };
+
       ctx.keymap.layer(() => ({
         // `global` is required: the default `base` mode did not offer the slash commands (checked on Host 2.3.2).
         mode: "global",
@@ -614,6 +769,26 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }));
       } catch {
         /* fail-open: S4 commands are unavailable, Daily commands are unaffected */
+      }
+
+      // A third layer for the launcher; no palette entry because it is useless without an argument.
+      try {
+        ctx.keymap.layer(() => ({
+          mode: "global",
+          commands: [
+            {
+              id: `justice.launcher.${WORKFLOW_LAUNCH_COMMAND}`,
+              title: "Justice: Run workflow (brainstorming)",
+              description:
+                "Turn Daily Advisory and S4 ON, then start brainstorming once with the given one-line target (advisory only)",
+              group: "Justice",
+              slash: { name: WORKFLOW_LAUNCH_COMMAND, arguments: true as const },
+              run: (input?: string): Promise<void> => runLaunch(input),
+            },
+          ],
+        }));
+      } catch {
+        /* fail-open: the launcher is unavailable, Daily and S4 commands are unaffected */
       }
 
       return (): void => {

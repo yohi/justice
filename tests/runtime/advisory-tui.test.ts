@@ -183,10 +183,10 @@ describe("Justice TUI plugin", () => {
   it("adds the three S4 commands in a separate global layer and leaves the seven Daily commands untouched", async () => {
     const h = harness();
     await h.setup();
-    expect(h.layers).toHaveLength(2);
+    expect(h.layers).toHaveLength(3);
     const names = h.layers.flatMap((l) => (l.commands ?? []).map((c) => c.slash?.name));
     expect(names.sort()).toEqual(
-      [...ADVISORY_COMMAND_NAMES, "justice-s4-on", "justice-s4-off", "justice-s4-status"].sort(),
+      [...ADVISORY_COMMAND_NAMES, "justice-s4-on", "justice-s4-off", "justice-s4-status", "justice-run"].sort(),
     );
     for (const l of h.layers) expect(l.mode).toBe("global");
     expect((h.layer()?.commands ?? []).map((c) => c.id)).toEqual(

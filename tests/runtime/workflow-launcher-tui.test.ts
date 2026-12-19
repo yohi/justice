@@ -1,0 +1,407 @@
+import { describe, expect, it, vi } from "vitest";
+import { ADVISORY_RPC_DEFINITION } from "../../src/runtime/advisory-rpc";
+import { S4_RPC_DEFINITION } from "../../src/runtime/s4-rpc";
+import { createAdvisoryTuiPlugin, type AdvisoryTuiContext } from "../../src/runtime/advisory-tui";
+
+type Cmd = Readonly<{
+  id?: string;
+  title?: string;
+  palette?: true;
+  slash?: { name: string; arguments?: true };
+  run: (input?: string) => void | false | Promise<void>;
+}>;
+type Layer = Readonly<{ mode?: string; commands?: readonly Cmd[] }>;
+type RpcOptions = { signal?: AbortSignal; location?: { directory: string } };
+type PromptInput = { sessionID: string; text: string; skills: ReadonlyArray<{ id: string }> };
+type PromptOptions = { signal?: AbortSignal };
+
+const SID = "ses_abc123";
+const NEW_SID = "ses_new1";
+const OTHER_SID = "ses_other456";
+const DIR = "/work/project";
+const SENT_LINE = "brainstorming: sent once to this session";
+const NOT_SENT_LINE =
+  "brainstorming: not sent (the TUI saw the screen or the worktree location change before sending)";
+const BUSY_TEXT = "Justice: a Justice command is already running for this session.";
+
+type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
+function deferred<T>(): Deferred<T> {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+const OK = { outcome: "OK", text: "server text" };
+
+function launcherHarness(
+  opts: {
+    route?: { type: string; sessionID?: string };
+    location?: { directory?: unknown };
+    daily?: (input: unknown, options?: RpcOptions) => Promise<unknown>;
+    s4?: (input: unknown, options?: RpcOptions) => Promise<unknown>;
+    prompt?: (input: PromptInput, options?: PromptOptions) => Promise<unknown>;
+    create?: (input: unknown) => Promise<unknown>;
+    navigateError?: boolean;
+    onNavigate?: (sessionID: string) => void;
+    noPrompt?: boolean;
+  } = {},
+) {
+  const layers: Layer[] = [];
+  let route = opts.route ?? { type: "session", sessionID: SID };
+  let location: { directory?: unknown } | undefined = opts.location ?? { directory: DIR };
+  const toasts: Array<{ title?: string; message: string; variant?: string }> = [];
+  const dialogs: Array<{ title: string; message: string }> = [];
+  const accessed: string[] = [];
+  const sessionAccessed: string[] = [];
+  const order: string[] = [];
+  const daily = vi.fn((input: unknown, options?: RpcOptions): Promise<unknown> => {
+    order.push("daily");
+    return (opts.daily ?? (async () => OK))(input, options);
+  });
+  const s4 = vi.fn((input: unknown, options?: RpcOptions): Promise<unknown> => {
+    order.push("s4");
+    return (opts.s4 ?? (async () => OK))(input, options);
+  });
+  const prompt = vi.fn((input: PromptInput, options?: PromptOptions): Promise<unknown> => {
+    order.push("prompt");
+    return (opts.prompt ?? (async () => ({})))(input, options);
+  });
+  const create = vi.fn((input: unknown): Promise<unknown> => {
+    order.push("create");
+    return (opts.create ?? (async () => ({ id: NEW_SID, location: { directory: DIR } })))(input);
+  });
+  const navigate = vi.fn((d: { sessionID: string }): void => {
+    order.push("navigate");
+    if (opts.navigateError === true) throw new Error("nav fail");
+    route = { type: "session", sessionID: d.sessionID };
+    opts.onNavigate?.(d.sessionID);
+  });
+  const rpcFactory = (def: { id: string }): { execute: typeof daily } => {
+    if (def.id === ADVISORY_RPC_DEFINITION.id) return { execute: daily };
+    if (def.id === S4_RPC_DEFINITION.id) return { execute: s4 };
+    throw new Error(`unexpected rpc ${def.id}`);
+  };
+  const session = new Proxy(
+    opts.noPrompt === true ? { create } : { create, prompt },
+    {
+      get(target, prop) {
+        sessionAccessed.push(String(prop));
+        return (target as Record<string | symbol, unknown>)[prop];
+      },
+    },
+  );
+  const client = new Proxy(
+    { rpc: rpcFactory, session },
+    {
+      get(target, prop) {
+        accessed.push(String(prop));
+        return (target as Record<string | symbol, unknown>)[prop];
+      },
+    },
+  );
+  const ctx = {
+    get location(): { directory?: unknown } | undefined {
+      return location;
+    },
+    client,
+    keymap: { layer: (factory: () => Layer): void => void layers.push(factory()) },
+    ui: {
+      router: { navigate, current: () => route },
+      toast: { show: (o: { title?: string; message: string; variant?: string }) => void toasts.push(o) },
+      dialog: {
+        alert: async (o: { title: string; message: string }): Promise<void> => void dialogs.push(o),
+        confirm: async (): Promise<boolean> => true,
+        set: (): void => undefined,
+      },
+    },
+  } as unknown as AdvisoryTuiContext;
+  const plugin = createAdvisoryTuiPlugin();
+  const setup = (): (() => void) => plugin.setup(ctx);
+  const command = (name: string): Cmd => {
+    const c = layers.flatMap((l) => [...(l.commands ?? [])]).find((x) => x.slash?.name === name);
+    if (c === undefined) throw new Error(`command ${name} not registered`);
+    return c;
+  };
+  return {
+    setup,
+    command,
+    layers,
+    toasts,
+    dialogs,
+    order,
+    daily,
+    s4,
+    prompt,
+    create,
+    navigate,
+    accessed,
+    sessionAccessed,
+    setRoute: (next: { type: string; sessionID?: string }): void => {
+      route = next;
+    },
+    setLocation: (next: { directory?: unknown } | undefined): void => {
+      location = next;
+    },
+  };
+}
+
+describe("/justice-run in an existing session", () => {
+  it("registers justice-run with arguments, in its own global layer, without a palette entry", async () => {
+    const h = launcherHarness();
+    h.setup();
+    const layer = h.layers.find((l) => l.commands?.some((c) => c.slash?.name === "justice-run"));
+    expect(layer?.mode).toBe("global");
+    expect(layer?.commands).toHaveLength(1);
+    const cmd = h.command("justice-run");
+    expect(cmd.slash).toEqual({ name: "justice-run", arguments: true });
+    expect(cmd.palette).toBeUndefined();
+    expect(cmd.id).toBe("justice.launcher.justice-run");
+  });
+
+  it("turns Daily then S4 ON for the current session and sends exactly one brainstorming prompt to it", async () => {
+    const h = launcherHarness();
+    h.setup();
+    await h.command("justice-run").run("https://github.com/o/r/issues/1");
+    expect(h.order).toEqual(["daily", "s4", "prompt"]);
+    expect(h.daily.mock.calls[0]?.[0]).toEqual({ command: "justice-on", sessionID: SID, directory: DIR });
+    expect(h.s4.mock.calls[0]?.[0]).toEqual({ command: "justice-s4-on", sessionID: SID, directory: DIR });
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.prompt.mock.calls[0]?.[0]).toEqual({
+      sessionID: SID,
+      text: "https://github.com/o/r/issues/1",
+      skills: [{ id: "brainstorming" }],
+    });
+    expect(h.prompt.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.dialogs.at(-1)?.message).toContain(SENT_LINE);
+    expect(h.dialogs.at(-1)?.message).toContain("Daily Advisory ON: established");
+    expect(h.dialogs.at(-1)?.message).toContain("S4 Advisory ON: established");
+  });
+
+  it.each(["a\nb", "a\r\nb", "a\rb"])(
+    "rejects a multi-line target with zero create, RPC and prompt calls: %j",
+    async (target) => {
+      for (const route of [{ type: "session", sessionID: SID }, { type: "home" }]) {
+        const h = launcherHarness({ route });
+        h.setup();
+        await h.command("justice-run").run(target);
+        expect(h.order).toEqual([]);
+        expect(h.dialogs).toHaveLength(1);
+        expect(h.dialogs[0]?.message).toContain("Nothing was created or sent.");
+        expect(h.toasts).toEqual([]);
+      }
+    },
+  );
+
+  it("rejects a missing argument (palette or programmatic dispatch) with zero calls", async () => {
+    const h = launcherHarness({ route: { type: "home" } });
+    h.setup();
+    await h.command("justice-run").run(undefined);
+    expect(h.order).toEqual([]);
+    expect(h.dialogs).toHaveLength(1);
+    expect(h.dialogs[0]?.message).toContain("(reason: EMPTY)");
+  });
+
+  it("sends nothing when the user moved to another session before sending", async () => {
+    const s4 = deferred<unknown>();
+    const h = launcherHarness({ s4: () => s4.promise });
+    h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    h.setRoute({ type: "session", sessionID: OTHER_SID });
+    s4.resolve(OK);
+    await p;
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs.at(-1)?.message).toContain(NOT_SENT_LINE);
+  });
+
+  it("sends nothing when the worktree location changed before sending, even on the same session screen", async () => {
+    const s4 = deferred<unknown>();
+    const h = launcherHarness({ s4: () => s4.promise });
+    h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    h.setLocation({ directory: "/work/other-worktree" });
+    s4.resolve(OK);
+    await p;
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs.at(-1)?.message).toContain(NOT_SENT_LINE);
+  });
+
+  it("sends nothing when the user went Home before sending", async () => {
+    const s4 = deferred<unknown>();
+    const h = launcherHarness({ s4: () => s4.promise });
+    h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    h.setRoute({ type: "home" });
+    s4.resolve(OK);
+    await p;
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs.at(-1)?.message).toContain(NOT_SENT_LINE);
+  });
+
+  it("continues to send when Daily or S4 is REJECTED, UNAVAILABLE or throws, and reports each step", async () => {
+    const h = launcherHarness({
+      daily: async () => ({ outcome: "REJECTED", text: "x" }),
+      s4: async () => {
+        throw new Error("boom");
+      },
+    });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    const text = h.dialogs.at(-1)?.message ?? "";
+    expect(text).toContain("Daily Advisory ON: not established (continued)");
+    expect(text).toContain("S4 Advisory ON: unknown, not confirmed (continued)");
+    expect(text).toContain(SENT_LINE);
+    const h2 = launcherHarness({ daily: async () => ({ outcome: "UNAVAILABLE", text: "x" }) });
+    h2.setup();
+    await h2.command("justice-run").run("t");
+    expect(h2.prompt).toHaveBeenCalledTimes(1);
+    expect(h2.dialogs.at(-1)?.message).toContain("Daily Advisory ON: not established (continued)");
+  });
+
+  it("reports a typed Host error as send failed and never retries or uses session.command", async () => {
+    const h = launcherHarness({
+      prompt: async () => {
+        throw { _tag: "InvalidRequestError", message: "Skill not found: brainstorming" };
+      },
+    });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.sessionAccessed).not.toContain("command");
+    const text = h.dialogs.at(-1)?.message ?? "";
+    expect(text).toContain("send failed (InvalidRequestError)");
+    expect(text).not.toContain("Skill not found");
+  });
+
+  it("reports SkillLoadError as send failed without retry", async () => {
+    const h = launcherHarness({
+      prompt: async () => {
+        throw { _tag: "SkillLoadError", message: "raw /home/u/secret failure" };
+      },
+    });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.sessionAccessed).not.toContain("command");
+    const text = h.dialogs.at(-1)?.message ?? "";
+    expect(text).toContain("send failed (SkillLoadError)");
+    expect(text).not.toContain("secret");
+  });
+
+  it("reports a transport timeout as unknown and never resends", async () => {
+    const transport = Object.assign(new Error("Transport: The operation timed out."), {
+      name: "ClientError",
+      reason: "Transport",
+    });
+    const h = launcherHarness({
+      prompt: async () => {
+        throw transport;
+      },
+    });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    const text = h.dialogs.at(-1)?.message ?? "";
+    expect(text).toContain("result unknown");
+    expect(text).toContain("not resent");
+    expect(text).not.toContain("Transport");
+  });
+
+  it("holds both exclusion sets until the send settles", async () => {
+    const prompt = deferred<unknown>();
+    const h = launcherHarness({ prompt: () => prompt.promise });
+    h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    await h.command("justice-on").run();
+    await h.command("justice-s4-on").run();
+    await h.command("justice-run").run("second");
+    expect(h.toasts.map((t) => t.message)).toEqual([
+      BUSY_TEXT,
+      "Justice S4 Advisory: an S4 command is already running for this session.",
+      BUSY_TEXT,
+    ]);
+    expect(h.order).toEqual(["daily", "s4", "prompt"]);
+    prompt.resolve({});
+    await p;
+    await h.command("justice-on").run();
+    expect(h.daily).toHaveBeenCalledTimes(2);
+    await h.command("justice-s4-on").run();
+    expect(h.s4).toHaveBeenCalledTimes(2);
+  });
+
+  it("never releases a lock another command holds", async () => {
+    const s4 = deferred<unknown>();
+    const h = launcherHarness({ s4: () => s4.promise });
+    h.setup();
+    const pending = h.command("justice-s4-on").run();
+    await tick();
+    expect(h.s4).toHaveBeenCalledTimes(1);
+    await h.command("justice-run").run("t");
+    expect(h.toasts.at(-1)?.message).toBe(BUSY_TEXT);
+    expect(h.daily).not.toHaveBeenCalled();
+    expect(h.prompt).not.toHaveBeenCalled();
+    await h.command("justice-s4-on").run();
+    expect(h.s4).toHaveBeenCalledTimes(1);
+    s4.resolve(OK);
+    await pending;
+    await h.command("justice-s4-on").run();
+    expect(h.s4).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not send after dispose while an ON RPC is pending, and shows nothing", async () => {
+    const daily = deferred<unknown>();
+    const h = launcherHarness({ daily: () => daily.promise });
+    const dispose = h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    dispose();
+    daily.resolve(OK);
+    await p;
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs).toEqual([]);
+    expect(h.toasts).toEqual([]);
+  });
+
+  it("shows nothing and never resends when disposed while the prompt is pending", async () => {
+    const prompt = deferred<unknown>();
+    const h = launcherHarness({ prompt: () => prompt.promise });
+    const dispose = h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    dispose();
+    prompt.reject(Object.assign(new Error("late"), { name: "ClientError" }));
+    await p;
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.dialogs).toEqual([]);
+    expect(h.toasts).toEqual([]);
+  });
+
+  it("uses only client.rpc and client.session.prompt in an existing session", async () => {
+    const h = launcherHarness();
+    h.setup();
+    h.accessed.length = 0;
+    h.sessionAccessed.length = 0;
+    await h.command("justice-run").run("t");
+    expect(new Set(h.accessed)).toEqual(new Set(["rpc", "session"]));
+    expect(new Set(h.sessionAccessed)).toEqual(new Set(["prompt"]));
+  });
+
+  it("without session.prompt reports a send failure and makes no call", async () => {
+    const h = launcherHarness({ noPrompt: true });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs.at(-1)?.message).toContain("send failed (PROMPT_UNAVAILABLE)");
+  });
+});
