@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## [6.11.0](https://github.com/yohi/justice/compare/v6.10.0...v6.11.0) (2026-12-19)
+
+
+### Features
+
+* **delegation:** Map 処理の Project root 検証結果を STATUS に表示 ([bf6ded5](https://github.com/yohi/justice/commit/bf6ded5824e308e2df096305ab0759c4ebf89213))
+* **model-manager:** 読取に対応する Project root を表示 ([9da21e9](https://github.com/yohi/justice/commit/9da21e9938ac40b657f02e16b0c2ee0b284db333))
+* **s4:** linked Worktree からの設定読取と Project root 表示 ([8939143](https://github.com/yohi/justice/commit/8939143880f52d53669f337f870e12bfd7695fc8))
+* **s4:** linked Worktree を Git 管理ファイルの相互照合で検証 ([d48bd16](https://github.com/yohi/justice/commit/d48bd16149b17adb2833ae9cfdedf2ded28472d0))
+* **s4:** Project root 状態の語彙と gitdir 文法を追加 ([ed32b22](https://github.com/yohi/justice/commit/ed32b22a2926a0fd6522e8727db7ff8398fc9c78))
+* **s4:** STATUS に有効化時と現在の Project root を分けて表示 ([fe8d4f6](https://github.com/yohi/justice/commit/fe8d4f61df41b6f99eab485048d26784e18e27fe))
+* **s4:** 設定読込と同じ読取の Project root 状態を返す ([a7a99fa](https://github.com/yohi/justice/commit/a7a99fa40787b1ae082b4fb32cbb615ca3f1176c))
+
+
+### Bug Fixes
+
+* **delegation:** 追い出し済み集計の復活を防止 ([9d9f66d](https://github.com/yohi/justice/commit/9d9f66d422e46921bd9b6796505ab1dcf4710471))
+* gitfileのBOM検証と読取タグ順序を修正 ([fb034ed](https://github.com/yohi/justice/commit/fb034ed5152229074014b9558e4226e36f7a300b))
+* Gitポインタの先頭BOMを保持 ([1057603](https://github.com/yohi/justice/commit/1057603ca8ebc7c049b43d2eac88d4715f368ccc))
+* **s4:** 不正な loadInput 結果の ON 失敗にも projectRoot を付記 ([2b30781](https://github.com/yohi/justice/commit/2b307814608e4b1c1905f1ed5e1c44e4ec4d93b0))
+* **s4:** 最終レビュー指摘を反映（文書の CONTEXT_UNAVAILABLE 説明と pair rule の判定順） ([35839c7](https://github.com/yohi/justice/commit/35839c7a8bf716d295e552f546f0464096162f9c))
+
 ## [6.10.0](https://github.com/yohi/justice/compare/v6.9.0...v6.10.0) (2026-12-15)
 
 
