@@ -561,14 +561,14 @@ describe("/justice-run from Home", () => {
   });
 
   it("blocks an S4 command started during navigation", async () => {
-    // eslint-disable-next-line prefer-const -- the callback needs the harness that owns it
-    let h: ReturnType<typeof launcherHarness>;
-    h = launcherHarness({
+    const ref: { harness?: ReturnType<typeof launcherHarness> } = {};
+    const h = launcherHarness({
       route: home,
       onNavigate: () => {
-        void h.command("justice-s4-on").run();
+        void ref.harness?.command("justice-s4-on").run();
       },
     });
+    ref.harness = h;
     h.setup();
     await h.command("justice-run").run("target");
     expect(h.toasts.map((t) => t.message)).toContain(S4_BUSY);

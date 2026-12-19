@@ -630,7 +630,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         target: string,
         owns: Readonly<{ daily: boolean; s4: boolean }>,
       ): Promise<void> => {
-        let report: string | null = null;
+        let report: string;
         try {
           let daily: StepOutcome;
           try {
@@ -690,7 +690,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           if (owns.daily) inFlight.delete(sessionID);
           if (owns.s4) s4InFlight.delete(sessionID);
         }
-        if (report !== null && !disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, report, () => !disposed, report);
+        if (!disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, report, () => !disposed, report);
       };
 
       const homeLaunchRejection = (opened: Exclude<HomeOpenResult, { kind: "OPENED" }>): string | null => {

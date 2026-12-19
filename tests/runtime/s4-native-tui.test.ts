@@ -515,7 +515,8 @@ describe("S4 native TUI commands", () => {
     it("keeps the Daily commands when the S4 layer cannot be registered (fail-open)", () => {
       const h = harness({ layerError: (layer) => layer.commands?.some((c) => c.slash?.name === "justice-s4-on") === true });
       expect(() => h.setup()).not.toThrow();
-      expect(h.allCommands().map((c) => c.slash?.name)).toEqual([...ADVISORY_COMMAND_NAMES]);
+      // The launcher has its own independent layer, so it survives an S4 layer failure too.
+      expect(h.allCommands().map((c) => c.slash?.name)).toEqual([...ADVISORY_COMMAND_NAMES, "justice-run"]);
     });
 
     it("S4 commands use only client.rpc: no prompt, synthetic message, session API or model call", async () => {

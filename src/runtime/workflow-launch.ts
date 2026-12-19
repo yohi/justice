@@ -17,14 +17,21 @@ export type LaunchTargetResult =
   | Readonly<{ ok: false; reason: LaunchTargetRejection }>;
 
 const LINE_BREAK_RE = /[\n\r\u0085\u2028\u2029]/u;
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/u;
+/** C0 controls, DEL and C1 controls. Checked by code point (a control-character regex trips lint). */
+function hasControlCharacter(text: string): boolean {
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return true;
+  }
+  return false;
+}
 
 export function validateLaunchTarget(raw: unknown): LaunchTargetResult {
   if (typeof raw !== "string") return { ok: false, reason: "EMPTY" };
   if (LINE_BREAK_RE.test(raw)) return { ok: false, reason: "MULTILINE" };
   const target = raw.replace(/^ +/u, "").replace(/ +$/u, "");
   if (target.length === 0) return { ok: false, reason: "EMPTY" };
-  if (CONTROL_RE.test(target)) return { ok: false, reason: "CONTROL_CHAR" };
+  if (hasControlCharacter(target)) return { ok: false, reason: "CONTROL_CHAR" };
   if ([...target].length > WORKFLOW_LAUNCH_TARGET_MAX) return { ok: false, reason: "TOO_LONG" };
   return { ok: true, target };
 }
