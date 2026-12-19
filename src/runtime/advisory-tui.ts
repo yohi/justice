@@ -693,6 +693,48 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         if (report !== null && !disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, report, () => !disposed, report);
       };
 
+      const homeLaunchRejection = (opened: Exclude<HomeOpenResult, { kind: "OPENED" }>): string | null => {
+        const prefix = "Justice: /justice-run did not send anything.";
+        const left = "it was left untouched (no ON, no send).";
+        switch (opened.kind) {
+          case "CREATE_FAILED":
+            return `${prefix} Creating an empty session failed; whether a session was created is unknown.`;
+          case "UNIDENTIFIED":
+            return `${prefix} The created session could not be identified (left untouched).`;
+          case "LOCATION_MISMATCH":
+            return `${prefix} Session ${opened.sessionID} was created but its location does not match the current location; ${left}`;
+          case "MOVED":
+            return `${prefix} Session ${opened.sessionID} was created but the screen or location changed meanwhile; ${left}`;
+          case "BUSY":
+            return `${prefix} Session ${opened.sessionID} was created but a Justice command is already running for it; ${left}`;
+          case "NAVIGATE_FAILED":
+            return `${prefix} Session ${opened.sessionID} was created but navigation failed; ${left}`;
+          case "DISPOSED":
+            return null;
+        }
+      };
+
+      /** Home: create + navigate (both locks claimed before navigation), then the shared steps 4-9. */
+      const launchFromHome = async (directory: string, target: string): Promise<void> => {
+        if (inFlight.has(HOME_ON_KEY)) {
+          toast(BUSY_TEXT, "warning");
+          return;
+        }
+        inFlight.add(HOME_ON_KEY);
+        try {
+          const opened = await openHomeSession(directory, { s4: true });
+          if (opened.kind !== "OPENED") {
+            const text = homeLaunchRejection(opened);
+            if (text !== null && !disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, text, () => !disposed, text);
+            return;
+          }
+          // Both locks for the created session are held by this invocation; steps 4-9 release them.
+          await launchOnFixedSession(opened.sessionID, directory, target, { daily: true, s4: true });
+        } finally {
+          inFlight.delete(HOME_ON_KEY);
+        }
+      };
+
       const runLaunch = async (input?: string): Promise<void> => {
         try {
           // 1. Validate before reading the route, creating a session or calling any RPC.
@@ -714,8 +756,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
             return;
           }
           if (route.type === "home") {
-            // Home path: implemented with the Home launcher task.
-            await showPagedDialog(WORKFLOW_LAUNCH_TITLE, ADVISORY_RPC_UNAVAILABLE_TEXT, () => !disposed, ADVISORY_RPC_UNAVAILABLE_TEXT);
+            await launchFromHome(directory, target);
             return;
           }
           const sessionID = route.type === "session" ? route.sessionID : undefined;
