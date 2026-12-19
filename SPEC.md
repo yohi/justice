@@ -64,13 +64,15 @@ The default public tool justice_review accepts optional scope; V1 also accepts r
 
 [Server setup](src/opencode-v2-plugin.ts) registers justice_review, attempts separate Strict Assurance, Daily Advisory and S4 registrations. Optional component failure must not silently elevate another or crash the host. Cleanup releases registrations independently. V2 does not map all V1 hooks or implement V1 pre-delegation arm control.
 
-[Native TUI](src/opencode-v2-tui.ts) owns slash/palette commands. Server-only hosts do not provide these commands. Server owns state; TUI owns display and transient drafts. Display RPCs do not call an LLM, synthetic message, prompt or session inbox. RPC is not human authority. Validate service-specific request/session/location and reject stale/superseded results.
+[Native TUI](src/opencode-v2-tui.ts) owns slash/palette commands. Server-only hosts do not provide these commands. Server owns state; TUI owns display and transient drafts. Display RPCs do not call an LLM, synthetic message, prompt or session inbox. The single exception is `/justice-run`: per invocation it sends at most one `session.prompt` with the `brainstorming` skill attached to its fixed session. The target is one line. It never uses `session.command` and never retries; an unknown result is never resent. It sends nothing when, immediately before sending, the TUI observes that the screen or the location differs from the fixed session and the start location. A Host-side session move that the TUI has not observed is not guaranteed to stop the send. RPC is not human authority. Validate service-specific request/session/location and reject stale/superseded results.
 
 | RPC / method | Operations |
 | --- | --- |
 | justice-daily-advisory / execute | justice-on/off/status/review/report |
 | justice-s4-advisory / execute | justice-s4-on/off/status |
 | justice-model-config / execute | read, preview, save (production save unavailable) |
+
+`/justice-run` (uses the Daily and S4 rows, then `session.prompt`; no separate RPC row).
 
 Exact contracts: [Daily RPC](src/runtime/advisory-rpc.ts), [S4 RPC](src/runtime/s4-rpc.ts), [Manager RPC](src/runtime/s4-model-config/manager-rpc.ts).
 

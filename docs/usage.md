@@ -47,6 +47,13 @@ These are process choices, not plugin modes. High-risk work does not authorize S
 ```
 
    Ask the parent agent to reference configured named Requests. Use `/justice-model` to inspect the effective configuration; do not treat a draft or a recommendation as applied native configuration.
+   As an alternative to steps 2-4, `/justice-run` does the start-up in one command: it turns Daily Advisory and then S4 ON for the target session and sends exactly one prompt that starts the `brainstorming` skill.
+
+```text
+/justice-run <one-line target>
+```
+
+   The target is one non-empty line of at most 2000 characters without control characters; anything else is rejected before a session is created or anything is sent. From Home, wait until the session opens. In an existing session the command starts a new Daily epoch. If a step is not established, the result says so and the command continues. If the send result is "unknown", it is never resent: check the session before running the command again. The result is advisory, not an approval or a completion verdict. The worktree check stops the send only when the TUI has observed the screen or worktree change; do not rely on it as protection against a Host-side session move that the TUI has not observed. The command was accepted only on OpenCode 2.5.1; its behavior on 2.3.2 is not verified, so do not rely on it there.
 4. Use the relevant Superpowers skills. For a planned task, keep the plan in `docs/superpowers/plans/<file>.md` and have the native agent read it during the observation epoch when appropriate. Do not fabricate a plan or observation merely to make a report green. Use native tools and delegation for implementation and tests.
 5. Inspect the change and evidence before the owner checkpoint:
 
