@@ -8,8 +8,8 @@
 | --- | --- |
 | G1（部品①、単一行起動） | Owner が先行採択（2026-12-20）。対象版は「改訂 4 に G3 の §5.3 文書是正を反映した版」（未追跡ファイルのため Git では特定できない。是正前の SHA-256: `7a9c44bac95f7c33568a0a1b88a8a4e045fdd6b7d6cf91b85632c85e87acf00c`）。本是正（SRG-001〜006）による変更が採択に含まれるかは **NOT_VERIFIED**（Owner の確認待ち） |
 | G1 実装計画書 | 作成のみ承認（2026-12-20）。`docs/superpowers/plans/2026-12-20-workflow-launcher-g1.md` |
-| G1 の製品実装と、その着手前確認（計画 Task 0） | **未承認**。`HUMAN_OWNER_IMPLEMENTATION_DECISION` 待ち |
-| D1a（worktree 移動時の保証範囲。§8） | **未決**（Owner 判断事項） |
+| G1 の製品実装と、その着手前確認（計画 Task 0） | **承認済み**（`HUMAN_OWNER_IMPLEMENTATION_DECISION`、2026-12-20）。G1（部品①）に限る。採択対象版は設計書 SHA-256 `1471d5beb6993a7eaae50bda70852de39137370c6f2a4f482d16edb0dfa127de`、計画書 SHA-256 `d9b35576c2203af66fd132a9c307dc5f922951d1edc39214a888a042c060f5d8`。G2・G3、V1、Superpowers 自体の変更は対象外 |
+| D1a（worktree 移動時の保証範囲。§8） | **(i) を採用**（Owner 決定、2026-12-20）。送信直前に TUI が固定セッションまたは起動時の location との不一致を観測した場合は送信しない。Host 側でセッションが移動済みでも TUI に反映される前なら送信され得るという残余リスクを、G1 初版に限って受け入れる。Host 側の移動まで防止する保証は追加しない |
 | G2 | 見送り（§8 D2） |
 | G3（executing-plans のみ） | 設計採択・計画作成・実装のいずれも未承認 |
 基準: Justice `v6.11.0` / master `ea9b66a6`、OpenCode 2.5.1、Superpowers 7.0.2

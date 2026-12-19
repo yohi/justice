@@ -16,8 +16,8 @@
 | --- | --- |
 | G1 (part ①) | Pre-adopted by the Owner (2026-12-20). The adopted version is "revision 4 with the G3 §5.3 documentation fix", spec SHA-256 `7a9c44bac95f7c33568a0a1b88a8a4e045fdd6b7d6cf91b85632c85e87acf00c`. Whether the adoption covers the later review remediation (SRG-001–006) is **NOT_VERIFIED**. |
 | This plan | Creation authorized only (2026-12-20). |
-| Task 0 and Tasks 1–6 | **Not authorized.** They wait for `HUMAN_OWNER_IMPLEMENTATION_DECISION`. After approval, Task 0 (A4a) runs first, and Task 1 starts only if A4a passes. |
-| D1a (scope of the worktree-move guarantee) | **Undecided.** Until the Owner decides, this plan claims only the TUI-observed scope (D1a (i)), and G1 is never reported as PASS. |
+| Task 0 and Tasks 1–6 | **Approved** by `HUMAN_OWNER_IMPLEMENTATION_DECISION` (2026-12-20), for G1 (part ①) only; G2, G3, V1 and Superpowers itself are out of scope. Adopted versions: spec SHA-256 `1471d5beb6993a7eaae50bda70852de39137370c6f2a4f482d16edb0dfa127de`, this plan SHA-256 `d9b35576c2203af66fd132a9c307dc5f922951d1edc39214a888a042c060f5d8`. Task 0 (A4a) runs first, and Task 1 starts only if A4a passes. |
+| D1a (scope of the worktree-move guarantee) | **(i) adopted** (Owner decision, 2026-12-20). The send is stopped only when the TUI observes a mismatch with the fixed session or the start location immediately before sending. The residual risk that a Host-side session move not yet observed by the TUI still sends is accepted for the G1 first version; no Host-side guarantee is added. |
 
 **Planning baseline (recorded, not a fixed start point):**
 
