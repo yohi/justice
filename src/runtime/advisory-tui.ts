@@ -217,6 +217,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
     setup: (ctx): (() => void) => {
       let disposed = false;
       const inFlight = new Set<string>();
+      const s4InFlight = new Set<string>();
 
       const toast = (
         message: string,
@@ -248,6 +249,65 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }
       };
 
+      type HomeOpenResult =
+        | Readonly<{ kind: "OPENED"; sessionID: string }> // every lock requested in `claim` is held; caller must release them
+        | Readonly<{ kind: "CREATE_FAILED" }>
+        | Readonly<{ kind: "UNIDENTIFIED" }>
+        | Readonly<{ kind: "LOCATION_MISMATCH"; sessionID: string }>
+        | Readonly<{ kind: "MOVED"; sessionID: string }> // screen or location changed during create
+        | Readonly<{ kind: "BUSY"; sessionID: string }> // a requested lock was already held; nothing acquired
+        | Readonly<{ kind: "NAVIGATE_FAILED"; sessionID: string }> // locks acquired here are released before returning
+        | Readonly<{ kind: "DISPOSED" }>;
+
+      /**
+       * Home session-opening step shared by `/justice-on` and `/justice-run`: create an empty session
+       * (public API only), validate it, claim the exclusion locks for the new ID BEFORE navigating, then
+       * navigate. It shows nothing; callers map each result to their own text.
+       */
+      const openHomeSession = async (
+        directory: string,
+        claim: Readonly<{ s4: boolean }>,
+      ): Promise<HomeOpenResult> => {
+        // 1. Create an empty session (public API only; no prompt, no synthetic message).
+        let created: unknown;
+        try {
+          const session = ctx.client.session;
+          if (session === undefined || typeof session.create !== "function") throw new Error("unavailable");
+          created = await session.create({ location: { directory } });
+        } catch {
+          return { kind: "CREATE_FAILED" };
+        }
+        const info = created as { id?: unknown; location?: { directory?: unknown } } | null;
+        const newId = typeof info?.id === "string" && SESSION_ID_RE.test(info.id) ? info.id : null;
+        if (newId === null) return { kind: "UNIDENTIFIED" };
+        if (info?.location?.directory !== directory) return { kind: "LOCATION_MISMATCH", sessionID: newId };
+        if (disposed) return { kind: "DISPOSED" };
+        // 2a. The user may have moved while the session was being created. Navigating now would hijack
+        //     the screen or act on a session the user is no longer looking at. The created session is
+        //     left untouched (never deleted) and its id is reported.
+        if (!isHome() || ctx.location?.directory !== directory) return { kind: "MOVED", sessionID: newId };
+        // 2a'. Take the session's exclusion BEFORE navigating, so a Justice command typed in the new
+        //      session cannot overlap the following RPCs.
+        if (inFlight.has(newId) || (claim.s4 && s4InFlight.has(newId))) return { kind: "BUSY", sessionID: newId };
+        inFlight.add(newId);
+        if (claim.s4) s4InFlight.add(newId);
+        // 2b. Navigate BEFORE any RPC: whatever the user types from now on goes into the target
+        //     session's prompt, not into the home prompt that navigation would discard.
+        let navError = false;
+        try {
+          if (typeof ctx.ui.router.navigate !== "function") throw new Error(NAVIGATE_UNAVAILABLE);
+          ctx.ui.router.navigate({ type: "session", sessionID: newId });
+        } catch {
+          navError = true;
+        }
+        if (navError) {
+          inFlight.delete(newId);
+          if (claim.s4) s4InFlight.delete(newId);
+          return { kind: "NAVIGATE_FAILED", sessionID: newId };
+        }
+        return { kind: "OPENED", sessionID: newId };
+      };
+
       const runHome = async (name: AdvisoryCommandName): Promise<void> => {
         if (name !== "justice-on") {
           const text = NO_TARGET_TEXT[name];
@@ -268,69 +328,47 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         // The created session's own exclusion key, held from before navigation until the ON RPC ends.
         let ownedSession: string | null = null;
         try {
-          // 1. Create an empty session (public API only; no prompt, no synthetic message).
-          let created: unknown;
-          try {
-            const session = ctx.client.session;
-            if (session === undefined || typeof session.create !== "function") throw new Error("unavailable");
-            created = await session.create({ location: { directory } });
-          } catch {
-            if (!disposed && isHome()) await dialog(name, CREATE_FAILED_TEXT);
-            return;
-          }
-          const info = created as { id?: unknown; location?: { directory?: unknown } } | null;
-          const newId = typeof info?.id === "string" && SESSION_ID_RE.test(info.id) ? info.id : null;
-          if (newId === null) {
-            if (!disposed && isHome())
+          const opened = await openHomeSession(directory, { s4: false });
+          switch (opened.kind) {
+            case "CREATE_FAILED":
+              if (!disposed && isHome()) await dialog(name, CREATE_FAILED_TEXT);
+              return;
+            case "UNIDENTIFIED":
+              if (!disposed && isHome())
+                await dialog(
+                  name,
+                  "Justice: ON not applied. The created session could not be identified (it was not turned ON and is left untouched).",
+                );
+              return;
+            case "LOCATION_MISMATCH":
+              if (!disposed && isHome())
+                await dialog(
+                  name,
+                  `Justice: ON not applied. Session ${opened.sessionID} was created but its location does not match the current location (left untouched, not turned ON).`,
+                );
+              return;
+            case "DISPOSED":
+              return;
+            case "MOVED":
+              toast(
+                `Justice: session ${opened.sessionID} was created but the screen or location changed meanwhile; it was not opened and not turned ON (left untouched). Open it and run /justice-on there if needed.`,
+                "warning",
+              );
+              return;
+            case "BUSY":
+              toast(BUSY_TEXT, "warning");
+              return;
+            case "NAVIGATE_FAILED":
               await dialog(
                 name,
-                "Justice: ON not applied. The created session could not be identified (it was not turned ON and is left untouched).",
+                `Justice: session ${opened.sessionID} was created but navigation failed; it was not turned ON (ON not attempted). Open the session manually and run /justice-on there.`,
               );
-            return;
+              return;
+            case "OPENED":
+              break;
           }
-          if (info?.location?.directory !== directory) {
-            if (!disposed && isHome())
-              await dialog(
-                name,
-                `Justice: ON not applied. Session ${newId} was created but its location does not match the current location (left untouched, not turned ON).`,
-              );
-            return;
-          }
-          if (disposed) return;
-          // 2a. The user may have moved while the session was being created. Navigating (or turning ON)
-          //     now would hijack the screen or apply ON to a session the user is no longer looking at.
-          //     The created session is left untouched (never deleted) and its id is reported.
-          if (!isHome() || ctx.location?.directory !== directory) {
-            toast(
-              `Justice: session ${newId} was created but the screen or location changed meanwhile; it was not opened and not turned ON (left untouched). Open it and run /justice-on there if needed.`,
-              "warning",
-            );
-            return;
-          }
-          // 2a'. Take the session's exclusion BEFORE navigating, so a Justice command typed in the new
-          //      session cannot overlap the ON RPC. Released (only if owned) in `finally`.
-          if (inFlight.has(newId)) {
-            toast(BUSY_TEXT, "warning");
-            return;
-          }
-          inFlight.add(newId);
+          const newId = opened.sessionID;
           ownedSession = newId;
-          // 2b. Navigate BEFORE the ON RPC: whatever the user types from now on goes into the target
-          //     session's prompt, not into the home prompt that navigation would discard.
-          let navError = false;
-          try {
-            if (typeof ctx.ui.router.navigate !== "function") throw new Error(NAVIGATE_UNAVAILABLE);
-            ctx.ui.router.navigate({ type: "session", sessionID: newId });
-          } catch {
-            navError = true;
-          }
-          if (navError) {
-            await dialog(
-              name,
-              `Justice: session ${newId} was created but navigation failed; it was not turned ON (ON not attempted). Open the session manually and run /justice-on there.`,
-            );
-            return;
-          }
           // 3. Server RPC is the single source of truth for ON / Baseline. Operations performed before
           //    ON is established are not attributed by the server (existing contract).
           let response: ReturnType<typeof parseAdvisoryRpcResponse> = null;
@@ -436,7 +474,6 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
       };
 
       // --- S4 Advisory ---------------------------------------------------------------------------
-      const s4InFlight = new Set<string>();
       /** Local view token: bumped by every dispatched S4 command and by dispose. */
       let s4ViewToken = 0;
 
