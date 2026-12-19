@@ -91,6 +91,7 @@ function copyMeta(meta: ModelConfigMeta): ModelConfigMeta {
       categories: map(s.categories),
       requests: map(s.requests),
     }),
+    ...(meta.projectRoot === undefined ? {} : { projectRoot: meta.projectRoot }),
   });
 }
 

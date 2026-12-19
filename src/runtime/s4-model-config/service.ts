@@ -10,11 +10,19 @@ import { lstat as nodeLstat, realpath as nodeRealpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, parse as parsePath, resolve, sep } from "node:path";
 import type { ModelConfigMeta, S4MultiInput, S4NativeModel } from "../../core/s4-guidance";
 import { compileConfig, type NativeCatalogModel, type NativeSnapshot } from "../../core/s4-model-config/compile";
+import {
+  ADMIN_MAX_BYTES,
+  GITFILE_MAX_BYTES,
+  parseGitPointer,
+  type ProjectRootKind,
+  type ProjectRootStatus,
+  type VerifiedRootTag,
+} from "../../core/s4-model-config/project-root";
 import { resolveConfig, type ParseConcrete } from "../../core/s4-model-config/resolve-config";
 import { CONFIG_LIMITS, type ConfigReason } from "../../core/s4-model-config/schema";
 import { createS1aReadOnlySource, S1aReadError } from "../s1a-read-only-fs";
 import type { ActivationFailure, ActivationResult, S4ConfigRevisionView } from "../s4-rpc";
-import { loadConfig, readConfigRevision, type ConfigReadPort, type ReadResult } from "./loader";
+import { loadConfigWithRoot, readConfigRevisionWithRoot, type ConfigReadPort, type ReadResult } from "./loader";
 
 /** §8.1: CONFIG_WIDE_INVALID -> CONFIG_INVALID; root/location/read uncertainty -> CONTEXT_UNAVAILABLE. */
 export function mapConfigReason(reason: ConfigReason): ActivationFailure {
@@ -40,33 +48,38 @@ export type ActivationDeps = Readonly<{
   parseConcrete: ParseConcrete;
 }>;
 
-const failed = (reason: ActivationFailure): ActivationResult => Object.freeze({ ok: false as const, reason });
+const failedWith = (reason: ActivationFailure, projectRoot: ProjectRootStatus): ActivationResult =>
+  Object.freeze({ ok: false as const, reason, projectRoot });
 
-async function activateLegacy(legacy: LegacySource): Promise<ActivationResult> {
-  if (legacy.kind !== "valid") return failed("CONFIG_INVALID");
+async function activateLegacy(legacy: LegacySource, projectRoot: ProjectRootStatus): Promise<ActivationResult> {
+  if (legacy.kind !== "valid") return failedWith("CONFIG_INVALID", projectRoot);
   let input: S4MultiInput | undefined;
   try {
     input = await legacy.build();
   } catch {
-    return failed("NATIVE_READ_FAILED");
+    return failedWith("NATIVE_READ_FAILED", projectRoot);
   }
   // Legacy input is returned as-is (no configMeta): existing STATUS/Guidance stay byte-identical.
-  return input === undefined ? failed("ACTIVATION_FAILED") : Object.freeze({ ok: true as const, value: input });
+  return input === undefined ? failedWith("ACTIVATION_FAILED", projectRoot) : Object.freeze({ ok: true as const, value: input });
 }
 
 /**
  * Reads both layers on every ON (no registration-time caching), resolves and compiles the new format,
  * or defers to the legacy builder only when both files are verified absent.
+ * The activation read's root status goes into `configMeta.projectRoot` and onto every failure after the
+ * load; a thrown load has no verification outcome (UNKNOWN).
  */
 export async function loadActivationInput(deps: ActivationDeps): Promise<ActivationResult> {
-  let loaded: Awaited<ReturnType<typeof loadConfig>>;
+  let read: Awaited<ReturnType<typeof loadConfigWithRoot>>;
   try {
-    loaded = await loadConfig(deps.configPort, deps.legacy.kind !== "unspecified");
+    read = await loadConfigWithRoot(deps.configPort, deps.legacy.kind !== "unspecified");
   } catch {
-    return failed("CONTEXT_UNAVAILABLE");
+    return failedWith("CONTEXT_UNAVAILABLE", "UNKNOWN");
   }
+  const { result: loaded, root: projectRoot } = read;
+  const failed = (reason: ActivationFailure): ActivationResult => failedWith(reason, projectRoot);
   if (!loaded.ok) return failed(mapConfigReason(loaded.reason));
-  if (loaded.value.kind === "legacy") return activateLegacy(deps.legacy);
+  if (loaded.value.kind === "legacy") return activateLegacy(deps.legacy, projectRoot);
 
   let effective: ReturnType<typeof resolveConfig>;
   try {
@@ -95,13 +108,18 @@ export async function loadActivationInput(deps: ActivationDeps): Promise<Activat
     profile: effective.value.profile,
     revision: effective.value.revision,
     source: effective.value.source,
+    projectRoot,
   });
   return Object.freeze({ ok: true as const, value: Object.freeze({ ...compiled.value, configMeta }) });
 }
 
-/** Read-only observation of the current two-layer revision for STATUS; never applied to a snapshot. */
-export function readCurrentRevision(port: ConfigReadPort): Promise<S4ConfigRevisionView> {
-  return readConfigRevision(port);
+/**
+ * Read-only observation of the current two-layer revision for STATUS; never applied to a snapshot.
+ * `projectRoot` is the root status of this same read.
+ */
+export async function readCurrentRevision(port: ConfigReadPort): Promise<S4ConfigRevisionView> {
+  const { revision, root } = await readConfigRevisionWithRoot(port);
+  return Object.freeze({ ...revision, projectRoot: root });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -187,15 +205,64 @@ export function globalConfigDirectory(env: ConfigEnv): string | undefined {
   return join(base, "opencode");
 }
 
-export type RootVerification = Readonly<{ ok: true; root: string }> | Readonly<{ ok: false }>;
+/** `root` is in-process only (never displayed or persisted); `kind` is the path that verified it. */
+export type RootVerification = Readonly<{ ok: true; root: string; kind: ProjectRootKind }> | Readonly<{ ok: false }>;
 const UNVERIFIED: RootVerification = Object.freeze({ ok: false as const });
+
+const isFilesystemRoot = (path: string): boolean => path === parsePath(path).root;
+
+/**
+ * Linked worktree path (spec §5.3), with P = realpath(project.directory), C = realpath(project.canonical),
+ * S = realpath(location.directory). Follows only the Git pointers, never guesses from names:
+ * 1. S is P or inside it; 2. G = C/.git is a real directory (a bare-style C fails here);
+ * 3. P/.git is a regular gitfile within GITFILE_MAX_BYTES whose `gitdir:` pointer resolves (P-relative) to A;
+ * 4. A is a real directory directly under G/worktrees; 5. A/commondir resolves (A-relative) to G;
+ * 6. A/gitdir resolved against A (no realpath) equals P/.git as a string; 7. P is neither G nor inside G.
+ * This checks the structural consistency of Git metadata that point at each other, not authenticity:
+ * anyone able to write files as the same user can build a consistent set, and TOCTOU remains.
+ * Any exception, limit, grammar or comparison failure is false.
+ */
+async function verifyLinkedWorktree(P: string, C: string, S: string, ops: ConfigFsOps): Promise<boolean> {
+  try {
+    if (S !== P && !S.startsWith(P + sep)) return false;
+
+    const G = join(C, ".git");
+    const common = await ops.lstat(G);
+    if (common.isSymbolicLink() || !common.isDirectory()) return false;
+    if ((await ops.realpath(G)) !== G) return false;
+
+    const gitfile = await ops.lstat(join(P, ".git"));
+    if (gitfile.isSymbolicLink() || !gitfile.isFile() || gitfile.size > GITFILE_MAX_BYTES) return false;
+    const pointer = parseGitPointer(await ops.readFile(P, ".git", GITFILE_MAX_BYTES), "gitfile");
+    if (pointer === undefined) return false;
+    const A = await ops.realpath(resolve(P, pointer));
+
+    const admin = await ops.lstat(A);
+    if (admin.isSymbolicLink() || !admin.isDirectory()) return false;
+    if (dirname(A) !== join(G, "worktrees")) return false;
+
+    const commondir = parseGitPointer(await ops.readFile(A, "commondir", ADMIN_MAX_BYTES), "line");
+    if (commondir === undefined || (await ops.realpath(resolve(A, commondir))) !== G) return false;
+
+    // Back-link: string comparison without realpath, so re-pointing a symlink cannot forge a match.
+    const backLink = parseGitPointer(await ops.readFile(A, "gitdir", ADMIN_MAX_BYTES), "line");
+    if (backLink === undefined || resolve(A, backLink) !== join(P, ".git")) return false;
+
+    return P !== G && !P.startsWith(G + sep);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The published Location.Info `project.directory`/`project.canonical` alone do not prove a safe root.
- * Verified only when: no workspace; a non-global project id; both published roots are normalized
- * absolute paths with the same canonical realpath (not a linked worktree); the root is not the
- * filesystem root and holds a real `.git` directory (main worktree); and the session directory's
- * realpath is the root or inside it. Anything else is ROOT_UNVERIFIED (never absent).
+ * Common preconditions: no workspace; a non-global project id; both published roots and the session
+ * directory are normalized absolute paths; their realpaths resolve and are not the filesystem root.
+ * - Same canonical realpath (main worktree, kind MAIN): the root holds a real `.git` directory and the
+ *   session directory's realpath is the root or inside it. Decisions and order are unchanged.
+ * - Different realpaths (kind LINKED_WORKTREE): the seven checks of `verifyLinkedWorktree`.
+ * Both paths verify structural consistency of the Git metadata, not authenticity; this is neither
+ * authorization nor proof of the agent's working directory. Anything else is ROOT_UNVERIFIED (never absent).
  */
 export async function verifyProjectRoot(location: unknown, ops: ConfigFsOps = NODE_OPS): Promise<RootVerification> {
   if (!isRecord(location) || location.workspaceID !== undefined || !isRecord(location.project)) return UNVERIFIED;
@@ -204,11 +271,16 @@ export async function verifyProjectRoot(location: unknown, ops: ConfigFsOps = NO
   if (!normalizedAbsolute(directory) || !normalizedAbsolute(canonical) || !normalizedAbsolute(location.directory)) return UNVERIFIED;
   try {
     const [root, canonicalRoot, session] = await Promise.all([ops.realpath(directory), ops.realpath(canonical), ops.realpath(location.directory)]);
-    if (root !== canonicalRoot || root === parsePath(root).root) return UNVERIFIED;
-    if (session !== root && !session.startsWith(root + sep)) return UNVERIFIED;
-    const git = await ops.lstat(join(root, ".git"));
-    if (git.isSymbolicLink() || !git.isDirectory()) return UNVERIFIED;
-    return Object.freeze({ ok: true as const, root });
+    if (root === canonicalRoot) {
+      if (isFilesystemRoot(root)) return UNVERIFIED;
+      if (session !== root && !session.startsWith(root + sep)) return UNVERIFIED;
+      const git = await ops.lstat(join(root, ".git"));
+      if (git.isSymbolicLink() || !git.isDirectory()) return UNVERIFIED;
+      return Object.freeze({ ok: true as const, root, kind: "MAIN" as const });
+    }
+    if (isFilesystemRoot(root) || isFilesystemRoot(canonicalRoot)) return UNVERIFIED;
+    if (!(await verifyLinkedWorktree(root, canonicalRoot, session, ops))) return UNVERIFIED;
+    return Object.freeze({ ok: true as const, root, kind: "LINKED_WORKTREE" as const });
   } catch {
     return UNVERIFIED;
   }
@@ -278,24 +350,32 @@ async function readGlobal(directory: string, ops: ConfigFsOps): Promise<ReadResu
 
 export type NodeConfigPortInput = Readonly<{ location: unknown; env: ConfigEnv; ops?: ConfigFsOps }>;
 
+const withRoot = (result: ReadResult, root: VerifiedRootTag): ReadResult => Object.freeze({ ...result, root });
+
 /**
  * Fixed-path read port: Global `<XDG config>/opencode/justice.jsonc`, Project `<verified root>/.opencode/justice.jsonc`.
- * The project root is verified on every read (files and roots can change between ONs); an unverified
- * root stops both layers with ROOT_UNVERIFIED before any configuration file is read.
+ * The project root is verified on every read (files and roots can change between ONs); a scope whose
+ * verification fails stops with ROOT_UNVERIFIED before that scope's configuration file is read.
+ * Each result carries `root`, the outcome of this read's own verification (spec §6.1), independent of
+ * `reason`: UNVERIFIED on failure, otherwise the verified kind (also for the undeterminable Global
+ * directory, which keeps ROOT_UNVERIFIED). An exception before any verification outcome has no tag.
  */
 export function createNodeConfigReadPort(input: NodeConfigPortInput): ConfigReadPort {
   const ops = input.ops ?? NODE_OPS;
   const globalDirectory = globalConfigDirectory(input.env);
   return Object.freeze({
     async read(scope: "global" | "project"): Promise<ReadResult> {
+      let tag: VerifiedRootTag | undefined;
       try {
         const verified = await verifyProjectRoot(input.location, ops);
-        if (!verified.ok) return unavailable("ROOT_UNVERIFIED");
-        if (scope === "project") return await readUnder(verified.root, [".opencode", "justice.jsonc"], ops);
-        if (globalDirectory === undefined) return unavailable("ROOT_UNVERIFIED");
-        return await readGlobal(globalDirectory, ops);
+        if (!verified.ok) return withRoot(unavailable("ROOT_UNVERIFIED"), "UNVERIFIED");
+        tag = verified.kind;
+        if (scope === "project") return withRoot(await readUnder(verified.root, [".opencode", "justice.jsonc"], ops), tag);
+        if (globalDirectory === undefined) return withRoot(unavailable("ROOT_UNVERIFIED"), tag);
+        return withRoot(await readGlobal(globalDirectory, ops), tag);
       } catch {
-        return unavailable("READ_UNAVAILABLE");
+        const failure = unavailable("READ_UNAVAILABLE");
+        return tag === undefined ? failure : withRoot(failure, tag);
       }
     },
   });

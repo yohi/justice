@@ -30,7 +30,7 @@ These are process choices, not plugin modes. High-risk work does not authorize S
 
 ### Start a session and work
 
-1. Confirm the task's goal, deliverable, permitted actions, acceptance criteria and stop condition. Preserve existing user changes. Use an isolated worktree when appropriate; do not assume modern S4 supports linked worktrees or workspace contexts.
+1. Confirm the task's goal, deliverable, permitted actions, acceptance criteria and stop condition. Preserve existing user changes. An isolated Git linked worktree can be used: S4, the Delegation Map and Model Manager read `justice.jsonc` there when its structure is verified (see [configuration](configuration.md#files-and-precedence)). Workspace contexts are unsupported.
 2. In a supported Git context with an initial commit and no staged changes, start Daily Advisory before the work. At Home, wait for ON to create and navigate to the session before entering the first prompt.
 
 ```text
@@ -188,7 +188,9 @@ Prepare [model configuration](configuration.md#s4-model-configuration) or draft 
 
 Use /justice-s4-off to stop future guidance; delivered context is not removed. Run explicit ON again after editing files. Active snapshots do not update automatically; a failed reactivation does not restore the previous snapshot.
 
-S4 does not dispatch agents, overwrite native models, retry failed provider calls or measure quota. The parent agent decides whether to follow guidance. Workspace and linked-worktree contexts are outside the supported modern configuration boundary.
+S4 does not dispatch agents, overwrite native models, retry failed provider calls or measure quota. The parent agent decides whether to follow guidance. In a Git linked worktree, S4, the Delegation Map and Model Manager read Global and Project `justice.jsonc` only if the worktree passes a structural check of the Git administrative files. The check shows structural consistency, not authenticity or authorization. The Project layer is the worktree's own `.opencode/justice.jsonc`, with no main-repository inheritance and no ancestor search; bare-repository-derived, prunable and moved worktrees (the old path after `git worktree move`) are unavailable, and anything else fails closed. Workspace contexts are unsupported, and Model Manager Save remains unavailable.
+
+The root verification behind each value is shown as `MAIN`, `LINKED_WORKTREE`, `UNVERIFIED` or `UNKNOWN`: S4 `Snapshot Project Root` and `Current Project Root` (STATUS) lines, `projectRoot=` on an ON failure, the Model Manager `Project Root` line and Daily `delegation.projectRoot`. `UNKNOWN` means no verification result exists for that output. Only `CONTEXT_UNAVAILABLE` with `projectRoot=MAIN` or `LINKED_WORKTREE` indicates that the root was verified but a Global or Project configuration location could not be determined or a configuration file could not be read. For other failures, the tag reports only the root verification result.
 
 ## Model Manager
 

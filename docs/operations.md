@@ -29,7 +29,7 @@ Test counts are command invocations, not individual tests. Python unittest/pytes
 | Symptom | Action |
 | --- | --- |
 | CONFIG_INVALID | Check schema, alias expansion, profile, policy and mixed formats |
-| CONTEXT_UNAVAILABLE | Check server XDG/home, existing Global base, canonical main-worktree root and fixed-path readability |
+| CONTEXT_UNAVAILABLE | Check server XDG/home, existing Global base, canonical root (main worktree or structurally verified linked worktree; bare-derived and prunable worktrees are unavailable) and fixed-path readability. Read `projectRoot=` (`MAIN`, `LINKED_WORKTREE`, `UNVERIFIED`, `UNKNOWN`): `UNVERIFIED` means the root check failed; `MAIN` or `LINKED_WORKTREE` means the root was verified and the failure lies in determining the Global configuration location or reading a configuration file (check XDG/HOME and the Global base, and symlinked or unreadable files) |
 | WORKSPACE_UNSUPPORTED | Use a supported session context |
 | UNKNOWN_AVAILABILITY | Establish availability independently or leave UNKNOWN |
 | CHANGED_REQUIRES_REON | Review file changes and explicitly reactivate S4 |

@@ -33,7 +33,7 @@ Native First / Superpowers Firstを原則とし、Hostの実行機能を重複�
 
 ### Session開始から実装まで
 
-1. Taskの目的、成果物、許可操作、受入条件、停止条件を確認し、既存ユーザー変更を保全します。必要に応じて隔離Worktreeを利用しますが、新形式S4はlinked worktree・workspaceに対応すると仮定しません。
+1. Taskの目的、成果物、許可操作、受入条件、停止条件を確認し、既存ユーザー変更を保全します。必要に応じて隔離Worktree（Git linked worktree）を利用できます。構造が検証できれば、S4・Delegation Map・Model Managerは`justice.jsonc`を読めます（[設定](configuration.md)参照）。Workspaceは対応外です。
 2. 初回Commitが存在し、ステージ済み変更がない対応Git環境で、作業開始前にDaily Advisoryを有効にします。HomeではONによるSession作成・遷移と結果表示を待ってから最初のPromptを送ります。
 
 ```text
@@ -191,7 +191,9 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 
 /justice-s4-offで以後のGuidanceを停止します。既に供給されたContextは消えません。設定編集後は明示的にONし直します。Active Snapshotは自動更新されず、再有効化失敗時も以前のSnapshotは復活しません。
 
-S4はAgent起動・Native Model上書き・Provider失敗時の再試行・利用枠取得を行いません。推薦に従うかは親Agentが判断します。Workspace・別Worktreeは新形式の対応範囲外です。
+S4はAgent起動・Native Model上書き・Provider失敗時の再試行・利用枠取得を行いません。推薦に従うかは親Agentが判断します。Git linked worktreeでは、Gitの管理ファイルの構造検査に通った場合に限り、S4・Delegation Map・Model ManagerがGlobalとProjectの`justice.jsonc`を読みます。この検査が示すのは構造的整合性（structural consistency）であり、真正性（authenticity）や認可（authorization）ではありません。Project層はWorktree自身の`.opencode/justice.jsonc`で、メインリポジトリからの継承も上位ディレクトリの探索もありません。bare repository由来・prunable・移動済み（`git worktree move`後の旧パス）のWorktreeは利用不可で、それ以外も安全側（fail closed）で停止します。Workspaceは対応外で、Model ManagerのSaveも引き続き利用できません。
+
+各値の根拠となるroot検証は`MAIN`・`LINKED_WORKTREE`・`UNVERIFIED`・`UNKNOWN`で表示されます。表示箇所はS4の`Snapshot Project Root`と`Current Project Root`（STATUS）行、ON失敗時の`projectRoot=`、Model Managerの`Project Root`行、Dailyの`delegation.projectRoot`です。`UNKNOWN`はその出力に対応する検証結果が無いことを意味します。`projectRoot=MAIN`または`LINKED_WORKTREE`を伴う`CONTEXT_UNAVAILABLE`に限り、rootは検証済みですがGlobalまたはProject設定の場所を特定できない、または設定ファイルを読めないことを示します。それ以外の失敗では、タグはroot検証結果だけを示します。
 
 ## Model Manager
 
