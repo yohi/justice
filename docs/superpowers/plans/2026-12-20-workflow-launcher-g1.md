@@ -16,7 +16,8 @@
 | --- | --- |
 | G1 (part ①) | Pre-adopted by the Owner (2026-12-20). The adopted version is "revision 4 with the G3 §5.3 documentation fix", spec SHA-256 `7a9c44bac95f7c33568a0a1b88a8a4e045fdd6b7d6cf91b85632c85e87acf00c`. Whether the adoption covers the later review remediation (SRG-001–006) is **NOT_VERIFIED**. |
 | This plan | Creation authorized only (2026-12-20). |
-| Task 0 and Tasks 1–6 | **Approved** by `HUMAN_OWNER_IMPLEMENTATION_DECISION` (2026-12-20), for G1 (part ①) only; G2, G3, V1 and Superpowers itself are out of scope. Adopted versions: spec SHA-256 `1471d5beb6993a7eaae50bda70852de39137370c6f2a4f482d16edb0dfa127de`, this plan SHA-256 `d9b35576c2203af66fd132a9c307dc5f922951d1edc39214a888a042c060f5d8`. Task 0 (A4a) runs first, and Task 1 starts only if A4a passes. |
+| Task 0 and Tasks 1–6 | **Approved (initial adoption; kept as history)** by `HUMAN_OWNER_IMPLEMENTATION_DECISION` (2026-12-20), for G1 (part ①) only; G2, G3, V1 and Superpowers itself are out of scope. Adopted versions: spec SHA-256 `1471d5beb6993a7eaae50bda70852de39137370c6f2a4f482d16edb0dfa127de`, this plan SHA-256 `d9b35576c2203af66fd132a9c307dc5f922951d1edc39214a888a042c060f5d8`. Task 0 (A4a) runs first, and Task 1 starts only if A4a passes. |
+| Revised plan (the version used for acceptance) | Adopted by the Owner (2026-12-21) for G1 only. See the spec's approval table: target commit `83c0d1804fce71396d27befa500ab8de28946cac`; the SHA-256 recorded there identifies the plan as of that commit, not this file after later documentation edits. |
 | D1a (scope of the worktree-move guarantee) | **(i) adopted** (Owner decision, 2026-12-20). The send is stopped only when the TUI observes a mismatch with the fixed session or the start location immediately before sending. The residual risk that a Host-side session move not yet observed by the TUI still sends is accepted for the G1 first version; no Host-side guarantee is added. |
 
 **Planning baseline (recorded, not a fixed start point):**
@@ -42,7 +43,7 @@
 - Expected state immediately before step 4: not disposed, `router.current()` is `{ type: "session", sessionID: <fixed> }`, and `ctx.location.directory` equals the directory captured at invocation. On mismatch, send 0 times.
   - This check covers only a mismatch that the **TUI has observed** (spec §5.1 "期待状態の確認で保証できる範囲", D1a (i)).
   - The 2.5.1 Host accepts `session.prompt` at the session's current Host-side Location, with no expected-location condition. A Host-side move that the TUI has not yet observed is **not** guaranteed to stop the send.
-  - No task adds a Host-side guarantee or a workaround for it (that waits for D1a).
+  - No task adds a Host-side guarantee or a workaround for it (D1a (i) is adopted; (ii) is not adopted).
 - Partial failure (spec §5.1): a step-1 failure sends nothing and ends. If step 2 or 3 is not established or unknown, show it and continue. A Host typed error at step 4, raised before acceptance, means "send failed": `ConflictError`, `InvalidRequestError`, `SessionNotFoundError`, `SkillLoadError`, `LocationNotFoundError`, `UnauthorizedError`. A transport error, timeout or any other error at step 4 means "unknown": never resend. Show the result in one final dialog.
 - Fixed English texts only. They never contain absolute paths, raw error messages or credentials. The only error detail allowed is the Host `_tag` identifier.
 - `/justice-on` and all other existing commands keep their exact behavior and texts.
@@ -564,7 +565,7 @@ Each row passes only by the verification named for it in the "This plan" column:
 
 G1 stays **not PASS** until all of the following hold (spec §5.1, §8 D1/D1a):
 
-- D1a is decided by the Owner;
+- D1a is decided by the Owner ((i) adopted, 2026-12-20);
 - every row required under that decision has passed by its own verification. Under (i), the D1a (ii) row is not required. Under (ii), that row has no defined verification and G1 is on hold.
 
 ## Spec Traceability
