@@ -1,11 +1,16 @@
 // src/runtime/advisory-tui.ts
 //
-// TUI-side logic for the five Daily Advisory slash commands and the three S4 Advisory commands
-// (`/justice-s4-on|off|status`, Native TUI only). Human interface only: it registers the
-// slash commands / palette entries, calls the Server plugin over Native RPC and displays the returned
-// text verbatim in a Toast (on/off) or Dialog (status/review/report). It keeps NO diagnostic logic and
-// NO ON/OFF state: the Server plugin is the single source of truth. It never uses prompt, synthetic or
-// any client API other than `client.rpc`, and never falls back to the LLM when the Server is unreachable.
+// TUI-side logic for the five Daily Advisory slash commands, the three S4 Advisory commands
+// (`/justice-s4-on|off|status`, Native TUI only) and the Workflow Launcher `/justice-run <target>`.
+// Human interface only: it registers the slash commands / palette entries, calls the Server plugin over
+// Native RPC and displays the returned text verbatim in a Toast (on/off) or Dialog (status/review/report).
+// It keeps NO diagnostic logic and NO ON/OFF state: the Server plugin is the single source of truth. It
+// never uses synthetic or any client API other than `client.rpc` and `client.session.create`, and never
+// falls back to the LLM when the Server is unreachable. The single exception is `/justice-run`: per
+// invocation it sends exactly one `client.session.prompt` with the `brainstorming` skill attached to the
+// fixed session, never retries it, never uses `session.command`, and sends nothing when the TUI observes
+// that the screen or the worktree location changed immediately before sending (a Host-side session move
+// the TUI has not observed is not guaranteed to stop the send).
 // Structural typing only (no `@opencode/*` runtime import).
 import {
   ADVISORY_COMMAND_NAMES,
@@ -16,6 +21,18 @@ import {
   type AdvisoryRpcRequest,
 } from "./advisory-rpc";
 import { showPagedDialog as sharedShowPagedDialog } from "./dialog-pager";
+import {
+  WORKFLOW_LAUNCH_COMMAND,
+  WORKFLOW_LAUNCH_SKILL_ID,
+  WORKFLOW_LAUNCH_TITLE,
+  classifyPromptError,
+  renderLaunchReport,
+  renderTargetRejection,
+  stepOutcomeOf,
+  validateLaunchTarget,
+  type SendOutcome,
+  type StepOutcome,
+} from "./workflow-launch";
 import {
   S4_COMMAND_NAMES,
   S4_RPC_DEFINITION,
@@ -36,6 +53,15 @@ export interface AdvisoryTuiContext {
     /** Public V2.3.2 client: `session.create({ location })` resolves to the created SessionInfo. */
     readonly session?: {
       create(input: { readonly location: { readonly directory: string } }): Promise<unknown>;
+      /** Used only by `/justice-run`: one prompt with the brainstorming skill attached. */
+      prompt?(
+        input: {
+          readonly sessionID: string;
+          readonly text: string;
+          readonly skills: ReadonlyArray<{ readonly id: string }>;
+        },
+        requestOptions?: { readonly signal?: AbortSignal },
+      ): Promise<unknown>;
     };
     rpc(definition: typeof ADVISORY_RPC_DEFINITION): {
       execute(
@@ -66,8 +92,8 @@ export interface AdvisoryTuiContext {
           readonly description?: string;
           readonly group?: string;
           readonly palette?: true;
-          readonly slash?: { readonly name: string };
-          readonly run: () => void | false | Promise<void>;
+          readonly slash?: { readonly name: string; readonly arguments?: true };
+          readonly run: (input?: string) => void | false | Promise<void>;
         }>;
       },
     ): void;
@@ -109,6 +135,8 @@ export interface AdvisoryTuiPlugin {
 export const ADVISORY_TUI_PLUGIN_ID = "justice-daily-advisory-tui";
 /** `/justice-on` takes up to two Git snapshots (15 s each on the Server side). */
 const RPC_TIMEOUT_MS = 45_000;
+/** `/justice-run` prompt timeout. The spec does not fix it; a timeout means "unknown" and is never resent. */
+const PROMPT_TIMEOUT_MS = 30_000;
 const TOAST_MS = 10_000;
 
 type Presentation = "toast" | "dialog";
@@ -217,6 +245,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
     setup: (ctx): (() => void) => {
       let disposed = false;
       const inFlight = new Set<string>();
+      const s4InFlight = new Set<string>();
 
       const toast = (
         message: string,
@@ -248,6 +277,65 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }
       };
 
+      type HomeOpenResult =
+        | Readonly<{ kind: "OPENED"; sessionID: string }> // every lock requested in `claim` is held; caller must release them
+        | Readonly<{ kind: "CREATE_FAILED" }>
+        | Readonly<{ kind: "UNIDENTIFIED" }>
+        | Readonly<{ kind: "LOCATION_MISMATCH"; sessionID: string }>
+        | Readonly<{ kind: "MOVED"; sessionID: string }> // screen or location changed during create
+        | Readonly<{ kind: "BUSY"; sessionID: string }> // a requested lock was already held; nothing acquired
+        | Readonly<{ kind: "NAVIGATE_FAILED"; sessionID: string }> // locks acquired here are released before returning
+        | Readonly<{ kind: "DISPOSED" }>;
+
+      /**
+       * Home session-opening step shared by `/justice-on` and `/justice-run`: create an empty session
+       * (public API only), validate it, claim the exclusion locks for the new ID BEFORE navigating, then
+       * navigate. It shows nothing; callers map each result to their own text.
+       */
+      const openHomeSession = async (
+        directory: string,
+        claim: Readonly<{ s4: boolean }>,
+      ): Promise<HomeOpenResult> => {
+        // 1. Create an empty session (public API only; no prompt, no synthetic message).
+        let created: unknown;
+        try {
+          const session = ctx.client.session;
+          if (session === undefined || typeof session.create !== "function") throw new Error("unavailable");
+          created = await session.create({ location: { directory } });
+        } catch {
+          return { kind: "CREATE_FAILED" };
+        }
+        const info = created as { id?: unknown; location?: { directory?: unknown } } | null;
+        const newId = typeof info?.id === "string" && SESSION_ID_RE.test(info.id) ? info.id : null;
+        if (newId === null) return { kind: "UNIDENTIFIED" };
+        if (info?.location?.directory !== directory) return { kind: "LOCATION_MISMATCH", sessionID: newId };
+        if (disposed) return { kind: "DISPOSED" };
+        // 2a. The user may have moved while the session was being created. Navigating now would hijack
+        //     the screen or act on a session the user is no longer looking at. The created session is
+        //     left untouched (never deleted) and its id is reported.
+        if (!isHome() || ctx.location?.directory !== directory) return { kind: "MOVED", sessionID: newId };
+        // 2a'. Take the session's exclusion BEFORE navigating, so a Justice command typed in the new
+        //      session cannot overlap the following RPCs.
+        if (inFlight.has(newId) || (claim.s4 && s4InFlight.has(newId))) return { kind: "BUSY", sessionID: newId };
+        inFlight.add(newId);
+        if (claim.s4) s4InFlight.add(newId);
+        // 2b. Navigate BEFORE any RPC: whatever the user types from now on goes into the target
+        //     session's prompt, not into the home prompt that navigation would discard.
+        let navError = false;
+        try {
+          if (typeof ctx.ui.router.navigate !== "function") throw new Error(NAVIGATE_UNAVAILABLE);
+          ctx.ui.router.navigate({ type: "session", sessionID: newId });
+        } catch {
+          navError = true;
+        }
+        if (navError) {
+          inFlight.delete(newId);
+          if (claim.s4) s4InFlight.delete(newId);
+          return { kind: "NAVIGATE_FAILED", sessionID: newId };
+        }
+        return { kind: "OPENED", sessionID: newId };
+      };
+
       const runHome = async (name: AdvisoryCommandName): Promise<void> => {
         if (name !== "justice-on") {
           const text = NO_TARGET_TEXT[name];
@@ -268,69 +356,47 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         // The created session's own exclusion key, held from before navigation until the ON RPC ends.
         let ownedSession: string | null = null;
         try {
-          // 1. Create an empty session (public API only; no prompt, no synthetic message).
-          let created: unknown;
-          try {
-            const session = ctx.client.session;
-            if (session === undefined || typeof session.create !== "function") throw new Error("unavailable");
-            created = await session.create({ location: { directory } });
-          } catch {
-            if (!disposed && isHome()) await dialog(name, CREATE_FAILED_TEXT);
-            return;
-          }
-          const info = created as { id?: unknown; location?: { directory?: unknown } } | null;
-          const newId = typeof info?.id === "string" && SESSION_ID_RE.test(info.id) ? info.id : null;
-          if (newId === null) {
-            if (!disposed && isHome())
+          const opened = await openHomeSession(directory, { s4: false });
+          switch (opened.kind) {
+            case "CREATE_FAILED":
+              if (!disposed && isHome()) await dialog(name, CREATE_FAILED_TEXT);
+              return;
+            case "UNIDENTIFIED":
+              if (!disposed && isHome())
+                await dialog(
+                  name,
+                  "Justice: ON not applied. The created session could not be identified (it was not turned ON and is left untouched).",
+                );
+              return;
+            case "LOCATION_MISMATCH":
+              if (!disposed && isHome())
+                await dialog(
+                  name,
+                  `Justice: ON not applied. Session ${opened.sessionID} was created but its location does not match the current location (left untouched, not turned ON).`,
+                );
+              return;
+            case "DISPOSED":
+              return;
+            case "MOVED":
+              toast(
+                `Justice: session ${opened.sessionID} was created but the screen or location changed meanwhile; it was not opened and not turned ON (left untouched). Open it and run /justice-on there if needed.`,
+                "warning",
+              );
+              return;
+            case "BUSY":
+              toast(BUSY_TEXT, "warning");
+              return;
+            case "NAVIGATE_FAILED":
               await dialog(
                 name,
-                "Justice: ON not applied. The created session could not be identified (it was not turned ON and is left untouched).",
+                `Justice: session ${opened.sessionID} was created but navigation failed; it was not turned ON (ON not attempted). Open the session manually and run /justice-on there.`,
               );
-            return;
+              return;
+            case "OPENED":
+              break;
           }
-          if (info?.location?.directory !== directory) {
-            if (!disposed && isHome())
-              await dialog(
-                name,
-                `Justice: ON not applied. Session ${newId} was created but its location does not match the current location (left untouched, not turned ON).`,
-              );
-            return;
-          }
-          if (disposed) return;
-          // 2a. The user may have moved while the session was being created. Navigating (or turning ON)
-          //     now would hijack the screen or apply ON to a session the user is no longer looking at.
-          //     The created session is left untouched (never deleted) and its id is reported.
-          if (!isHome() || ctx.location?.directory !== directory) {
-            toast(
-              `Justice: session ${newId} was created but the screen or location changed meanwhile; it was not opened and not turned ON (left untouched). Open it and run /justice-on there if needed.`,
-              "warning",
-            );
-            return;
-          }
-          // 2a'. Take the session's exclusion BEFORE navigating, so a Justice command typed in the new
-          //      session cannot overlap the ON RPC. Released (only if owned) in `finally`.
-          if (inFlight.has(newId)) {
-            toast(BUSY_TEXT, "warning");
-            return;
-          }
-          inFlight.add(newId);
+          const newId = opened.sessionID;
           ownedSession = newId;
-          // 2b. Navigate BEFORE the ON RPC: whatever the user types from now on goes into the target
-          //     session's prompt, not into the home prompt that navigation would discard.
-          let navError = false;
-          try {
-            if (typeof ctx.ui.router.navigate !== "function") throw new Error(NAVIGATE_UNAVAILABLE);
-            ctx.ui.router.navigate({ type: "session", sessionID: newId });
-          } catch {
-            navError = true;
-          }
-          if (navError) {
-            await dialog(
-              name,
-              `Justice: session ${newId} was created but navigation failed; it was not turned ON (ON not attempted). Open the session manually and run /justice-on there.`,
-            );
-            return;
-          }
           // 3. Server RPC is the single source of truth for ON / Baseline. Operations performed before
           //    ON is established are not attributed by the server (existing contract).
           let response: ReturnType<typeof parseAdvisoryRpcResponse> = null;
@@ -436,7 +502,6 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
       };
 
       // --- S4 Advisory ---------------------------------------------------------------------------
-      const s4InFlight = new Set<string>();
       /** Local view token: bumped by every dispatched S4 command and by dispose. */
       let s4ViewToken = 0;
 
@@ -543,6 +608,175 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }
       };
 
+      // --- Workflow Launcher (/justice-run) --------------------------------------------------------
+      /** True only while the TUI still shows the fixed session at the start location. */
+      const expectedLaunchState = (sessionID: string, directory: string): boolean => {
+        if (disposed) return false;
+        try {
+          const route = ctx.ui.router.current();
+          return route.type === "session" && route.sessionID === sessionID && ctx.location?.directory === directory;
+        } catch {
+          return false;
+        }
+      };
+
+      /**
+       * Steps 4-9 on the fixed session: Daily ON, S4 ON, one prompt, one result dialog. The caller has
+       * already acquired the exclusion locks flagged in `owns`; they are released here, and only those.
+       */
+      const launchOnFixedSession = async (
+        sessionID: string,
+        directory: string,
+        target: string,
+        owns: Readonly<{ daily: boolean; s4: boolean }>,
+      ): Promise<void> => {
+        let report: string;
+        try {
+          let daily: StepOutcome;
+          try {
+            const raw = await ctx.client
+              .rpc(ADVISORY_RPC_DEFINITION)
+              .execute(
+                { command: "justice-on", sessionID, directory },
+                { signal: AbortSignal.timeout(RPC_TIMEOUT_MS), location: { directory } },
+              );
+            daily = stepOutcomeOf(parseAdvisoryRpcResponse(raw));
+          } catch {
+            daily = "UNKNOWN";
+          }
+          if (disposed) return;
+          let s4: StepOutcome;
+          const s4Request = parseS4RpcRequest({ command: "justice-s4-on", sessionID, directory });
+          if (s4Request === null) {
+            s4 = "NOT_ESTABLISHED";
+          } else {
+            s4ViewToken += 1;
+            try {
+              const raw = await ctx.client
+                .rpc(S4_RPC_DEFINITION)
+                .execute(s4Request, {
+                  signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+                  location: { directory: s4Request.directory },
+                });
+              s4 = stepOutcomeOf(parseS4RpcResponse(raw));
+            } catch {
+              s4 = "UNKNOWN";
+            }
+          }
+          if (disposed) return;
+          let send: SendOutcome;
+          if (!expectedLaunchState(sessionID, directory)) {
+            send = { kind: "NOT_SENT_STATE_CHANGED" };
+          } else {
+            const session = ctx.client.session;
+            if (session === undefined || typeof session.prompt !== "function") {
+              send = { kind: "FAILED", tag: "PROMPT_UNAVAILABLE" };
+            } else {
+              // Exactly one call: there is no retry path and no other route (never `session.command`).
+              try {
+                await session.prompt(
+                  { sessionID, text: target, skills: [{ id: WORKFLOW_LAUNCH_SKILL_ID }] },
+                  { signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS) },
+                );
+                send = { kind: "SENT" };
+              } catch (error) {
+                const classified = classifyPromptError(error);
+                send = classified.kind === "FAILED" ? { kind: "FAILED", tag: classified.tag } : { kind: "UNKNOWN" };
+              }
+            }
+          }
+          if (disposed) return;
+          report = renderLaunchReport({ sessionID, daily, s4, send });
+        } finally {
+          if (owns.daily) inFlight.delete(sessionID);
+          if (owns.s4) s4InFlight.delete(sessionID);
+        }
+        if (!disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, report, () => !disposed, report);
+      };
+
+      const homeLaunchRejection = (opened: Exclude<HomeOpenResult, { kind: "OPENED" }>): string | null => {
+        const prefix = "Justice: /justice-run did not send anything.";
+        const left = "it was left untouched (no ON, no send).";
+        switch (opened.kind) {
+          case "CREATE_FAILED":
+            return `${prefix} Creating an empty session failed; whether a session was created is unknown.`;
+          case "UNIDENTIFIED":
+            return `${prefix} The created session could not be identified (left untouched).`;
+          case "LOCATION_MISMATCH":
+            return `${prefix} Session ${opened.sessionID} was created but its location does not match the current location; ${left}`;
+          case "MOVED":
+            return `${prefix} Session ${opened.sessionID} was created but the screen or location changed meanwhile; ${left}`;
+          case "BUSY":
+            return `${prefix} Session ${opened.sessionID} was created but a Justice command is already running for it; ${left}`;
+          case "NAVIGATE_FAILED":
+            return `${prefix} Session ${opened.sessionID} was created but navigation failed; ${left}`;
+          case "DISPOSED":
+            return null;
+        }
+      };
+
+      /** Home: create + navigate (both locks claimed before navigation), then the shared steps 4-9. */
+      const launchFromHome = async (directory: string, target: string): Promise<void> => {
+        if (inFlight.has(HOME_ON_KEY)) {
+          toast(BUSY_TEXT, "warning");
+          return;
+        }
+        inFlight.add(HOME_ON_KEY);
+        try {
+          const opened = await openHomeSession(directory, { s4: true });
+          if (opened.kind !== "OPENED") {
+            const text = homeLaunchRejection(opened);
+            if (text !== null && !disposed) await showPagedDialog(WORKFLOW_LAUNCH_TITLE, text, () => !disposed, text);
+            return;
+          }
+          // Both locks for the created session are held by this invocation; steps 4-9 release them.
+          await launchOnFixedSession(opened.sessionID, directory, target, { daily: true, s4: true });
+        } finally {
+          inFlight.delete(HOME_ON_KEY);
+        }
+      };
+
+      const runLaunch = async (input?: string): Promise<void> => {
+        try {
+          // 1. Validate before reading the route, creating a session or calling any RPC.
+          const validated = validateLaunchTarget(input);
+          if (!validated.ok) {
+            await showPagedDialog(
+              WORKFLOW_LAUNCH_TITLE,
+              renderTargetRejection(validated.reason),
+              () => !disposed,
+              renderTargetRejection(validated.reason),
+            );
+            return;
+          }
+          const target = validated.target;
+          const route = ctx.ui.router.current();
+          const directory = ctx.location?.directory;
+          if (typeof directory !== "string" || directory.length === 0) {
+            await showPagedDialog(WORKFLOW_LAUNCH_TITLE, ADVISORY_RPC_UNAVAILABLE_TEXT, () => !disposed, ADVISORY_RPC_UNAVAILABLE_TEXT);
+            return;
+          }
+          if (route.type === "home") {
+            await launchFromHome(directory, target);
+            return;
+          }
+          const sessionID = route.type === "session" ? route.sessionID : undefined;
+          if (typeof sessionID !== "string" || !SESSION_ID_RE.test(sessionID)) {
+            toast(NO_SESSION_TEXT, "warning");
+            return;
+          }
+          if (inFlight.has(sessionID) || s4InFlight.has(sessionID)) {
+            toast(BUSY_TEXT, "warning");
+            return;
+          }
+          inFlight.add(sessionID);
+          s4InFlight.add(sessionID);
+          await launchOnFixedSession(sessionID, directory, target, { daily: true, s4: true });
+        } catch {
+          /* fail-open: a launcher failure must never reach the Host */
+        }
+      };
+
       ctx.keymap.layer(() => ({
         // `global` is required: the default `base` mode did not offer the slash commands (checked on Host 2.3.2).
         mode: "global",
@@ -577,6 +811,26 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
         }));
       } catch {
         /* fail-open: S4 commands are unavailable, Daily commands are unaffected */
+      }
+
+      // A third layer for the launcher; no palette entry because it is useless without an argument.
+      try {
+        ctx.keymap.layer(() => ({
+          mode: "global",
+          commands: [
+            {
+              id: `justice.launcher.${WORKFLOW_LAUNCH_COMMAND}`,
+              title: "Justice: Run workflow (brainstorming)",
+              description:
+                "Turn Daily Advisory and S4 ON, then start brainstorming once with the given one-line target (advisory only)",
+              group: "Justice",
+              slash: { name: WORKFLOW_LAUNCH_COMMAND, arguments: true as const },
+              run: (input?: string): Promise<void> => runLaunch(input),
+            },
+          ],
+        }));
+      } catch {
+        /* fail-open: the launcher is unavailable, Daily and S4 commands are unaffected */
       }
 
       return (): void => {
