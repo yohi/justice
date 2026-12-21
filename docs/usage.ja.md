@@ -50,7 +50,7 @@ Native First / Superpowers Firstを原則とし、Hostの実行機能を重複�
 ```
 
    親Agentに設定済みの名前付きRequestを参照するよう指示します。`/justice-model` で有効構成を確認できますが、Draftや推薦はNative設定への適用ではありません。
-   手順2〜4の代わりに、`/justice-run` で開始作業を1コマンドにまとめられます。対象Sessionで Daily Advisory、続いてS4を有効にし、`brainstorming` Skillを起動するPromptを1回だけ送ります。
+   `/justice-run` は任意の起動補助であり、手順2〜4の代替ではありません。Daily Advisory ON、続いてS4 ONを試み、どちらかが成立しなくても結果を示して続行します。その後、`brainstorming` Skillを添付した対象Promptを最大1回送ります。DailyがREADYかは確認しないため、必要な場合は `/justice-status` で確認してください。名前付きRequestの選択・利用や、その後の計画・後続作業も代替しません。該当する以下の手順を続けてください。
 
 ```text
 /justice-run <1行の対象>

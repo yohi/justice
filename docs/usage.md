@@ -47,7 +47,7 @@ These are process choices, not plugin modes. High-risk work does not authorize S
 ```
 
    Ask the parent agent to reference configured named Requests. Use `/justice-model` to inspect the effective configuration; do not treat a draft or a recommendation as applied native configuration.
-   As an alternative to steps 2-4, `/justice-run` does the start-up in one command: it turns Daily Advisory and then S4 ON for the target session and sends exactly one prompt that starts the `brainstorming` skill.
+   `/justice-run` is an optional launch helper, not a replacement for the workflow in steps 2-4. It attempts Daily Advisory ON and then S4 ON; if either is not established, it reports that and continues. It then sends at most one target prompt with the `brainstorming` skill attached. It does not confirm Daily READY (check `/justice-status` when required), select or invoke a named Request, or carry out the remaining planning and follow-on work. Continue with the applicable steps below.
 
 ```text
 /justice-run <one-line target>
