@@ -19,6 +19,9 @@ describe("validateLaunchTarget", () => {
     expect(validateLaunchTarget("")).toEqual({ ok: false, reason: "EMPTY" });
     expect(validateLaunchTarget(undefined)).toEqual({ ok: false, reason: "EMPTY" });
   });
+  it("trims only U+0020 at the edges", () => {
+    expect(validateLaunchTarget(" \u00a0target\u00a0 ")).toEqual({ ok: true, target: "\u00a0target\u00a0" });
+  });
   it.each(["a\nb", "a\rb", "a\r\nb", "a\n", "\na", "a\u0085b", "a\u2028b", "a\u2029b"])(
     "rejects every line-break form as MULTILINE: %j",
     (s) => {

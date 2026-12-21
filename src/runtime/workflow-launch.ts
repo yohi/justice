@@ -29,7 +29,10 @@ function hasControlCharacter(text: string): boolean {
 export function validateLaunchTarget(raw: unknown): LaunchTargetResult {
   if (typeof raw !== "string") return { ok: false, reason: "EMPTY" };
   if (LINE_BREAK_RE.test(raw)) return { ok: false, reason: "MULTILINE" };
-  const target = raw.replace(/^ +/u, "").replace(/ +$/u, "");
+  const leadingTrimmed = raw.replace(/^ +/u, "");
+  let end = leadingTrimmed.length;
+  while (end > 0 && leadingTrimmed.charCodeAt(end - 1) === 0x20) end -= 1;
+  const target = leadingTrimmed.slice(0, end);
   if (target.length === 0) return { ok: false, reason: "EMPTY" };
   if (hasControlCharacter(target)) return { ok: false, reason: "CONTROL_CHAR" };
   if ([...target].length > WORKFLOW_LAUNCH_TARGET_MAX) return { ok: false, reason: "TOO_LONG" };
