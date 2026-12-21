@@ -461,17 +461,17 @@ it("releases exactly the acquired locks when navigation fails", ...);
       {
         "schemaVersion": 1,
         "modelAliases": { "main": { "model": "MOCK" } },
-        "agents": { "build": { "model": "@main", "categories": ["implementation"] } },
-        "categories": { "implementation": { "model": "@main", "agent": "build" } },
+        "agents": { "general": { "model": "@main", "categories": ["implementation"] } },
+        "categories": { "implementation": { "model": "@main", "agent": "general" } },
         "requests": { "implementer": { "category": "implementation" } },
         "policy": {
           "models": { "MOCK": { "billingRef": "acceptance-dummy", "availability": "AVAILABLE" } },
-          "agents": { "build": { "models": ["MOCK"], "categories": ["implementation"] } }
+          "agents": { "general": { "models": ["MOCK"], "categories": ["implementation"] } }
         }
       }
       ```
 
-    - `build` is the native agent of the isolated Host. The file contains no credential.
+    - `general` is a native agent of the isolated Host with `mode: subagent`. S4 admits only agents whose mode is `subagent` or `all` (`nativeSnapshotFromLists`, `src/runtime/s4-model-config/service.ts`); `build` is `primary` and yields `CONFIG_INVALID`. Confirm in the isolated Host's agent list that the chosen agent exists with such a mode (Owner decision, 2026-12-21). The file contains no credential.
   - **S4 pre-check.** In a scratch session, before any `/justice-run`, `/justice-s4-on` must return `OK`. If it does not, mark A1 BLOCKED (S4 prerequisite), not FAIL, and record the outcome kind. Do not edit the configuration beyond the `MOCK` substitution in order to pass the check; return to the Owner instead. The pre-check judges only the environment. A1 judges the product.
   - No real credential, LLM or user configuration.
   - If any prerequisite is missing, mark every Step 4 item BLOCKED with the reason and go to Step 5.
