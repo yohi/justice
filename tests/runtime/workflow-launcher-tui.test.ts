@@ -50,6 +50,7 @@ function launcherHarness(
     noNavigate?: boolean;
     onNavigate?: (sessionID: string) => void;
     noPrompt?: boolean;
+    confirm?: () => Promise<boolean>;
   } = {},
 ) {
   const layers: Layer[] = [];
@@ -122,7 +123,7 @@ function launcherHarness(
       toast: { show: (o: { title?: string; message: string; variant?: string }) => void toasts.push(o) },
       dialog: {
         alert: async (o: { title: string; message: string }): Promise<void> => void dialogs.push(o),
-        confirm: async (): Promise<boolean> => true,
+        confirm: async (): Promise<boolean> => opts.confirm?.() ?? true,
         set: (): void => undefined,
       },
     },
@@ -158,6 +159,32 @@ function launcherHarness(
 }
 
 describe("/justice-run in an existing session", () => {
+  it("invalidates an earlier paged S4 STATUS view when launcher S4 ON starts", async () => {
+    const confirmation = deferred<boolean>();
+    let confirmationCount = 0;
+    const h = launcherHarness({
+      s4: async (input) =>
+        (input as { command: string }).command === "justice-s4-status"
+          ? { outcome: "OK", text: "status ".repeat(1000) }
+          : OK,
+      confirm: async () => {
+        confirmationCount += 1;
+        return confirmation.promise;
+      },
+    });
+    h.setup();
+
+    const status = h.command("justice-s4-status").run();
+    await tick();
+    expect(confirmationCount).toBe(1);
+
+    await h.command("justice-run").run("start work");
+    confirmation.resolve(true);
+    await status;
+
+    expect(confirmationCount).toBe(1);
+  });
+
   it("registers justice-run with arguments, in its own global layer, without a palette entry", async () => {
     const h = launcherHarness();
     h.setup();

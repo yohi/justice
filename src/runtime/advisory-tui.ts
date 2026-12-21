@@ -650,6 +650,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           if (s4Request === null) {
             s4 = "NOT_ESTABLISHED";
           } else {
+            s4ViewToken += 1;
             try {
               const raw = await ctx.client
                 .rpc(S4_RPC_DEFINITION)
