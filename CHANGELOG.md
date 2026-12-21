@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## [6.12.0](https://github.com/yohi/justice/compare/v6.11.0...v6.12.0) (2026-12-21)
+
+
+### Features
+
+* /justice-run の対象検証と結果表示の語彙を追加 ([31c9931](https://github.com/yohi/justice/commit/31c993119e48539a5b6f888cf4b0f883468de953))
+* Homeから/justice-runでセッション作成後にbrainstormingを1回起動 ([401aedd](https://github.com/yohi/justice/commit/401aedd1f6a985e3602293b7c0f68750badd2984))
+* Workflow Launcher G1（/justice-run）を追加 ([61459d1](https://github.com/yohi/justice/commit/61459d1aa8aa760c3e08b17344698d715206fbf4))
+* セッション内から/justice-runでbrainstormingを1回起動 ([e7bfa0e](https://github.com/yohi/justice/commit/e7bfa0e90dc8be15c217319e2483acd3166d3165))
+
+
+### Bug Fixes
+
+* /justice-run のlint指摘と登録テストの期待値を修正 ([bd2a28d](https://github.com/yohi/justice/commit/bd2a28d3be01be57261a5425b66caa5c4a689a45))
+* ランチャーS4開始時に古い状態表示を無効化 ([01e2cfc](https://github.com/yohi/justice/commit/01e2cfc65d1072ee27ac8c73b76f1c5e15809d90))
+* 起動対象末尾の空白を一度だけ走査 ([93555ae](https://github.com/yohi/justice/commit/93555aeb00670979d4f4f83499f92b878a1ed1c9))
+
 ## [6.11.0](https://github.com/yohi/justice/compare/v6.10.0...v6.11.0) (2026-12-19)
 
 
