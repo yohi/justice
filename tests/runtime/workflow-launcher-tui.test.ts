@@ -46,6 +46,8 @@ function launcherHarness(
     prompt?: (input: PromptInput, options?: PromptOptions) => Promise<unknown>;
     create?: (input: unknown) => Promise<unknown>;
     navigateError?: boolean;
+    noCreate?: boolean;
+    noNavigate?: boolean;
     onNavigate?: (sessionID: string) => void;
     noPrompt?: boolean;
   } = {},
@@ -86,7 +88,10 @@ function launcherHarness(
     throw new Error(`unexpected rpc ${def.id}`);
   };
   const session = new Proxy(
-    opts.noPrompt === true ? { create } : { create, prompt },
+    {
+      ...(opts.noCreate === true ? {} : { create }),
+      ...(opts.noPrompt === true ? {} : { prompt }),
+    },
     {
       get(target, prop) {
         sessionAccessed.push(String(prop));
@@ -110,7 +115,10 @@ function launcherHarness(
     client,
     keymap: { layer: (factory: () => Layer): void => void layers.push(factory()) },
     ui: {
-      router: { navigate, current: () => route },
+      router: {
+        ...(opts.noNavigate === true ? {} : { navigate }),
+        current: () => route,
+      },
       toast: { show: (o: { title?: string; message: string; variant?: string }) => void toasts.push(o) },
       dialog: {
         alert: async (o: { title: string; message: string }): Promise<void> => void dialogs.push(o),
@@ -206,6 +214,25 @@ describe("/justice-run in an existing session", () => {
     expect(h.dialogs[0]?.message).toContain("(reason: EMPTY)");
   });
 
+  it("does not create or send when the current route is not a session or Home", async () => {
+    const h = launcherHarness({ route: { type: "other" } });
+    h.setup();
+    await h.command("justice-run").run("target");
+    expect(h.order).toEqual([]);
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.toasts.at(-1)?.message).toContain("no session is selected");
+  });
+
+  it("does not create or send when no worktree directory is available", async () => {
+    const h = launcherHarness({ location: { directory: undefined } });
+    h.setup();
+    await h.command("justice-run").run("target");
+    expect(h.order).toEqual([]);
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs).toHaveLength(1);
+    expect(h.dialogs[0]?.message).toContain("Justice Daily Advisory: UNAVAILABLE");
+  });
+
   it("sends nothing when the user moved to another session before sending", async () => {
     const s4 = deferred<unknown>();
     const h = launcherHarness({ s4: () => s4.promise });
@@ -264,6 +291,20 @@ describe("/justice-run in an existing session", () => {
     await h2.command("justice-run").run("t");
     expect(h2.prompt).toHaveBeenCalledTimes(1);
     expect(h2.dialogs.at(-1)?.message).toContain("Daily Advisory ON: not established (continued)");
+  });
+
+  it("continues to send when the Daily RPC throws and reports its state as unknown", async () => {
+    const h = launcherHarness({
+      daily: async () => {
+        throw new Error("daily transport failure");
+      },
+    });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.dialogs.at(-1)?.message).toContain("Daily Advisory ON: unknown, not confirmed (continued)");
+    expect(h.dialogs.at(-1)?.message).toContain(SENT_LINE);
+    expect(h.dialogs.at(-1)?.message).not.toContain("daily transport failure");
   });
 
   it("reports a typed Host error as send failed and never retries or uses session.command", async () => {
@@ -372,6 +413,22 @@ describe("/justice-run in an existing session", () => {
     expect(h.toasts).toEqual([]);
   });
 
+  it("does not send after dispose while the S4 RPC is pending, and shows nothing", async () => {
+    const s4 = deferred<unknown>();
+    const h = launcherHarness({ s4: () => s4.promise });
+    const dispose = h.setup();
+    const p = h.command("justice-run").run("t");
+    await tick();
+    expect(h.daily).toHaveBeenCalledTimes(1);
+    expect(h.s4).toHaveBeenCalledTimes(1);
+    dispose();
+    s4.resolve(OK);
+    await p;
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs).toEqual([]);
+    expect(h.toasts).toEqual([]);
+  });
+
   it("shows nothing and never resends when disposed while the prompt is pending", async () => {
     const prompt = deferred<unknown>();
     const h = launcherHarness({ prompt: () => prompt.promise });
@@ -443,6 +500,16 @@ describe("/justice-run from Home", () => {
     );
   });
 
+  it("reports unavailable session creation without navigating or sending", async () => {
+    const h = launcherHarness({ route: home, noCreate: true });
+    h.setup();
+    await h.command("justice-run").run("target");
+    expect(h.order).toEqual([]);
+    expect(h.daily).not.toHaveBeenCalled();
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs[0]?.message).toContain("Creating an empty session failed");
+  });
+
   it("sends nothing when the created session cannot be identified or has another location", async () => {
     const h = launcherHarness({ route: home, create: async () => ({ id: "bad id!" }) });
     h.setup();
@@ -473,6 +540,16 @@ describe("/justice-run from Home", () => {
     );
   });
 
+  it("reports unavailable navigation without turning ON or sending", async () => {
+    const h = launcherHarness({ route: home, noNavigate: true });
+    h.setup();
+    await h.command("justice-run").run("target");
+    expect(h.order).toEqual(["create"]);
+    expect(h.daily).not.toHaveBeenCalled();
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs[0]?.message).toContain("navigation failed");
+  });
+
   it("sends nothing when the screen changed during creation", async () => {
     const create = deferred<unknown>();
     const h = launcherHarness({ route: home, create: () => create.promise });
@@ -486,6 +563,38 @@ describe("/justice-run from Home", () => {
     expect(h.prompt).not.toHaveBeenCalled();
     expect(h.order).toEqual(["create"]);
     expect(h.dialogs[0]?.message).toContain("the screen or location changed meanwhile");
+  });
+
+  it("sends nothing when the worktree location changed during creation", async () => {
+    const create = deferred<unknown>();
+    const h = launcherHarness({ route: home, create: () => create.promise });
+    h.setup();
+    const p = h.command("justice-run").run("target");
+    await tick();
+    h.setLocation({ directory: "/work/other-worktree" });
+    create.resolve({ id: NEW_SID, location: { directory: DIR } });
+    await p;
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.order).toEqual(["create"]);
+    expect(h.dialogs[0]?.message).toContain("the screen or location changed meanwhile");
+  });
+
+  it("shows nothing and sends nothing when disposed while creating the Home session", async () => {
+    const create = deferred<unknown>();
+    const h = launcherHarness({ route: home, create: () => create.promise });
+    const dispose = h.setup();
+    const p = h.command("justice-run").run("target");
+    await tick();
+    dispose();
+    create.resolve({ id: NEW_SID, location: { directory: DIR } });
+    await p;
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.daily).not.toHaveBeenCalled();
+    expect(h.s4).not.toHaveBeenCalled();
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs).toEqual([]);
+    expect(h.toasts).toEqual([]);
   });
 
   it("sends nothing when the user left the created session before sending", async () => {
@@ -540,6 +649,59 @@ describe("/justice-run from Home", () => {
     expect(h.create).toHaveBeenCalledTimes(1);
     create.resolve({ id: NEW_SID, location: { directory: DIR } });
     await p;
+  });
+
+  it("blocks a second Home launch while the first owns the Home key", async () => {
+    const create = deferred<unknown>();
+    const h = launcherHarness({ route: home, create: () => create.promise });
+    h.setup();
+    const p = h.command("justice-run").run("first");
+    await tick();
+    await h.command("justice-run").run("second");
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(h.toasts.at(-1)?.message).toBe(BUSY_TEXT);
+    create.resolve({ id: NEW_SID, location: { directory: DIR } });
+    await p;
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.prompt.mock.calls[0]?.[0].text).toBe("first");
+  });
+
+  it("does not claim a created session while another command already holds its S4 lock", async () => {
+    const s4 = deferred<unknown>();
+    const h = launcherHarness({
+      route: { type: "session", sessionID: NEW_SID },
+      s4: () => s4.promise,
+      create: async () => ({ id: NEW_SID, location: { directory: DIR } }),
+    });
+    h.setup();
+    const pendingS4 = h.command("justice-s4-on").run();
+    await tick();
+    h.setRoute(home);
+    await h.command("justice-run").run("target");
+    expect(h.order).toEqual(["s4", "create"]);
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.dialogs.at(-1)?.message).toContain("Justice command is already running");
+    s4.resolve(OK);
+    await pendingS4;
+  });
+
+  it("does not let Home /justice-on claim a session already locked by a Daily command", async () => {
+    const daily = deferred<unknown>();
+    const h = launcherHarness({
+      route: { type: "session", sessionID: NEW_SID },
+      daily: () => daily.promise,
+      create: async () => ({ id: NEW_SID, location: { directory: DIR } }),
+    });
+    h.setup();
+    const pendingDaily = h.command("justice-on").run();
+    await tick();
+    h.setRoute(home);
+    await h.command("justice-on").run();
+    expect(h.order).toEqual(["daily", "create"]);
+    expect(h.daily).toHaveBeenCalledTimes(1);
+    expect(h.toasts.at(-1)?.message).toContain("already running");
+    daily.resolve(OK);
+    await pendingDaily;
   });
 
   it("holds the created session in both exclusion sets until the send settles", async () => {
