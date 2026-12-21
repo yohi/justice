@@ -163,7 +163,7 @@ describe("registration", () => {
     const baseline = createTuiHarness({ server: server() });
     createAdvisoryTuiPlugin().setup(baseline.ctx as never);
     const existing = baseline.commands.map((c) => c.slash?.name).sort();
-    expect(existing).toHaveLength(11);
+    expect(existing).toHaveLength(14);
     expect(slash.filter((n) => n !== "justice-model").sort()).toEqual(existing);
     expect(typeof dispose).toBe("function");
     dispose();
@@ -179,7 +179,7 @@ describe("registration", () => {
       (real as (f: unknown) => void)(factory);
     };
     expect(() => JusticeV2TuiPlugin.setup(h.ctx as never)).not.toThrow();
-    expect(h.commands.filter((c) => c.slash !== undefined)).toHaveLength(11);
+    expect(h.commands.filter((c) => c.slash !== undefined)).toHaveLength(14);
   });
 });
 

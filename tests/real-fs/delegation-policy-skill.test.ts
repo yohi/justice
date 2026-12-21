@@ -28,6 +28,13 @@ describe("justice-delegation-policy SKILL.md", () => {
     "do not silently omit",
     "ask the owner",
     "Omit `model` only when the owner allowed it",
+    "Omitting `model` from a Native `subagent` call is not consent",
+    "S4 Subagent Routing ON for the current parent Session",
+    "one valid `[justice:<Request ID>] ` marker",
+    "the effective Native Agent configuration specifies a model",
+    "The marker is a Request lookup key, not authorization",
+    "real-LLM instruction adherence and usefulness are not guaranteed",
+    "Mock Provider success is wiring evidence only",
     "re-delegation",
     "not an enforced permission",
   ])("contains %s", (phrase) => {

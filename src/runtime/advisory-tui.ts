@@ -34,7 +34,7 @@ import {
   type StepOutcome,
 } from "./workflow-launch";
 import {
-  S4_COMMAND_NAMES,
+  S4_ALL_COMMAND_NAMES,
   S4_RPC_DEFINITION,
   parseS4RpcRequest,
   parseS4RpcResponse,
@@ -224,6 +224,21 @@ const S4_COMMANDS: Readonly<
   "justice-s4-status": {
     title: "Justice: S4 Status (snapshot)",
     description: "Show a point-in-time snapshot of Justice S4 advisory for this session (read-only)",
+    mutation: false,
+  },
+  "justice-s4-routing-on": {
+    title: "Justice: S4 Subagent Routing ON",
+    description: "Opt in to automatic S4 model completion for eligible Native subagent calls in this session",
+    mutation: true,
+  },
+  "justice-s4-routing-off": {
+    title: "Justice: S4 Subagent Routing OFF",
+    description: "Opt out of automatic S4 model completion for Native subagent calls in this session",
+    mutation: true,
+  },
+  "justice-s4-routing-status": {
+    title: "Justice: S4 Subagent Routing Status",
+    description: "Show independent session-scoped S4 Subagent Routing opt-in state and Request ID marker guidance",
     mutation: false,
   },
 };
@@ -557,7 +572,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
             return;
           }
           const directory = ctx.location?.directory;
-          const request = parseS4RpcRequest({ command: name, sessionID, directory });
+    const request = parseS4RpcRequest({ command: name, sessionID, directory });
           if (request === null) {
             toast(S4_UNAVAILABLE_TEXT, "warning");
             return;
@@ -796,7 +811,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
       try {
         ctx.keymap.layer(() => ({
           mode: "global",
-          commands: S4_COMMAND_NAMES.map((name) => {
+          commands: S4_ALL_COMMAND_NAMES.map((name) => {
             const spec = S4_COMMANDS[name];
             return {
               id: `justice.s4.${name}`,

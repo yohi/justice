@@ -75,6 +75,42 @@ const base: S4MultiInput["base"] = {
 const models = (entries: Array<[string, S4NativeModel]>): ReadonlyMap<string, S4NativeModel> => new Map(entries);
 
 describe("S4 advisory status snapshot", () => {
+  it("projects active structured Request resolutions without billing references or display parsing", () => {
+    const service = createS4Advisory();
+    const activeInput: S4MultiInput = {
+      base,
+      requests: [
+        { id: "impl", category: "impl" },
+        { id: "review", category: "review" },
+      ],
+      nativeModels: models([["coder", { provider: "fixture", model: "model-a" }]]),
+    };
+    expect(service.onMulti("s1", "workspace", activeInput)).toBe(true);
+
+    const projection = service.routingProjection("s1", "workspace");
+
+    expect(projection).toEqual({
+      state: "ACTIVE",
+      sessionID: "s1",
+      directory: "workspace",
+      entries: [
+        { requestID: "impl", nativeAgent: "coder", state: "CANDIDATE_ONLY", candidate: { provider: "fixture", model: "model-a" } },
+        { requestID: "review", nativeAgent: "reviewer", state: "CANDIDATE_ONLY", candidate: { provider: "fixture", model: "model-b", variant: "high" } },
+      ],
+    });
+    expect(Object.isFrozen(projection)).toBe(true);
+    expect(Object.isFrozen(projection.entries)).toBe(true);
+    expect(JSON.stringify(projection)).not.toContain("secret-budget");
+  });
+
+  it("returns fail-closed routing states for off, unsupported, and mismatched snapshots", () => {
+    const service = createS4Advisory();
+    expect(service.routingProjection("s1", "workspace")).toEqual({ state: "OFF" });
+    service.on("s1", "workspace", config);
+    expect(service.routingProjection("s1", "workspace")).toEqual({ state: "UNAVAILABLE" });
+    expect(service.routingProjection("s1", "elsewhere")).toEqual({ state: "UNAVAILABLE" });
+  });
+
   it("status_all_entries_even_when_guidance_omits", () => {
     const longId = (prefix: string, i: number): string => `${prefix}${String(i).padStart(2, "0")}`.padEnd(256, "x");
     const longCategories = Array.from({ length: 14 }, (_, i) => longId("c", i));

@@ -180,13 +180,22 @@ describe("Justice TUI plugin", () => {
     expect(titleOf("justice-review-raw")).toBe("Justice: Review raw (Project All, machine JSON, no descriptions)");
   });
 
-  it("adds the three S4 commands in a separate global layer and leaves the seven Daily commands untouched", async () => {
+  it("adds the S4 and Routing commands in a separate global layer and leaves the seven Daily commands untouched", async () => {
     const h = harness();
     await h.setup();
     expect(h.layers).toHaveLength(3);
     const names = h.layers.flatMap((l) => (l.commands ?? []).map((c) => c.slash?.name));
     expect(names.sort()).toEqual(
-      [...ADVISORY_COMMAND_NAMES, "justice-s4-on", "justice-s4-off", "justice-s4-status", "justice-run"].sort(),
+      [
+        ...ADVISORY_COMMAND_NAMES,
+        "justice-s4-on",
+        "justice-s4-off",
+        "justice-s4-status",
+        "justice-s4-routing-on",
+        "justice-s4-routing-off",
+        "justice-s4-routing-status",
+        "justice-run",
+      ].sort(),
     );
     for (const l of h.layers) expect(l.mode).toBe("global");
     expect((h.layer()?.commands ?? []).map((c) => c.id)).toEqual(

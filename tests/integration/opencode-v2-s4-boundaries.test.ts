@@ -22,6 +22,14 @@ const config = {
 };
 
 type Event = { sessionID: string; system: Array<{ type: string; text: string }> };
+type NativeToolEvent = {
+  tool: string;
+  sessionID: string;
+  agent: string;
+  messageID: string;
+  id: string;
+  input: unknown;
+};
 type Command = (input: { sessionID: string }) => Promise<void>;
 type Response = { outcome: string; text: string };
 async function harness(options: {
@@ -34,6 +42,7 @@ async function harness(options: {
   workspaceID?: string;
 } = {}): Promise<{
   commands: Map<string, Command>;
+  runTool(event: NativeToolEvent): Promise<unknown>;
   guidance(id: string): Promise<string>;
   dailyStatus(id: string): Promise<string>;
   dispose(): Promise<void>;
@@ -44,14 +53,18 @@ async function harness(options: {
 }> {
   const commands = new Map<string, Command>();
   let hook: ((event: Event) => Promise<void>) | undefined;
+  const toolHooks: Array<(event: NativeToolEvent) => Promise<void>> = [];
   const rpcs = new Map<string, (input: unknown) => Promise<Response>>();
   const handle = { dispose: async (): Promise<void> => undefined };
   const context = {
     location: { directory: "/fixture", project: { id: "project" }, ...(options.workspaceID ? { workspaceID: options.workspaceID } : {}) },
     options: { s4: options.config ?? config },
-    tool: {
-      transform: async (): Promise<typeof handle> => handle,
-      hook: async (): Promise<typeof handle> => handle,
+      tool: {
+        transform: async (): Promise<typeof handle> => handle,
+        hook: async (_name: string, callback: (event: NativeToolEvent) => Promise<void>): Promise<typeof handle> => {
+          toolHooks.push(callback);
+          return handle;
+        },
     },
     rpc: {
       register: async (definition: { id: string }, handlers: { execute: (input: unknown) => Promise<Response> }): Promise<typeof handle> => {
@@ -76,6 +89,10 @@ async function harness(options: {
   }).setup(context as never);
   return {
     commands,
+    runTool: async (event: NativeToolEvent): Promise<unknown> => {
+      for (const callback of toolHooks) await callback(event);
+      return event.input;
+    },
     guidance: async (sessionID): Promise<string> => {
       const event: Event = { sessionID, system: [] };
       await hook?.(event);
@@ -133,6 +150,130 @@ describe("S4 plugin request and lifecycle boundaries", () => {
     const h = await harness({ config: input });
     await h.s4("justice-s4-on", "parent");
     expect(await h.guidance("parent")).toContain("CANDIDATE_ONLY");
+    await h.dispose();
+  });
+
+  it("keeps Native input byte-for-byte unchanged with Routing OFF even while S4 is ON", async () => {
+    const h = await harness();
+    await h.s4("justice-s4-on", "parent");
+    const input = { agent: "worker", description: "[justice:default] Review", prompt: "private prompt", nested: { preserve: true } };
+
+    await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-1", id: "tool-1", input });
+
+    expect(input).toEqual({ agent: "worker", description: "[justice:default] Review", prompt: "private prompt", nested: { preserve: true } });
+    await h.dispose();
+  });
+
+  it("keeps Native input unchanged with Routing ON when the active S4 snapshot is OFF", async () => {
+    const h = await harness();
+    await h.s4("justice-s4-routing-on", "parent");
+    const input = { agent: "worker", description: "[justice:default] Review", prompt: "private prompt", nested: { preserve: true } };
+
+    await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-2", id: "tool-2", input });
+
+    expect(input).toEqual({ agent: "worker", description: "[justice:default] Review", prompt: "private prompt", nested: { preserve: true } });
+    await h.dispose();
+  });
+
+  it("applies only the active structured Request candidate to a new Native child", async () => {
+    const h = await harness();
+    await h.s4("justice-s4-on", "parent");
+    await h.s4("justice-s4-routing-on", "parent");
+    const input = { agent: "worker", description: "[justice:default] Review this", prompt: "private prompt", nested: { preserve: true } };
+
+    await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-3", id: "tool-3", input });
+
+    expect(input).toEqual({
+      agent: "worker",
+      description: "Review this",
+      prompt: "private prompt",
+      nested: { preserve: true },
+      model: { providerID: "fixture", modelID: "model" },
+    });
+    await h.dispose();
+  });
+
+  it("preserves a configured Native Agent model even with a matching Request marker", async () => {
+    const h = await harness({
+      agentList: async (): Promise<unknown> => ({
+        location: { directory: "/fixture" },
+        data: [{ id: "worker", mode: "subagent", model: { providerID: "native", id: "default" } }],
+      }),
+    });
+    await h.s4("justice-s4-on", "parent");
+    await h.s4("justice-s4-routing-on", "parent");
+    const input = { agent: "worker", description: "[justice:default] Review", prompt: "private prompt" };
+
+    await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-4", id: "tool-4", input });
+
+    expect(input).toEqual({ agent: "worker", description: "[justice:default] Review", prompt: "private prompt" });
+    await h.dispose();
+  });
+
+  it("leaves Native input untouched when the effective Agent configuration read fails", async () => {
+    let listCalls = 0;
+    const h = await harness({
+      agentList: async (): Promise<unknown> => {
+        listCalls++;
+        if (listCalls > 1) throw new Error("private host failure");
+        return { location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] };
+      },
+    });
+    await h.s4("justice-s4-on", "parent");
+    await h.s4("justice-s4-routing-on", "parent");
+    const input = { agent: "worker", description: "[justice:default] Review", prompt: "private prompt" };
+
+    await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-error", id: "tool-error", input });
+
+    expect(input).toEqual({ agent: "worker", description: "[justice:default] Review", prompt: "private prompt" });
+    await h.dispose();
+  });
+
+  it("does not alter non-subagent tool input", async () => {
+    const h = await harness();
+    await h.s4("justice-s4-on", "parent");
+    await h.s4("justice-s4-routing-on", "parent");
+    const input = { agent: "worker", description: "[justice:default] Review", prompt: "private prompt" };
+
+    await h.runTool({ tool: "other-tool", sessionID: "parent", agent: "parent-agent", messageID: "message-other", id: "tool-other", input });
+
+    expect(input).toEqual({ agent: "worker", description: "[justice:default] Review", prompt: "private prompt" });
+    await h.dispose();
+  });
+
+  it.each([
+    ["existing child", { agent: "worker", sessionID: "child" }],
+    ["malformed child identity", { agent: "worker", sessionID: null }],
+    ["explicit model", { agent: "worker", model: { providerID: "explicit", modelID: "chosen" } }],
+    ["unknown Request", { agent: "worker", description: "[justice:missing] Review" }],
+    ["mismatched Agent", { agent: "other", description: "[justice:default] Review" }],
+  ])("preserves Native input for %s", async (_case, fields) => {
+    const h = await harness();
+    await h.s4("justice-s4-on", "parent");
+    await h.s4("justice-s4-routing-on", "parent");
+    const input = { ...fields, description: fields.description ?? "[justice:default] Review", prompt: "private prompt" };
+    const before = structuredClone(input);
+
+    await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-5", id: `tool-${_case}`, input });
+
+    expect(input).toEqual(before);
+    await h.dispose();
+  });
+
+  it("isolates Routing opt-in by the Hook parent Session", async () => {
+    const h = await harness();
+    await h.s4("justice-s4-on", "parent-a");
+    await h.s4("justice-s4-on", "parent-b");
+    await h.s4("justice-s4-routing-on", "parent-a");
+    const inputA = { agent: "worker", description: "[justice:default] Review" };
+    const inputB = { agent: "worker", description: "[justice:default] Review" };
+
+    await h.runTool({ tool: "subagent", sessionID: "parent-a", agent: "parent-agent", messageID: "message-a", id: "tool-a", input: inputA });
+    await h.runTool({ tool: "subagent", sessionID: "parent-b", agent: "parent-agent", messageID: "message-b", id: "tool-b", input: inputB });
+
+    expect(inputA).toHaveProperty("model", { providerID: "fixture", modelID: "model" });
+    expect(inputB).not.toHaveProperty("model");
+    expect(inputB.description).toBe("[justice:default] Review");
     await h.dispose();
   });
 

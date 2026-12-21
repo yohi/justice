@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ADVISORY_COMMAND_NAMES, ADVISORY_RPC_DEFINITION } from "../../src/runtime/advisory-rpc";
 import { createAdvisoryTuiPlugin, type AdvisoryTuiContext } from "../../src/runtime/advisory-tui";
-import { S4_COMMAND_NAMES, S4_RPC_DEFINITION, S4_RPC_MAX_TEXT, formatS4Status } from "../../src/runtime/s4-rpc";
+import { S4_ALL_COMMAND_NAMES, S4_RPC_DEFINITION, S4_RPC_MAX_TEXT, formatS4Status } from "../../src/runtime/s4-rpc";
 import type { S4StatusSnapshot } from "../../src/runtime/s4-advisory";
 
 type Cmd = Readonly<{
@@ -161,22 +161,40 @@ afterEach(() => {
 });
 
 describe("S4 native TUI commands", () => {
-  it("one_s4_route_one_rpc: registers the 3 S4 slash/palette commands once each and each run sends exactly one S4 RPC", async () => {
+  it("exposes independent session-scoped Native subagent routing controls", async () => {
+    const h = harness();
+    h.setup();
+
+    const on = h.command("justice-s4-routing-on");
+    const off = h.command("justice-s4-routing-off");
+    const status = h.command("justice-s4-routing-status");
+
+    expect(on.title?.toLowerCase()).toContain("subagent routing");
+    expect(off.title?.toLowerCase()).toContain("subagent routing");
+    expect(status.title?.toLowerCase()).toContain("routing");
+    expect(on.id).not.toBe(off.id);
+
+    await on.run();
+    expect(h.execute).toHaveBeenCalledTimes(1);
+    expect(h.execute.mock.calls[0]?.[0]).toEqual({ command: "justice-s4-routing-on", sessionID: SID, directory: DIR });
+  });
+
+  it("one_s4_route_one_rpc: registers the S4 slash/palette commands once each and each run sends exactly one S4 RPC", async () => {
     const h = harness();
     h.setup();
     const s4Layer = h.layers.find((layer) => layer.commands?.some((c) => c.slash?.name === "justice-s4-on"));
     expect(s4Layer?.mode).toBe("global");
-    expect((s4Layer?.commands ?? []).map((c) => c.slash?.name).sort()).toEqual([...S4_COMMAND_NAMES].sort());
+    expect((s4Layer?.commands ?? []).map((c) => c.slash?.name).sort()).toEqual([...S4_ALL_COMMAND_NAMES].sort());
     for (const c of s4Layer?.commands ?? []) {
       expect(c.id).toBe(`justice.s4.${c.slash?.name ?? ""}`);
       expect(c.palette).toBe(true);
       expect(c.title).toBeTruthy();
     }
     const names = h.allCommands().map((c) => c.slash?.name);
-    for (const name of S4_COMMAND_NAMES) expect(names.filter((n) => n === name)).toHaveLength(1);
+    for (const name of S4_ALL_COMMAND_NAMES) expect(names.filter((n) => n === name)).toHaveLength(1);
     expect(new Set(h.allCommands().map((c) => c.id)).size).toBe(h.allCommands().length);
 
-    for (const name of S4_COMMAND_NAMES) {
+    for (const name of S4_ALL_COMMAND_NAMES) {
       h.execute.mockClear();
       h.rpcFactory.mockClear();
       await h.command(name).run();
@@ -464,7 +482,7 @@ describe("S4 native TUI commands", () => {
   });
 
   describe("home_no_session_creation", () => {
-    it.each(S4_COMMAND_NAMES)("%s on the home screen sends no RPC and creates no session", async (name) => {
+    it.each(S4_ALL_COMMAND_NAMES)("%s on the home screen sends no RPC and creates no session", async (name) => {
       const h = harness({ route: { type: "home" } });
       h.setup();
       await h.command(name).run();
@@ -522,7 +540,7 @@ describe("S4 native TUI commands", () => {
     it("S4 commands use only client.rpc: no prompt, synthetic message, session API or model call", async () => {
       const h = harness();
       h.setup();
-      for (const name of S4_COMMAND_NAMES) await h.command(name).run();
+      for (const name of S4_ALL_COMMAND_NAMES) await h.command(name).run();
       expect(new Set(h.accessed)).toEqual(new Set(["rpc"]));
       expect(h.create).not.toHaveBeenCalled();
     });

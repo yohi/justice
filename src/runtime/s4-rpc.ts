@@ -11,13 +11,16 @@ import type { S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
+import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from "./s4-subagent-routing-session";
 
 export const S4_RPC_ID = "justice-s4-advisory";
 export const S4_RPC_METHOD = "execute";
 
 /** Names carry no leading slash. Not part of the Daily Advisory command set. */
 export const S4_COMMAND_NAMES = ["justice-s4-on", "justice-s4-off", "justice-s4-status"] as const;
-export type S4CommandName = (typeof S4_COMMAND_NAMES)[number];
+export const S4_ROUTING_COMMAND_NAMES = ["justice-s4-routing-on", "justice-s4-routing-off", "justice-s4-routing-status"] as const;
+export const S4_ALL_COMMAND_NAMES = [...S4_COMMAND_NAMES, ...S4_ROUTING_COMMAND_NAMES] as const;
+export type S4CommandName = (typeof S4_ALL_COMMAND_NAMES)[number];
 
 export type S4RpcRequest = Readonly<{ command: S4CommandName; sessionID: string; directory: string }>;
 export type S4RpcOutcome = "OK" | "REJECTED" | "UNAVAILABLE";
@@ -77,7 +80,7 @@ export const S4_RPC_DEFINITION = Object.freeze({
       input: Object.freeze({
         type: "object",
         properties: {
-          command: { type: "string", enum: [...S4_COMMAND_NAMES] },
+          command: { type: "string", enum: [...S4_ALL_COMMAND_NAMES] },
           sessionID: { type: "string", minLength: 1, maxLength: MAX_SESSION_ID },
           directory: { type: "string", minLength: 1, maxLength: MAX_DIRECTORY },
         },
@@ -108,7 +111,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
 }
 
 export function isS4CommandName(value: unknown): value is S4CommandName {
-  return (S4_COMMAND_NAMES as ReadonlyArray<unknown>).includes(value);
+  return (S4_ALL_COMMAND_NAMES as ReadonlyArray<unknown>).includes(value);
 }
 
 /** Strict input validation: exact keys, fixed command set, bounded strings. Returns null on any violation. */
@@ -299,6 +302,8 @@ export type S4CommandDeps = Readonly<{
   projectID: string;
   version: string;
   getSession(sessionID: string): Promise<unknown>;
+  /** Independent Default-OFF opt-in state; a controller-owned state is used when omitted. */
+  routingSessions?: S4SubagentRoutingSessions;
   /**
    * Reads configuration and Native agents/models and builds the activation input. Failures are the
    * fixed ActivationFailure subset; a thrown error is treated as NATIVE_READ_FAILED.
@@ -311,6 +316,7 @@ export type S4CommandDeps = Readonly<{
 }>;
 
 export type S4CommandController = Readonly<{
+  routingSessions: S4SubagentRoutingSessions;
   /** Validates an untrusted RPC input, then runs the single command operation. */
   handle(input: unknown): Promise<S4RpcResponse>;
   executeS4Command(request: S4RpcRequest): Promise<S4RpcResponse>;
@@ -333,6 +339,7 @@ export type S4CommandController = Readonly<{
  */
 export function createS4CommandController(deps: S4CommandDeps): S4CommandController {
   const { service, directory, projectID, version } = deps;
+  const routingSessions = deps.routingSessions ?? createS4SubagentRoutingSessions();
   // Arrival numbers come from one controller-global monotonic counter, so a request rejected for
   // an unknown sessionID never allocates per-ID map memory. Rejected numbers leave gaps, which
   // are not state changes; only a validated ON/OFF is promoted into activeGeneration.
@@ -430,6 +437,34 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
 
   const executeS4Command = async (request: S4RpcRequest): Promise<S4RpcResponse> => {
     const { command, sessionID } = request;
+    const routingCommand = (S4_ROUTING_COMMAND_NAMES as ReadonlyArray<string>).includes(command);
+    if (routingCommand) {
+      try {
+        if (disposed) return unavailable("DISPOSED");
+        if (request.directory !== directory) return rejected("LOCATION_MISMATCH");
+        const failure = await validateSession(sessionID);
+        if (disposed) return unavailable("DISPOSED");
+        if (failure !== undefined) return failure;
+        if (command === "justice-s4-routing-on") routingSessions.turnOn(sessionID);
+        if (command === "justice-s4-routing-off") routingSessions.turnOff(sessionID);
+        const state = routingSessions.isOn(sessionID) ? "ON" : "OFF";
+        if (command === "justice-s4-routing-on" && state !== "ON") {
+          return response(
+            "UNAVAILABLE",
+            "Justice S4 Subagent Routing UNAVAILABLE reason=SESSION_CAPACITY state=OFF (no routing opt-in was applied).",
+          );
+        }
+        const text = [
+          "Justice S4 Subagent Routing STATUS",
+          `state=${state}`,
+          "Independent session opt-in; S4 Advisory activation is unchanged.",
+          "For a named S4 Request, prefix the Native subagent description with [justice:<Request ID>] followed by one space.",
+        ].join("\n");
+        return response("OK", text);
+      } catch {
+        return unavailable("CONTEXT_UNAVAILABLE");
+      }
+    }
     const mutation = command !== "justice-s4-status";
     let order = 0;
     try {
@@ -479,6 +514,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   };
 
   return Object.freeze({
+    routingSessions,
     handle: async (input: unknown): Promise<S4RpcResponse> => {
       const request = parseS4RpcRequest(input);
       return request === null ? rejected("INVALID_REQUEST") : executeS4Command(request);
@@ -493,6 +529,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     dispose: (): void => {
       disposed = true;
       activeGeneration.clear();
+      routingSessions.dispose();
       service.dispose();
     },
   });

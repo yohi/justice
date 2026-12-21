@@ -6,6 +6,11 @@ import { candidateSchema, s4IdSchema } from "../core/s4-registry";
 import { S4_MAX_REQUESTS, type S4MultiInput, type S4NamedRequest, type S4NativeModel } from "../core/s4-guidance";
 import { createS4Advisory } from "./s4-advisory";
 import {
+  createS4RoutingDiagnostics,
+  evaluateS4SubagentRouting,
+  type S4RoutingDiagnosticCode,
+} from "./s4-subagent-routing";
+import {
   MODEL_CONFIG_RPC_DEFINITION,
   MODEL_CONFIG_RPC_METHOD,
   createModelConfigFixedResponder,
@@ -112,6 +117,10 @@ export function safeHome(): string | undefined {
 function rpcOf(context: Plugin.Context): S4RpcContext["rpc"] | undefined {
   const rpc = (context as unknown as { rpc?: { register?: unknown } }).rpc;
   return typeof rpc?.register === "function" ? (context as unknown as S4RpcContext).rpc : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function disposeAll(registrations: Registration[]): Promise<void> {
@@ -262,11 +271,109 @@ export async function registerS4Plugin(
     currentConfigRevision: () => readCurrentRevision(configPort),
     ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
   });
+  const routingDiagnostics = createS4RoutingDiagnostics();
+  const recordSkip = (code: S4RoutingDiagnosticCode): void => routingDiagnostics.record(code);
   const registrations: Registration[] = [];
   const manager = await registerManager();
   if (manager !== undefined) registrations.push(manager.registration);
   try {
     registrations.push(await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: controller.handle }));
+    // Routing is optional and independent: a Hook registration failure never removes S4 Advisory.
+    try {
+      const routingHook = await context.tool.hook("execute.before", async event => {
+        try {
+          if (event.tool !== "subagent") return;
+          const rawInput: unknown = event.input;
+          if (!isRecord(rawInput)) {
+            recordSkip("MARKER_INVALID");
+            return;
+          }
+          const input = rawInput;
+          if (Object.hasOwn(input, "sessionID")) {
+            recordSkip("EXISTING_CHILD");
+            return;
+          }
+          if (!controller.routingSessions.isOn(event.sessionID)) {
+            recordSkip("OPT_IN_OFF");
+            return;
+          }
+          const firstProjection = service.routingProjection(event.sessionID, directory);
+          if (firstProjection.state !== "ACTIVE") {
+            recordSkip("SNAPSHOT_UNAVAILABLE");
+            return;
+          }
+          const targetAgent = input["agent"];
+          if (typeof targetAgent !== "string") {
+            recordSkip("MARKER_INVALID");
+            return;
+          }
+          const agentList = await context.agent.list();
+          if (agentList.location.directory !== directory) {
+            recordSkip("SNAPSHOT_UNAVAILABLE");
+            return;
+          }
+          const configuredAgent = agentList.data.find(agent => agent.id === targetAgent);
+          if (configuredAgent === undefined || (configuredAgent.mode !== "subagent" && configuredAgent.mode !== "all")) {
+            recordSkip("AGENT_MISMATCH");
+            return;
+          }
+          const configured = configuredAgent.model;
+          const configuredAgentModel = configured === undefined
+            ? undefined
+            : {
+                provider: typeof configured.providerID === "string" ? configured.providerID : "configured",
+                model: typeof configured.id === "string" ? configured.id : "configured",
+                ...(typeof configured.variant === "string" ? { variant: configured.variant } : {}),
+              };
+          const explicitModel = Object.hasOwn(input, "model")
+            ? { provider: "explicit", model: "explicit" }
+            : undefined;
+          const childSessionID = input["sessionID"];
+          // Refresh the active snapshot and opt-in after the awaited Host Agent read.
+          const projection = service.routingProjection(event.sessionID, directory);
+          if (!controller.routingSessions.isOn(event.sessionID)) {
+            recordSkip("OPT_IN_OFF");
+            return;
+          }
+          const decision = evaluateS4SubagentRouting({
+            description: typeof input["description"] === "string" ? input["description"] : "",
+            agent: targetAgent,
+            parentSessionID: event.sessionID,
+            ...(typeof childSessionID === "string" ? { childSessionID } : {}),
+            ...(explicitModel === undefined ? {} : { explicitModel }),
+            ...(configuredAgentModel === undefined ? {} : { configuredAgentModel }),
+            routingOn: true,
+            projection,
+            directory,
+          });
+          if (decision.outcome === "SKIP") {
+            recordSkip(decision.reason);
+            return;
+          }
+          // Refuse to overwrite a Native/plugin mutation made while Agent config was read.
+          if (input["agent"] !== targetAgent || typeof input["description"] !== "string" ||
+            Object.hasOwn(input, "model") || input["sessionID"] !== childSessionID) {
+            recordSkip("SNAPSHOT_UNAVAILABLE");
+            return;
+          }
+          input["model"] = {
+            providerID: decision.model.provider,
+            modelID: decision.model.model,
+            ...(decision.model.variant === undefined ? {} : { variant: decision.model.variant }),
+          };
+          input["description"] = decision.description;
+          routingDiagnostics.record("RECOMMENDATION_AVAILABLE");
+          routingDiagnostics.record("MODEL_APPLIED");
+          routingDiagnostics.record("CORRELATION_INCOMPLETE");
+        } catch {
+          // Host/plugin errors leave Native input untouched and expose no raw details.
+          recordSkip("SNAPSHOT_UNAVAILABLE");
+        }
+      });
+      registrations.push(routingHook);
+    } catch {
+      recordSkip("SNAPSHOT_UNAVAILABLE");
+    }
     registrations.push(await context.session.hook("context", async event => {
       try {
         await controller.supplyContextGuidance(event.sessionID, guidance => { event.system.push({ type: "text", text: guidance }); });
@@ -276,6 +383,7 @@ export async function registerS4Plugin(
     }));
   } catch {
     controller.dispose();
+    routingDiagnostics.dispose();
     manager?.dispose();
     await disposeAll(registrations);
     return undefined;
@@ -283,6 +391,7 @@ export async function registerS4Plugin(
   return {
     dispose: async (): Promise<void> => {
       controller.dispose();
+      routingDiagnostics.dispose();
       manager?.dispose();
       await disposeAll(registrations);
     },

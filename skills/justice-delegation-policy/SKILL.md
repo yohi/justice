@@ -39,6 +39,21 @@ This skill helps choose an execution method and decide when to delegate. It is g
 - S4 OFF or UNAVAILABLE does not lift that rule. If no compliant model is known, do not guess and do not silently omit `model`: ask the owner, or run that task inline if the owner already allowed it. Omit `model` only when the owner allowed it; which model is then used on this host is not verified.
 - Never bypass model/provider policy or native permissions, and never override a model the owner or the agent configuration set.
 
+## S4 Native subagent model completion
+
+Omitting `model` from a Native `subagent` call is not consent to choose a model. Automatic model completion is permitted only when all of these observable conditions hold:
+
+- The Owner separately turned S4 Subagent Routing ON for the current parent Session. S4 Advisory ON alone does not opt in.
+- The current S4 snapshot is active and valid for that parent Session and location.
+- The `description` starts with exactly one valid `[justice:<Request ID>] ` marker, and that Request resolves from the active structured S4 snapshot to the exact Native Agent named by the call.
+- The existing S4 resolver has returned `CANDIDATE_ONLY` after its current policy, catalog, variant, and availability checks.
+- This is a new child call, with no existing child `sessionID`.
+- Neither the tool input nor the effective Native Agent configuration specifies a model.
+
+When every condition holds, set only the new child's model to that exact S4 candidate and remove only the leading marker. An explicit tool model or configured Native Agent model wins. If any condition is missing, stale, invalid, unknown, unavailable, or mismatched, preserve Native input unchanged; do not guess, retry, or use fallback.
+
+The marker is a Request lookup key, not authorization, permission, or Owner approval. Routing opt-in authorizes only this narrow model completion; it does not activate S4 Advisory or change Native permissions. A model may omit, alter, or ignore the marker, so real-LLM instruction adherence and usefulness are not guaranteed. Mock Provider success is wiring evidence only, not evidence of real-LLM compliance or product benefit.
+
 ## Subagents
 
 - Avoid re-delegation from a subagent (operating guideline, not an enforced permission).

@@ -11,6 +11,7 @@ import {
 } from "../core/s4-guidance";
 import { s4IdSchema } from "../core/s4-registry";
 import type { RequestInput } from "../core/s4-resolution";
+import type { S4SubagentRoutingProjection } from "./s4-subagent-routing";
 
 /** Fixed reasons for a STATUS that cannot be projected; no partial or past state is carried. */
 export type S4StatusReason =
@@ -127,6 +128,8 @@ export function createS4Advisory(): Readonly<{
   guidanceText(session: string, location: string): string | undefined;
   /** Structured STATUS of a multi activation; a legacy single entry is reported, never altered. */
   statusSnapshot(session: string, location: string): S4StatusSnapshot;
+  /** Structured routing input resolved directly from the active S4 snapshot, never from rendered STATUS text. */
+  routingProjection(session: string, location: string): S4SubagentRoutingProjection;
   dispose(): void;
 }> {
   const sessions = new Map<string, Entry>();
@@ -189,6 +192,45 @@ export function createS4Advisory(): Readonly<{
         return snapshotOf(entry.input);
       } catch {
         return unavailable("SNAPSHOT_INVALID");
+      }
+    },
+    routingProjection(session: string, location: string): S4SubagentRoutingProjection {
+      if (disposed) return Object.freeze({ state: "UNAVAILABLE" });
+      const active = sessions.get(session);
+      if (active === undefined) return Object.freeze({ state: "OFF" });
+      if (active.location !== location || active.kind !== "multi") return Object.freeze({ state: "UNAVAILABLE" });
+      try {
+        // Reuse the real resolver path, consuming its structured entries rather than display/status text.
+        const resolved = formatS4MultiGuidance(active.input);
+        if (resolved.state !== "OK" || resolved.entries.length === 0 || resolved.entries.length > S4_MAX_REQUESTS) {
+          return Object.freeze({ state: "UNAVAILABLE" });
+        }
+        const entries = resolved.entries.map((item) => {
+          if (!safeId(item.id)) throw new Error("invalid request identity");
+          if (item.state !== "CANDIDATE_ONLY") {
+            return Object.freeze({
+              requestID: item.id,
+              ...(safeId(item.nativeAgent) ? { nativeAgent: item.nativeAgent } : {}),
+              state: "UNAVAILABLE" as const,
+            });
+          }
+          const candidate = safeModel(item.candidate);
+          if (candidate === undefined || !safeId(item.nativeAgent)) throw new Error("invalid resolved candidate");
+          return Object.freeze({
+            requestID: item.id,
+            nativeAgent: item.nativeAgent,
+            state: "CANDIDATE_ONLY" as const,
+            candidate,
+          });
+        });
+        return Object.freeze({
+          state: "ACTIVE",
+          sessionID: session,
+          directory: location,
+          entries: Object.freeze(entries),
+        });
+      } catch {
+        return Object.freeze({ state: "UNAVAILABLE" });
       }
     },
     dispose(): void { disposed = true; sessions.clear(); },
