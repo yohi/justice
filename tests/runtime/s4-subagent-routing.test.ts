@@ -89,6 +89,8 @@ describe("S4 subagent routing eligibility", () => {
     ["unknown Request", { description: "[justice:missing] do work" }, "REQUEST_UNKNOWN"],
     ["unavailable Request", { description: "[justice:review:unknown] do work" }, "RESOLUTION_UNAVAILABLE"],
     ["duplicate marker", { description: "[justice:review:deep] [justice:review:other] do work" }, "MARKER_DUPLICATE"],
+    ["missing marker", { description: "do work" }, "MARKER_MISSING"],
+    ["invalid marker", { description: "[justice:review:deep]do work" }, "MARKER_INVALID"],
   ] as const)("preserves Native behavior for %s", (_case, overrides, reason) => {
     expect(eligible(overrides)).toEqual({ outcome: "SKIP", reason });
   });

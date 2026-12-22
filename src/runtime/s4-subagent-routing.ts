@@ -62,6 +62,12 @@ export type S4SubagentRoutingInput = Readonly<{
   directory: string;
 }>;
 
+const MARKER_SKIP_REASONS = Object.freeze({
+  MISSING: "MARKER_MISSING",
+  DUPLICATE: "MARKER_DUPLICATE",
+  INVALID: "MARKER_INVALID",
+} as const satisfies Record<Exclude<S4RequestMarker["state"], "VALID">, S4RoutingSkipReason>);
+
 const skip = (reason: S4RoutingSkipReason): S4SubagentRoutingDecision => Object.freeze({ outcome: "SKIP", reason });
 const validID = (value: unknown): value is string => typeof value === "string" && s4IdSchema.safeParse(value).success;
 
@@ -108,7 +114,7 @@ export function evaluateS4SubagentRouting(input: S4SubagentRoutingInput): S4Suba
   if (input.configuredAgentModel !== undefined) return skip("AGENT_MODEL_CONFIGURED");
   const marker = parseS4RequestMarker(input.description);
   if (marker.state !== "VALID") {
-    return skip(marker.state === "MISSING" ? "MARKER_MISSING" : marker.state === "DUPLICATE" ? "MARKER_DUPLICATE" : "MARKER_INVALID");
+    return skip(MARKER_SKIP_REASONS[marker.state]);
   }
   const entry = projection.entries.find(candidate => candidate.requestID === marker.requestID);
   if (entry === undefined) return skip("REQUEST_UNKNOWN");
