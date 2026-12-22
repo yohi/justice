@@ -356,11 +356,9 @@ export async function registerS4Plugin(
             recordSkip("SNAPSHOT_UNAVAILABLE");
             return;
           }
-          input["model"] = {
-            providerID: decision.model.provider,
-            modelID: decision.model.model,
-            ...(decision.model.variant === undefined ? {} : { variant: decision.model.variant }),
-          };
+          input["model"] = decision.model.variant === undefined
+            ? `${decision.model.provider}/${decision.model.model}`
+            : `${decision.model.provider}/${decision.model.model}#${decision.model.variant}`;
           input["description"] = decision.description;
           routingDiagnostics.record("RECOMMENDATION_AVAILABLE");
           routingDiagnostics.record("MODEL_APPLIED");

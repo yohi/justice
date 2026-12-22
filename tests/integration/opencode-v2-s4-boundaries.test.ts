@@ -188,7 +188,7 @@ describe("S4 plugin request and lifecycle boundaries", () => {
       description: "Review this",
       prompt: "private prompt",
       nested: { preserve: true },
-      model: { providerID: "fixture", modelID: "model" },
+      model: "fixture/model",
     });
     await h.dispose();
   });
@@ -271,7 +271,7 @@ describe("S4 plugin request and lifecycle boundaries", () => {
     await h.runTool({ tool: "subagent", sessionID: "parent-a", agent: "parent-agent", messageID: "message-a", id: "tool-a", input: inputA });
     await h.runTool({ tool: "subagent", sessionID: "parent-b", agent: "parent-agent", messageID: "message-b", id: "tool-b", input: inputB });
 
-    expect(inputA).toHaveProperty("model", { providerID: "fixture", modelID: "model" });
+    expect(inputA).toHaveProperty("model", "fixture/model");
     expect(inputB).not.toHaveProperty("model");
     expect(inputB.description).toBe("[justice:default] Review");
     await h.dispose();
