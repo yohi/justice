@@ -885,6 +885,7 @@ async function plugin(options: {
   port: ConfigReadPort;
   models?: unknown;
   agentList?: () => Promise<unknown>;
+  sessionRead?: () => void;
   toolHookThrows?: boolean;
   location?: { directory?: string; project?: { id?: string }; workspaceID?: string };
 }) {
@@ -904,7 +905,10 @@ async function plugin(options: {
       },
     },
     session: {
-      get: async ({ sessionID }: { sessionID: string }) => validSession(sessionID),
+      get: async ({ sessionID }: { sessionID: string }) => {
+        options.sessionRead?.();
+        return validSession(sessionID);
+      },
       hook: async (_name: string, cb: typeof hook) => { hook = cb; return handle; },
     },
     tool: {
@@ -957,6 +961,7 @@ function legacyRoutingConfig() {
 
 async function routingPlugin(options: {
   agentList?: () => Promise<unknown>;
+  sessionRead?: () => void;
   toolHookThrows?: boolean;
 } = {}) {
   const p = await plugin({ s4: legacyRoutingConfig(), port: new MemPort(), ...options });
@@ -1127,6 +1132,28 @@ describe("registerS4Plugin with model configuration", () => {
       description: "[justice:default] Review",
       model: "provider-a/model-a",
     });
+    await p.registration?.dispose();
+  });
+
+  it("does not override an Agent model configured by the time of the final Session read", async () => {
+    let sessionReads: number | undefined;
+    let configured = false;
+    const p = await routingPlugin({
+      // The Hook reads the Session twice: when it opens the lease and again when it commits.
+      sessionRead: () => {
+        if (sessionReads !== undefined && ++sessionReads === 2) configured = true;
+      },
+      agentList: async () => listed(nativeAgents.map(agent => configured && agent.id === "reviewer"
+        ? { ...agent, model: { providerID: "provider-a", id: "model-a" } }
+        : agent)),
+    });
+    sessionReads = 0;
+    const input: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input });
+
+    expect(configured).toBe(true);
+    expect(input).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
     await p.registration?.dispose();
   });
 

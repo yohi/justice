@@ -152,6 +152,21 @@ const request = async (path, init = {}) => {
   return response.json();
 };
 
+const waitForExit = () => new Promise(resolve => {
+  if (hostProcess.exitCode !== null || hostProcess.signalCode !== null) return resolve();
+  hostProcess.once("exit", resolve);
+});
+// SIGKILL on the runner cannot be forwarded, so the runner escalates on the Host itself and
+// stays alive until the Host has exited. Registered before the readiness wait.
+const stopHost = async () => {
+  try { hostProcess.kill("SIGTERM"); } catch {}
+  const escalation = setTimeout(() => { try { hostProcess.kill("SIGKILL"); } catch {} }, 1_000);
+  await waitForExit();
+  clearTimeout(escalation);
+};
+process.on("SIGTERM", stopHost);
+process.on("SIGINT", stopHost);
+
 let ready = false;
 for (let attempt = 0; attempt < 80 && !ready; attempt += 1) {
   if (hostProcess.exitCode !== null || hostProcess.signalCode !== null) break;
@@ -165,20 +180,13 @@ for (let attempt = 0; attempt < 80 && !ready; attempt += 1) {
 
 if (!ready) {
   try { hostProcess.kill("SIGKILL"); } catch {}
-  await new Promise(r => setTimeout(r, 500));
+  await waitForExit();
   console.log(JSON.stringify({ error: "host did not become ready" }));
   process.exit(1);
 }
 
 console.log(JSON.stringify({ pid: hostProcess.pid, ready: true }));
 
-const waitForExit = () => new Promise(resolve => {
-  if (hostProcess.exitCode !== null || hostProcess.signalCode !== null) return resolve();
-  hostProcess.once("exit", resolve);
-});
-const onTerm = () => { try { hostProcess.kill("SIGTERM"); } catch {} };
-process.on("SIGTERM", onTerm);
-process.on("SIGINT", onTerm);
 await waitForExit();
 writeFileSync(hostLogFile, hostLogs);
 `;
@@ -278,7 +286,8 @@ async function stopProcess(process: ChildProcess): Promise<void> {
   if (process.exitCode !== null || process.signalCode !== null) return;
   const exited = waitForExit(process);
   process.kill("SIGTERM");
-  await Promise.race([exited, new Promise(resolveDelay => setTimeout(resolveDelay, 2_000))]);
+  // Longer than the runner's own Host escalation, so the runner is not killed while the Host lives.
+  await Promise.race([exited, new Promise(resolveDelay => setTimeout(resolveDelay, 5_000))]);
   if (process.exitCode === null && process.signalCode === null) {
     const stopped = waitForExit(process);
     process.kill("SIGKILL");
@@ -401,6 +410,7 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
     });
     expect(versionOutput.trim()).toBe(EXPECTED_VERSION);
 
+    await mkdir("/tmp/opencode", { recursive: true });
     const root = await mkdtemp(resolve("/tmp/opencode", "justice-s4-routing-"));
     const gitProcess = spawn("git", ["init", "--quiet", root], {
       env: { PATH: "/usr/bin:/bin" },
@@ -890,6 +900,11 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
       expect(rows, report).toHaveLength(cases.length + 1);
       expect(rows.map(r => `${r.case}=${r.verdict}`), report).toEqual(
         rows.map(r => `${r.case}=${r.case === "negative-control" ? "FAIL" : "PASS"}`),
+      );
+      // The control may fail only on the intended model difference: the marker was removed
+      // ("description" absent) and the Hook, Provider and child Message all used mock/parent.
+      expect(rows.find(r => r.case === "negative-control")?.reasons, report).toEqual(
+        ["input-model=mock/parent", "provider=parent", "assistant=parent"],
       );
     } finally {
       if (hostProcess) await stopProcess(hostProcess);

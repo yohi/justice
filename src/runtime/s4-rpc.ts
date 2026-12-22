@@ -7,7 +7,7 @@
 // Responses carry fixed vocabulary, counts and validated identifiers only: no raw exceptions,
 // absolute paths, credentials, billing references or prompts.
 
-import type { S4MultiInput } from "../core/s4-guidance";
+import { S4_MAX_REQUESTS, type S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
@@ -152,7 +152,7 @@ const isCount = (value: unknown): value is number => typeof value === "number" &
 
 function consistent(snapshot: Extract<S4StatusSnapshot, { state: "ON" }>): boolean {
   const entries: unknown = snapshot.entries;
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 16) return false;
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > S4_MAX_REQUESTS) return false;
   if (!isCount(snapshot.candidateCount) || !isCount(snapshot.unavailableCount) || !isCount(snapshot.guidanceOmitted)) return false;
   const ids = new Set<unknown>();
   let candidates = 0;
@@ -321,10 +321,14 @@ export type S4CommandDeps = Readonly<{
 /** One Hook invocation's claim on the routing opt-in and S4 activation that were current when it started. */
 export type S4RoutingLease = Readonly<{
   /**
-   * Re-validates the Session and both generations, then runs `apply` with no await in between.
-   * Returns false, without calling `apply`, when anything changed. Session read errors are thrown.
+   * Runs `read` alongside the final Session read, re-validates the Session and both generations,
+   * then runs `apply` with no await in between, so the caller's Host state is as late as the Session.
+   * Returns false, without calling `apply`, when anything changed. Read errors are thrown.
    */
-  commit(apply: (projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>) => void): Promise<boolean>;
+  commit<T>(
+    read: () => Promise<T>,
+    apply: (projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>, value: T) => void,
+  ): Promise<boolean>;
 }>;
 
 export type S4CommandController = Readonly<{
@@ -550,12 +554,15 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       !disposed && routingSessions.generation(sessionID) === optIn && service.generation(sessionID) === activation;
     if (!unchanged() || service.routingProjection(sessionID, directory).state !== "ACTIVE") return "SNAPSHOT_UNAVAILABLE";
     return Object.freeze({
-      commit: async (apply: Parameters<S4RoutingLease["commit"]>[0]): Promise<boolean> => {
-        const session = await deps.getSession(sessionID);
+      commit: async <T>(
+        read: () => Promise<T>,
+        apply: (projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>, value: T) => void,
+      ): Promise<boolean> => {
+        const [session, value] = await Promise.all([deps.getSession(sessionID), read()]);
         if (!unchanged() || checkSession(session, sessionID) !== undefined) return false;
         const projection = service.routingProjection(sessionID, directory);
         if (projection.state !== "ACTIVE") return false;
-        apply(projection);
+        apply(projection, value);
         return true;
       },
     });

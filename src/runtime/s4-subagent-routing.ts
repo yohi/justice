@@ -1,7 +1,6 @@
 import { s4IdSchema } from "../core/s4-registry";
-import type { S4NativeModel } from "../core/s4-guidance";
+import { S4_MAX_REQUESTS, type S4NativeModel } from "../core/s4-guidance";
 
-const MAX_ROUTING_REQUESTS = 16;
 const MARKER_PREFIX = "[justice:";
 
 export type S4RequestMarker =
@@ -86,7 +85,7 @@ const isObject = (value: unknown): boolean => typeof value === "object" && value
 
 function validProjection(projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>): boolean {
   if (!validID(projection.sessionID) || typeof projection.directory !== "string" || projection.directory.length === 0 ||
-    !Array.isArray(projection.entries) || projection.entries.length === 0 || projection.entries.length > MAX_ROUTING_REQUESTS) return false;
+    !Array.isArray(projection.entries) || projection.entries.length === 0 || projection.entries.length > S4_MAX_REQUESTS) return false;
   const seen = new Set<string>();
   for (const entry of projection.entries) {
     if (!isObject(entry) || !validID(entry.requestID) || seen.has(entry.requestID)) return false;

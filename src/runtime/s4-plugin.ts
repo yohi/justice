@@ -306,26 +306,35 @@ export async function registerS4Plugin(
             recordSkip("MARKER_INVALID");
             return;
           }
-          const agentList = await context.agent.list();
-          if (agentList.location.directory !== directory) {
-            recordSkip("SNAPSHOT_UNAVAILABLE");
-            return;
-          }
-          const configuredAgent = agentList.data.find(agent => agent.id === targetAgent);
-          if (configuredAgent === undefined || (configuredAgent.mode !== "subagent" && configuredAgent.mode !== "all")) {
-            recordSkip("AGENT_MISMATCH");
-            return;
-          }
-          const configured = configuredAgent.model;
-          const configuredAgentModel = configured === undefined
-            ? undefined
-            : {
-                provider: typeof configured.providerID === "string" ? configured.providerID : "configured",
-                model: typeof configured.id === "string" ? configured.id : "configured",
-                ...(typeof configured.variant === "string" ? { variant: configured.variant } : {}),
-              };
-          // Runs synchronously after the last await, so every input field read here is current.
-          const committed = await lease.commit(projection => {
+          type AgentList = Awaited<ReturnType<typeof context.agent.list>>;
+          const eligibleAgent = (list: AgentList): AgentList["data"][number] | undefined => {
+            if (list.location.directory !== directory) {
+              recordSkip("SNAPSHOT_UNAVAILABLE");
+              return undefined;
+            }
+            const agent = list.data.find(candidate => candidate.id === targetAgent);
+            if (agent === undefined || (agent.mode !== "subagent" && agent.mode !== "all")) {
+              recordSkip("AGENT_MISMATCH");
+              return undefined;
+            }
+            return agent;
+          };
+          const earlierAgent = eligibleAgent(await context.agent.list());
+          if (earlierAgent === undefined) return;
+          // The Agent is read again with the final Session check, so a model configured while the
+          // Hook waited is seen. `apply` runs synchronously after both reads.
+          const committed = await lease.commit(() => context.agent.list(), (projection, latestList) => {
+            const latestAgent = eligibleAgent(latestList);
+            if (latestAgent === undefined) return;
+            // A model seen by either read is never overridden.
+            const configured = earlierAgent.model ?? latestAgent.model;
+            const configuredAgentModel = configured === undefined
+              ? undefined
+              : {
+                  provider: typeof configured.providerID === "string" ? configured.providerID : "configured",
+                  model: typeof configured.id === "string" ? configured.id : "configured",
+                  ...(typeof configured.variant === "string" ? { variant: configured.variant } : {}),
+                };
             // A Native or later-plugin change made while waiting is never overwritten.
             if (event.input !== input || input["agent"] !== targetAgent) {
               recordSkip("SNAPSHOT_UNAVAILABLE");
