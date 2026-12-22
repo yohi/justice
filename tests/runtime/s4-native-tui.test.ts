@@ -258,6 +258,33 @@ describe("S4 native TUI commands", () => {
     });
   });
 
+  describe("routing_commands_use_their_own_title_and_status_guidance", () => {
+    it("routing STATUS OK is shown under the routing status title", async () => {
+      const h = harness({ execute: async () => ({ outcome: "OK", text: "routing state=OFF" }) });
+      h.setup();
+      await h.command("justice-s4-routing-status").run();
+      expect(h.alerts).toHaveLength(1);
+      expect(h.alerts[0]?.title).toBe(h.command("justice-s4-routing-status").title);
+    });
+
+    it.each(["justice-s4-routing-on", "justice-s4-routing-off", "justice-s4-routing-status"] as const)(
+      "%s unconfirmed result points at the routing status command",
+      async (name) => {
+        for (const execute of [
+          async (): Promise<unknown> => null,
+          async (): Promise<unknown> => Promise.reject(new Error("down")),
+        ]) {
+          const h = harness({ execute });
+          h.setup();
+          await h.command(name).run();
+          expect(h.alerts).toHaveLength(1);
+          expect(h.alerts[0]?.message).toContain("/justice-s4-routing-status");
+          expect(h.alerts[0]?.message).not.toContain("/justice-s4-status");
+        }
+      },
+    );
+  });
+
   describe("timeout_state_unknown_no_retry", () => {
     it("uses a 45000 ms timeout signal and reports state UNKNOWN on abort, without a second call", async () => {
       const controller = new AbortController();

@@ -69,7 +69,7 @@ The default public tool justice_review accepts optional scope; V1 also accepts r
 | RPC / method | Operations |
 | --- | --- |
 | justice-daily-advisory / execute | justice-on/off/status/review/report |
-| justice-s4-advisory / execute | justice-s4-on/off/status |
+| justice-s4-advisory / execute | justice-s4-on/off/status, justice-s4-routing-on/off/status |
 | justice-model-config / execute | read, preview, save (production save unavailable) |
 
 `/justice-run` (uses the Daily and S4 rows, then `session.prompt`; no separate RPC row).

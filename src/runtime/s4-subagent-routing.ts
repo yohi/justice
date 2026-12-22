@@ -76,15 +76,17 @@ export function parseS4RequestMarker(description: string): S4RequestMarker {
   return Object.freeze({ state: "VALID", requestID, description: match[2] ?? "" });
 }
 
+const isObject = (value: unknown): boolean => typeof value === "object" && value !== null;
+
 function validProjection(projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>): boolean {
   if (!validID(projection.sessionID) || typeof projection.directory !== "string" || projection.directory.length === 0 ||
     !Array.isArray(projection.entries) || projection.entries.length === 0 || projection.entries.length > MAX_ROUTING_REQUESTS) return false;
   const seen = new Set<string>();
   for (const entry of projection.entries) {
-    if (!validID(entry.requestID) || seen.has(entry.requestID)) return false;
+    if (!isObject(entry) || !validID(entry.requestID) || seen.has(entry.requestID)) return false;
     seen.add(entry.requestID);
     if (entry.state === "CANDIDATE_ONLY") {
-      if (!validID(entry.nativeAgent) || !validID(entry.candidate.provider) || !validID(entry.candidate.model) ||
+      if (!isObject(entry.candidate) || !validID(entry.nativeAgent) || !validID(entry.candidate.provider) || !validID(entry.candidate.model) ||
         (entry.candidate.variant !== undefined && !validID(entry.candidate.variant))) return false;
     } else if (entry.state !== "UNAVAILABLE" || (entry.nativeAgent !== undefined && !validID(entry.nativeAgent))) {
       return false;

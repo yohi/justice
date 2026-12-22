@@ -111,6 +111,13 @@ describe("S4 subagent routing eligibility", () => {
     ["an invalid unavailable Agent", { entries: [
       { requestID: "review:deep", nativeAgent: "bad agent", state: "UNAVAILABLE" },
     ] }],
+    ["a null entry", { entries: [null] }],
+    ["a missing candidate", { entries: [
+      { requestID: "review:deep", nativeAgent: "reviewer", state: "CANDIDATE_ONLY" },
+    ] }],
+    ["a null candidate", { entries: [
+      { requestID: "review:deep", nativeAgent: "reviewer", state: "CANDIDATE_ONLY", candidate: null },
+    ] }],
   ] as const)("refuses a malformed active projection with %s", (_case, overrides) => {
     const malformed = { ...projection, ...overrides } as unknown as S4SubagentRoutingProjection;
     expect(eligible({ projection: malformed })).toEqual({ outcome: "SKIP", reason: "SNAPSHOT_INVALID" });
