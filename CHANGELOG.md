@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## [6.13.0](https://github.com/yohi/justice/compare/v6.12.0...v6.13.0) (2026-12-22)
+
+
+### Features
+
+* **s4:** enable native subagent model routing ([4be3f40](https://github.com/yohi/justice/commit/4be3f40e4f853bed3d1ee2f064250af1a5881b00))
+* S4サブエージェントのモデルルーティングを追加 ([88ffbf7](https://github.com/yohi/justice/commit/88ffbf7bc773050218a88df79faf5cff13ff3ba2))
+
+
+### Bug Fixes
+
+* **s4:** complete native subagent model routing acceptance ([aef72d6](https://github.com/yohi/justice/commit/aef72d639641ba5664a34f85b972c649dbb9fdf3))
+* **s4:** routingのSTATUS表示・案内先とprojection検証を是正 ([a50550d](https://github.com/yohi/justice/commit/a50550dc6d2e0e60f539c3e4ca69116064f17962))
+* **s4:** routing適用直前のAgent model再確認とE2E・テストの不備を是正 ([6a89e95](https://github.com/yohi/justice/commit/6a89e952f42d7503c49da6e5d0dd4d7b263f2379))
+* **s4:** routing適用直前のAgent model再読をSession確認の後に行う ([13436d7](https://github.com/yohi/justice/commit/13436d7ed6ed4192ae3c23d2c8d2390d9588608b))
+* **s4:** サブエージェントルーティングの世代境界と利用可否を是正 ([72734c7](https://github.com/yohi/justice/commit/72734c780c762aeb23e1c8cf8dad84765aad6ce0))
+
 ## [6.12.0](https://github.com/yohi/justice/compare/v6.11.0...v6.12.0) (2026-12-21)
 
 
