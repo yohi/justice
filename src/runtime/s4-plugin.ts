@@ -321,8 +321,8 @@ export async function registerS4Plugin(
           };
           const earlierAgent = eligibleAgent(await context.agent.list());
           if (earlierAgent === undefined) return;
-          // The Agent is read again with the final Session check, so a model configured while the
-          // Hook waited is seen. `apply` runs synchronously after both reads.
+          // The Agent is read again after the final Session read, so a model configured while the
+          // Hook waited is seen. `apply` runs synchronously after that Agent read.
           const committed = await lease.commit(() => context.agent.list(), (projection, latestList) => {
             const latestAgent = eligibleAgent(latestList);
             if (latestAgent === undefined) return;

@@ -321,8 +321,9 @@ export type S4CommandDeps = Readonly<{
 /** One Hook invocation's claim on the routing opt-in and S4 activation that were current when it started. */
 export type S4RoutingLease = Readonly<{
   /**
-   * Runs `read` alongside the final Session read, re-validates the Session and both generations,
-   * then runs `apply` with no await in between, so the caller's Host state is as late as the Session.
+   * Runs the final Session read and then `read`, re-validates that Session and both generations,
+   * then runs `apply` with no await in between. `read` goes last so the caller's Host state is the
+   * freshest; a Host-side Session change made while `read` is pending is not seen.
    * Returns false, without calling `apply`, when anything changed. Read errors are thrown.
    */
   commit<T>(
@@ -558,7 +559,8 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
         read: () => Promise<T>,
         apply: (projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>, value: T) => void,
       ): Promise<boolean> => {
-        const [session, value] = await Promise.all([deps.getSession(sessionID), read()]);
+        const session = await deps.getSession(sessionID);
+        const value = await read();
         if (!unchanged() || checkSession(session, sessionID) !== undefined) return false;
         const projection = service.routingProjection(sessionID, directory);
         if (projection.state !== "ACTIVE") return false;

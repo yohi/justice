@@ -885,7 +885,7 @@ async function plugin(options: {
   port: ConfigReadPort;
   models?: unknown;
   agentList?: () => Promise<unknown>;
-  sessionRead?: () => void;
+  sessionRead?: () => void | Promise<void>;
   toolHookThrows?: boolean;
   location?: { directory?: string; project?: { id?: string }; workspaceID?: string };
 }) {
@@ -906,7 +906,7 @@ async function plugin(options: {
     },
     session: {
       get: async ({ sessionID }: { sessionID: string }) => {
-        options.sessionRead?.();
+        await options.sessionRead?.();
         return validSession(sessionID);
       },
       hook: async (_name: string, cb: typeof hook) => { hook = cb; return handle; },
@@ -961,7 +961,7 @@ function legacyRoutingConfig() {
 
 async function routingPlugin(options: {
   agentList?: () => Promise<unknown>;
-  sessionRead?: () => void;
+  sessionRead?: () => void | Promise<void>;
   toolHookThrows?: boolean;
 } = {}) {
   const p = await plugin({ s4: legacyRoutingConfig(), port: new MemPort(), ...options });
@@ -1153,6 +1153,37 @@ describe("registerS4Plugin with model configuration", () => {
     await p.runBefore({ tool: "subagent", sessionID: "parent", input });
 
     expect(configured).toBe(true);
+    expect(input).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
+    await p.registration?.dispose();
+  });
+
+  it("does not override an Agent model configured while the final Session read is pending", async () => {
+    let sessionReads: number | undefined;
+    let configured = false;
+    let releaseSession!: () => void;
+    let signalSession!: () => void;
+    const entered = new Promise<void>(resolve => { signalSession = resolve; });
+    const pendingSession = new Promise<void>(resolve => { releaseSession = resolve; });
+    const p = await routingPlugin({
+      sessionRead: () => {
+        if (sessionReads === undefined || ++sessionReads !== 2) return;
+        signalSession();
+        return pendingSession;
+      },
+      agentList: async () => listed(nativeAgents.map(agent => configured && agent.id === "reviewer"
+        ? { ...agent, model: { providerID: "provider-a", id: "model-a" } }
+        : agent)),
+    });
+    sessionReads = 0;
+    const input: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+    const pending = p.runBefore({ tool: "subagent", sessionID: "parent", input });
+    await entered;
+    // Let any Agent read already in flight settle before the model is configured.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    configured = true;
+    releaseSession();
+    await pending;
+
     expect(input).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
     await p.registration?.dispose();
   });
