@@ -76,7 +76,7 @@ Native First / Superpowers Firstを原則とし、Hostの実行機能を重複�
 
 Request名は利用者定義であり、組込みのAgent起動コマンドではありません。例えば `implementer`、`reviewer`、`architect`、`explorer` に異なるモデル候補を設定できます。親Agentは必要性がある場合だけ専門Agentへ委譲します。任意のNative Agent Libraryとして [Freedom](https://github.com/yohi/freedom) を導入・承認している場合は、Kira（実装）、Andrew（読取り専用の設計・レビュー）、Meyrin（読取り専用の探索）を利用できます。専門Agentに権限がない外部調査、テスト実行、特権操作は親Agentが担当します。Primary Agent切替はChild Sessionの隔離ではなく、@ mentionのみで委譲が成立するわけでもありません。Hostの実効権限とAgent Libraryの制約に従います。Read-onlyはOS Sandboxではありません。JusticeはFreedomを必須とせず、Agent登録や実効権限の証明も行いません。
 
-S4は設定済み候補、Policy、Native CatalogからGuidanceを選択します。すべてのTaskに最も高価なモデルを使うのではなく、役割に十分な能力を選びます。Availabilityは利用者設定であり利用枠の実測ではありません。UNKNOWNは推薦・Fallbackを停止するため、根拠なしに昇格させません。S4が利用不能なら、承認済みNative Model/Provider Policyの範囲内でのみ進め、許可経路がなければ対象Taskを停止します。S4は権限付与、実行モデルの自動適用、Subagent起動、Provider失敗時のRetry、利用枠の強制を行いません。Model Managerは閲覧・Draft・Previewまでです。任意の [Model Presets](configuration.md#model-preset-configuration) はDaily・S4と独立したモデル固有Guidanceです。Contextへの追加成功だけで効果が確立したとは判断しません。
+S4は設定済み候補、Policy、Native CatalogからGuidanceを選択します。すべてのTaskに最も高価なモデルを使うのではなく、役割に十分な能力を選びます。Availabilityは利用者設定であり利用枠の実測ではありません。UNKNOWNは推薦・Fallbackを停止するため、根拠なしに昇格させません。S4が利用不能なら、承認済みNative Model/Provider Policyの範囲内でのみ進め、許可経路がなければ対象Taskを停止します。S4は権限付与、Subagent起動、Provider失敗時のRetry、利用枠の強制を行いません。実行モデルを適用するのは、個別に有効化した[S4 Subagent Routing](#s4-subagent-routing)だけです。Model Managerは閲覧・Draft・Previewまでです。任意の [Model Presets](configuration.md#model-preset-configuration) はDaily・S4と独立したモデル固有Guidanceです。Contextへの追加成功だけで効果が確立したとは判断しません。
 
 ### レビュー・証拠・完了
 
@@ -127,7 +127,7 @@ stop_here: true
 
 ### 委譲先のモデル
 
-Agentへ委譲できるかと、どのモデルでdispatchするかは別の問いです。Mapはモデルを推薦せず、モデルが表示されないことは委譲不能を意味しません。Skillは次の順でモデルを選びます。利用者の明示指示、次に既存のModel/Provider Policyに適合するモデル（例: S4がONのときのS4候補）です。どちらでも決まらない場合、親は推測や `model` の黙っての省略をせず、利用者に確認します。`model` の省略は利用者が許可した場合に限り、その場合の実効モデルは未確認です。
+Agentへ委譲できるかと、どのモデルでdispatchするかは別の問いです。Mapはモデルを推薦せず、モデルが表示されないことは委譲不能を意味しません。Skillは次の順でモデルを選びます。利用者の明示指示、次に既存のModel/Provider Policyに適合するモデル（例: S4がONのときのS4候補）です。どちらでも決まらない場合、親は推測や `model` の黙っての省略をせず、利用者に確認します。`model` の省略は利用者が許可した場合に限り（[S4 Subagent Routing](#s4-subagent-routing)のONは、Request markerを付けた呼び出しについて省略を許可します）、その場合の実効モデルは未確認です。
 
 SkillはDelegation Mapが有効なときだけ登録され、MapにはDelegation Guidanceのための Skill への案内行だけが含まれます（Owner優先とモデル選択順序の短いヘッダー文を除く）。上記の語彙は、このページとSkillで説明し、Mapには載せません。
 
@@ -198,9 +198,23 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 
 /justice-s4-offで以後のGuidanceを停止します。既に供給されたContextは消えません。設定編集後は明示的にONし直します。Active Snapshotは自動更新されず、再有効化失敗時も以前のSnapshotは復活しません。
 
-S4はAgent起動・Native Model上書き・Provider失敗時の再試行・利用枠取得を行いません。推薦に従うかは親Agentが判断します。Git linked worktreeでは、Gitの管理ファイルの構造検査に通った場合に限り、S4・Delegation Map・Model ManagerがGlobalとProjectの`justice.jsonc`を読みます。この検査が示すのは構造的整合性（structural consistency）であり、真正性（authenticity）や認可（authorization）ではありません。Project層はWorktree自身の`.opencode/justice.jsonc`で、メインリポジトリからの継承も上位ディレクトリの探索もありません。bare repository由来・prunable・移動済み（`git worktree move`後の旧パス）のWorktreeは利用不可で、それ以外も安全側（fail closed）で停止します。Workspaceは対応外で、Model ManagerのSaveも引き続き利用できません。
+S4 AdvisoryはAgent起動・Native Model上書き・Provider失敗時の再試行・利用枠取得を行いません。推薦に従うかは親Agentが判断します。Git linked worktreeでは、Gitの管理ファイルの構造検査に通った場合に限り、S4・Delegation Map・Model ManagerがGlobalとProjectの`justice.jsonc`を読みます。この検査が示すのは構造的整合性（structural consistency）であり、真正性（authenticity）や認可（authorization）ではありません。Project層はWorktree自身の`.opencode/justice.jsonc`で、メインリポジトリからの継承も上位ディレクトリの探索もありません。bare repository由来・prunable・移動済み（`git worktree move`後の旧パス）のWorktreeは利用不可で、それ以外も安全側（fail closed）で停止します。Workspaceは対応外で、Model ManagerのSaveも引き続き利用できません。
 
 各値の根拠となるroot検証は`MAIN`・`LINKED_WORKTREE`・`UNVERIFIED`・`UNKNOWN`で表示されます。表示箇所はS4の`Snapshot Project Root`と`Current Project Root`（STATUS）行、ON失敗時の`projectRoot=`、Model Managerの`Project Root`行、Dailyの`delegation.projectRoot`です。`UNKNOWN`はその出力に対応する検証結果が無いことを意味します。`projectRoot=MAIN`または`LINKED_WORKTREE`を伴う`CONTEXT_UNAVAILABLE`に限り、rootは検証済みですがGlobalまたはProject設定の場所を特定できない、または設定ファイルを読めないことを示します。それ以外の失敗では、タグはroot検証結果だけを示します。
+
+### S4 Subagent Routing
+
+Routingは独立した同意設定で、すべてのSessionで既定はOFFです。S4をONにしても有効にならず、RoutingをONにしてもS4は有効化されません。
+
+- `/justice-s4-routing-on` — 選択中のSessionで有効化します。
+- `/justice-s4-routing-off` — 無効化します。
+- `/justice-s4-routing-status` — 有効化状態とmarkerの書式を表示します。
+
+利用するには、S4を有効化してRoutingをONにし、ONであることを親Agentに伝えます（AgentはTUIの状態を読めません）。Agentは `model` を指定せずに `subagent` を呼び、`description` を `[justice:<Request ID>]` と半角スペース1つで始めます。JusticeがS4候補のモデルを補完し、markerを取り除きます。
+
+次のいずれかに当てはまる場合、Justiceは呼び出しをAgentが書いたまま変更しません。既存の子 `sessionID`、明示 `model`、Agentに設定されたモデル、markerの欠落・不正・未知、Agentの不一致、S4 Snapshotの利用不可、確認中の同意設定・S4有効化・Sessionの変化です。この場合の子のモデルはNative OpenCodeの選択に従い、Justiceは確認しません。
+
+ONまたはSTATUSの `reason=HOOK_UNAVAILABLE` は、このHostではRoutingを実行できず、何も有効化していないことを示します。Justiceより後に別のPluginが呼び出しを変更する可能性があり、実モデルがmarkerを付ける保証もありません。
 
 ## Model Manager
 

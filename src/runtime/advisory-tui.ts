@@ -34,7 +34,7 @@ import {
   type StepOutcome,
 } from "./workflow-launch";
 import {
-  S4_COMMAND_NAMES,
+  S4_ALL_COMMAND_NAMES,
   S4_RPC_DEFINITION,
   parseS4RpcRequest,
   parseS4RpcResponse,
@@ -226,15 +226,33 @@ const S4_COMMANDS: Readonly<
     description: "Show a point-in-time snapshot of Justice S4 advisory for this session (read-only)",
     mutation: false,
   },
+  "justice-s4-routing-on": {
+    title: "Justice: S4 Subagent Routing ON",
+    description: "Opt in to automatic S4 model completion for eligible Native subagent calls in this session",
+    mutation: true,
+  },
+  "justice-s4-routing-off": {
+    title: "Justice: S4 Subagent Routing OFF",
+    description: "Opt out of automatic S4 model completion for Native subagent calls in this session",
+    mutation: true,
+  },
+  "justice-s4-routing-status": {
+    title: "Justice: S4 Subagent Routing Status",
+    description: "Show independent session-scoped S4 Subagent Routing opt-in state and Request ID marker guidance",
+    mutation: false,
+  },
 };
 const S4_NO_SESSION_TEXT =
   "Justice S4 Advisory: no session is selected. Open a session first (nothing was sent, created or changed).";
 const S4_UNAVAILABLE_TEXT =
   "Justice S4 Advisory: UNAVAILABLE. The S4 request could not be sent for this view (nothing was sent or changed).";
-const S4_INVALID_RESPONSE_TEXT =
-  "Justice S4 Advisory: UNAVAILABLE (invalid server response). The result and the S4 state are UNKNOWN. Not retried; run /justice-s4-status to check.";
-const S4_UNKNOWN_TEXT =
-  "Justice S4 Advisory: result UNKNOWN. The request timed out or the connection failed, so the S4 state was not confirmed. Not retried; run /justice-s4-status to check.";
+/** Unconfirmed results point at the STATUS command that actually shows the affected state. */
+const s4StatusHint = (name: S4CommandName): string =>
+  name.startsWith("justice-s4-routing-") ? "/justice-s4-routing-status" : "/justice-s4-status";
+const s4InvalidResponseText = (name: S4CommandName): string =>
+  `Justice S4 Advisory: UNAVAILABLE (invalid server response). The result and the S4 state are UNKNOWN. Not retried; run ${s4StatusHint(name)} to check.`;
+const s4UnknownText = (name: S4CommandName): string =>
+  `Justice S4 Advisory: result UNKNOWN. The request timed out or the connection failed, so the S4 state was not confirmed. Not retried; run ${s4StatusHint(name)} to check.`;
 const S4_PAGING_UNAVAILABLE_TEXT =
   "Justice S4 Advisory: UNAVAILABLE. The result needs several dialog pages, which this view cannot show safely, so no partial result is shown.";
 const S4_BUSY_TEXT = "Justice S4 Advisory: an S4 command is already running for this session.";
@@ -535,10 +553,6 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           S4_PAGING_UNAVAILABLE_TEXT,
         );
 
-      /** STATUS is a point-in-time snapshot shown in a paged Dialog. */
-      const showS4Status = (text: string, sessionID: string, directory: string, token: number): Promise<void> =>
-        showS4Dialog(S4_COMMANDS["justice-s4-status"].title, text, sessionID, directory, token);
-
       const runS4 = async (name: S4CommandName): Promise<void> => {
         const spec = S4_COMMANDS[name];
         const title = spec.title;
@@ -557,7 +571,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
             return;
           }
           const directory = ctx.location?.directory;
-          const request = parseS4RpcRequest({ command: name, sessionID, directory });
+    const request = parseS4RpcRequest({ command: name, sessionID, directory });
           if (request === null) {
             toast(S4_UNAVAILABLE_TEXT, "warning");
             return;
@@ -586,22 +600,19 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           }
           if (!isCurrentS4View(request.sessionID, request.directory, token)) return;
           if (transportFailed) {
-            await showS4Dialog(title, S4_UNKNOWN_TEXT, request.sessionID, request.directory, token);
+            await showS4Dialog(title, s4UnknownText(name), request.sessionID, request.directory, token);
             return;
           }
           if (response === null) {
-            await showS4Dialog(title, S4_INVALID_RESPONSE_TEXT, request.sessionID, request.directory, token);
+            await showS4Dialog(title, s4InvalidResponseText(name), request.sessionID, request.directory, token);
             return;
           }
           if (response.outcome === "OK" && spec.mutation) {
             toast(response.text, "success");
             return;
           }
-          if (response.outcome === "OK") {
-            await showS4Status(response.text, request.sessionID, request.directory, token);
-            return;
-          }
-          // REJECTED / UNAVAILABLE (including SUPERSEDED): the reason goes to a Dialog, never a Toast.
+          // Non-mutation OK (a point-in-time STATUS), REJECTED and UNAVAILABLE (including SUPERSEDED)
+          // go to a paged Dialog under the command's own title, never a Toast.
           await showS4Dialog(title, response.text, request.sessionID, request.directory, token);
         } catch {
           /* fail-open: an S4 display failure must never reach the Host */
@@ -796,7 +807,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
       try {
         ctx.keymap.layer(() => ({
           mode: "global",
-          commands: S4_COMMAND_NAMES.map((name) => {
+          commands: S4_ALL_COMMAND_NAMES.map((name) => {
             const spec = S4_COMMANDS[name];
             return {
               id: `justice.s4.${name}`,

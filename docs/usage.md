@@ -73,7 +73,7 @@ These are process choices, not plugin modes. High-risk work does not authorize S
 
 Request names are user-defined, not built-in dispatch commands. A typical configuration can use `implementer`, `reviewer`, `architect` and `explorer` with distinct model candidates. A parent agent coordinates and delegates only when it adds value. Where installed and authorized, an optional native agent library such as [Freedom](https://github.com/yohi/freedom) can supply Kira (implementation), Andrew (read-only architecture/review) and Meyrin (read-only exploration). The parent handles external research, test execution and privileged operations when a specialist lacks those permissions. A primary-agent switch is not child-session isolation; an @ mention alone is not delegation. Respect the host's actual permission results and the agent library's limits; read-only is not an OS sandbox. Justice does not require Freedom, register its agents or prove their effective permissions.
 
-S4 selects guidance from configured candidates, policy and native catalog facts. Choose sufficient capability for the role rather than the most expensive model for every task. Availability is user-configured, not measured subscription capacity; UNKNOWN stops recommendations/fallback and must not be promoted without evidence. If S4 is unavailable, continue only within the approved native model/provider policy, or stop the affected task if no authorized route exists. S4 neither grants permission nor automatically applies a model, launches a subagent, retries a provider failure or enforces quotas. Model Manager is read/draft/preview only. Optional [Model Presets](configuration.md#model-preset-configuration) add bounded model-specific guidance independently of Daily and S4; their effectiveness is not established by successful context insertion.
+S4 selects guidance from configured candidates, policy and native catalog facts. Choose sufficient capability for the role rather than the most expensive model for every task. Availability is user-configured, not measured subscription capacity; UNKNOWN stops recommendations/fallback and must not be promoted without evidence. If S4 is unavailable, continue only within the approved native model/provider policy, or stop the affected task if no authorized route exists. S4 neither grants permission, launches a subagent, retries a provider failure nor enforces quotas, and it applies a model only through the separately opted-in [S4 Subagent Routing](#s4-subagent-routing). Model Manager is read/draft/preview only. Optional [Model Presets](configuration.md#model-preset-configuration) add bounded model-specific guidance independently of Daily and S4; their effectiveness is not established by successful context insertion.
 
 ### Review, evidence and completion
 
@@ -124,7 +124,7 @@ Write one line in your task instruction to state the execution method for the `s
 
 ### Models for delegated work
 
-Whether an agent can be delegated to and which model to dispatch with are separate questions. The Map never recommends a model, and "no model shown" does not mean delegation is impossible. The skill picks the model in this order: your explicit instruction, then a model that complies with the existing model/provider policy (for example an S4 candidate when S4 is ON). If neither decides it, the parent asks you instead of guessing or silently omitting `model`. Omitting `model` is acceptable only when you allowed it, and the effective model in that case is not verified.
+Whether an agent can be delegated to and which model to dispatch with are separate questions. The Map never recommends a model, and "no model shown" does not mean delegation is impossible. The skill picks the model in this order: your explicit instruction, then a model that complies with the existing model/provider policy (for example an S4 candidate when S4 is ON). If neither decides it, the parent asks you instead of guessing or silently omitting `model`. Omitting `model` is acceptable only when you allowed it (turning [S4 Subagent Routing](#s4-subagent-routing) ON allows it for calls that carry a Request marker), and the effective model in that case is not verified.
 
 The skill is registered only when the Delegation Map is enabled, and the Map carries only a skill pointer for delegation guidance (plus short owner-precedence and model-order header text). The vocabulary above is explained here and in the skill, not in the Map.
 
@@ -195,9 +195,23 @@ Prepare [model configuration](configuration.md#s4-model-configuration) or draft 
 
 Use /justice-s4-off to stop future guidance; delivered context is not removed. Run explicit ON again after editing files. Active snapshots do not update automatically; a failed reactivation does not restore the previous snapshot.
 
-S4 does not dispatch agents, overwrite native models, retry failed provider calls or measure quota. The parent agent decides whether to follow guidance. In a Git linked worktree, S4, the Delegation Map and Model Manager read Global and Project `justice.jsonc` only if the worktree passes a structural check of the Git administrative files. The check shows structural consistency, not authenticity or authorization. The Project layer is the worktree's own `.opencode/justice.jsonc`, with no main-repository inheritance and no ancestor search; bare-repository-derived, prunable and moved worktrees (the old path after `git worktree move`) are unavailable, and anything else fails closed. Workspace contexts are unsupported, and Model Manager Save remains unavailable.
+S4 Advisory does not dispatch agents, overwrite native models, retry failed provider calls or measure quota. The parent agent decides whether to follow guidance. In a Git linked worktree, S4, the Delegation Map and Model Manager read Global and Project `justice.jsonc` only if the worktree passes a structural check of the Git administrative files. The check shows structural consistency, not authenticity or authorization. The Project layer is the worktree's own `.opencode/justice.jsonc`, with no main-repository inheritance and no ancestor search; bare-repository-derived, prunable and moved worktrees (the old path after `git worktree move`) are unavailable, and anything else fails closed. Workspace contexts are unsupported, and Model Manager Save remains unavailable.
 
 The root verification behind each value is shown as `MAIN`, `LINKED_WORKTREE`, `UNVERIFIED` or `UNKNOWN`: S4 `Snapshot Project Root` and `Current Project Root` (STATUS) lines, `projectRoot=` on an ON failure, the Model Manager `Project Root` line and Daily `delegation.projectRoot`. `UNKNOWN` means no verification result exists for that output. Only `CONTEXT_UNAVAILABLE` with `projectRoot=MAIN` or `LINKED_WORKTREE` indicates that the root was verified but a Global or Project configuration location could not be determined or a configuration file could not be read. For other failures, the tag reports only the root verification result.
+
+### S4 Subagent Routing
+
+Routing is a separate opt-in, OFF by default for every session. S4 ON does not enable it, and enabling it does not activate S4.
+
+- `/justice-s4-routing-on` — opt in for the selected session.
+- `/justice-s4-routing-off` — opt out.
+- `/justice-s4-routing-status` — show the opt-in state and the marker format.
+
+To use it, activate S4, turn Routing ON, and tell the parent agent that it is ON (the agent cannot read the TUI state). The agent calls `subagent` without `model` and starts `description` with `[justice:<Request ID>]` and one space. Justice then fills in the S4 candidate and removes the marker.
+
+Justice leaves the call exactly as the agent wrote it when anything does not match: an existing child `sessionID`, an explicit `model`, a configured Agent model, a missing, invalid or unknown marker, a different Agent, an unavailable S4 snapshot, or a change of opt-in, S4 activation or Session while the call was being checked. The child then runs on whatever model Native OpenCode selects, which Justice does not verify.
+
+`reason=HOOK_UNAVAILABLE` from ON or STATUS means routing cannot run on this host and nothing was opted in. Another plugin can still change the call after Justice, and a real model may not add the marker.
 
 ## Model Manager
 

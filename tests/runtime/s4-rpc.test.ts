@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelConfigMeta, S4MultiInput } from "../../src/core/s4-guidance";
 import { ADVISORY_RPC_DEFINITION } from "../../src/runtime/advisory-rpc";
 import { createS4Advisory, type S4AdvisoryService, type S4StatusSnapshot } from "../../src/runtime/s4-advisory";
+import { createS4SubagentRoutingSessions } from "../../src/runtime/s4-subagent-routing-session";
 import {
   S4_COMMAND_NAMES,
   S4_RPC_DEFINITION,
@@ -57,6 +58,7 @@ type LoadImpl = (call: number) => Promise<S4MultiInput | undefined>;
 
 type Harness = {
   real: ReturnType<typeof createS4Advisory>;
+  routing: ReturnType<typeof createS4SubagentRoutingSessions>;
   calls: { onMulti: number; off: number; session: number; load: number };
   controller: ReturnType<typeof createS4CommandController>;
   send(command: S4CommandName, sessionID?: string, directory?: string): Promise<S4RpcResponse>;
@@ -65,8 +67,14 @@ type Harness = {
   state(sessionID?: string): string;
 };
 
-function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot?: () => S4StatusSnapshot; afterGuidanceText?: () => void } = {}): Harness {
+function harness(options: {
+  onMulti?: (real: boolean) => boolean;
+  statusSnapshot?: () => S4StatusSnapshot;
+  afterGuidanceText?: () => void;
+  maxRoutingSessions?: number;
+} = {}): Harness {
   const real = createS4Advisory();
+  const routing = createS4SubagentRoutingSessions(options.maxRoutingSessions);
   const calls = { onMulti: 0, off: 0, session: 0, load: 0 };
   let sessionImpl: SessionImpl = async id => validSession(id);
   let loadImpl: LoadImpl = async () => input;
@@ -92,6 +100,7 @@ function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot
     projectID: "project",
     version: "6.1.0",
     getSession: (sessionID: string): Promise<unknown> => sessionImpl(sessionID, ++calls.session),
+    routingSessions: routing,
     // Legacy-shaped mocks are adapted to ActivationResult: undefined keeps its former ACTIVATION_FAILED
     // meaning and a thrown error still propagates (NATIVE_READ_FAILED in the controller).
     loadInput: async (): Promise<ActivationResult> => {
@@ -103,12 +112,59 @@ function harness(options: { onMulti?: (real: boolean) => boolean; statusSnapshot
   const send = (command: S4CommandName, sessionID = "parent", directory = DIRECTORY): Promise<S4RpcResponse> =>
     controller.handle({ command, sessionID, directory });
   return {
-    real, calls, controller, send,
+    real, routing, calls, controller, send,
     setSession(impl: SessionImpl): void { sessionImpl = impl; },
     setLoad(impl: LoadImpl): void { loadImpl = impl; },
     state: (sessionID = "parent"): string => real.statusSnapshot(sessionID, DIRECTORY).state,
   };
 }
+
+describe("S4 subagent routing RPC", () => {
+  it("keeps Routing opt-in independent from S4 activation and deactivation", async () => {
+    const h = harness();
+
+    const initial = await h.send("justice-s4-routing-status");
+    expect(initial.outcome).toBe("OK");
+    expect(initial.text).toContain("state=OFF");
+    expect(h.routing.isOn("parent")).toBe(false);
+
+    const enabled = await h.send("justice-s4-routing-on");
+    expect(enabled.outcome).toBe("OK");
+    expect(h.routing.isOn("parent")).toBe(true);
+
+    await h.send("justice-s4-on");
+    expect(h.state()).toBe("ON");
+    expect(h.routing.isOn("parent")).toBe(true);
+
+    await h.send("justice-s4-off");
+    expect(h.state()).toBe("OFF");
+    expect(h.routing.isOn("parent")).toBe(true);
+
+    const disabled = await h.send("justice-s4-routing-off");
+    expect(disabled.outcome).toBe("OK");
+    expect(h.routing.isOn("parent")).toBe(false);
+    expectSafe(disabled);
+  });
+
+  it("does not change Routing state when the command location is rejected", async () => {
+    const h = harness();
+    const response = await h.send("justice-s4-routing-on", "parent", "/other");
+
+    expect(response.outcome).toBe("REJECTED");
+    expect(h.routing.isOn("parent")).toBe(false);
+  });
+
+  it("reports capacity refusal instead of claiming Routing ON", async () => {
+    const h = harness({ maxRoutingSessions: 1 });
+    h.routing.turnOn("other-session");
+
+    const response = await h.send("justice-s4-routing-on");
+
+    expect(response.outcome).toBe("UNAVAILABLE");
+    expect(response.text).toContain("reason=SESSION_CAPACITY state=OFF");
+    expect(h.routing.isOn("parent")).toBe(false);
+  });
+});
 
 function expectSafe(response: S4RpcResponse): void {
   expect(response.text.length).toBeLessThanOrEqual(S4_RPC_MAX_TEXT);
@@ -119,6 +175,74 @@ function expectSafe(response: S4RpcResponse): void {
   expect(response.text).not.toContain("Error");
   expect(parseS4RpcResponse(response)).toEqual(response);
 }
+
+describe("S4 subagent routing generation", () => {
+  /** Holds the first Session read so a later command can overtake it. */
+  function holdFirstSessionRead(h: Harness): Deferred<unknown> {
+    const gate = deferred<unknown>();
+    h.setSession(async (id, call) => (call === 1 ? gate.promise : validSession(id)));
+    return gate;
+  }
+
+  it.each([
+    ["ON", "OFF", "justice-s4-routing-on", "justice-s4-routing-off", false],
+    ["OFF", "ON", "justice-s4-routing-off", "justice-s4-routing-on", true],
+  ] as const)("supersedes a delayed %s once a later %s is validated", async (_a, _b, older, newer, expected) => {
+    const h = harness();
+    const gate = holdFirstSessionRead(h);
+    const delayed = h.send(older);
+    await flush();
+    expect((await h.send(newer)).outcome).toBe("OK");
+
+    gate.resolve(validSession("parent"));
+    const stale = await delayed;
+
+    expect(stale.outcome).toBe("REJECTED");
+    expect(stale.text).toContain("SUPERSEDED");
+    expect(h.routing.isOn("parent")).toBe(expected);
+    expectSafe(stale);
+  });
+
+  it("does not let a later invalid request supersede a pending ON", async () => {
+    const h = harness();
+    const gate = deferred<unknown>();
+    h.setSession(async (id, call) => (call === 1 ? gate.promise : { ...(validSession(id) as object), projectID: "other" }));
+    const delayed = h.send("justice-s4-routing-on");
+    await flush();
+    expect((await h.send("justice-s4-routing-off")).outcome).toBe("REJECTED");
+
+    gate.resolve(validSession("parent"));
+
+    expect((await delayed).outcome).toBe("OK");
+    expect(h.routing.isOn("parent")).toBe(true);
+  });
+
+  it("does not let Advisory commands supersede a pending Routing ON", async () => {
+    const h = harness();
+    const gate = holdFirstSessionRead(h);
+    const delayed = h.send("justice-s4-routing-on");
+    await flush();
+    await h.send("justice-s4-off");
+
+    gate.resolve(validSession("parent"));
+
+    expect((await delayed).outcome).toBe("OK");
+    expect(h.routing.isOn("parent")).toBe(true);
+  });
+
+  it("applies nothing when disposed while the Session read is pending", async () => {
+    const h = harness();
+    const gate = holdFirstSessionRead(h);
+    const delayed = h.send("justice-s4-routing-on");
+    await flush();
+    h.controller.dispose();
+
+    gate.resolve(validSession("parent"));
+
+    expect((await delayed).text).toContain("DISPOSED");
+    expect(h.routing.isOn("parent")).toBe(false);
+  });
+});
 
 describe("S4 RPC contract", () => {
   it("defines a dedicated RPC and leaves the Daily definition untouched", () => {
