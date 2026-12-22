@@ -63,6 +63,8 @@ export default {
         agent: event.input && typeof event.input === "object" && typeof event.input.agent === "string" ? event.input.agent : undefined,
         model: event.input && typeof event.input === "object" ? modelOf(event.input.model) : undefined,
         description: event.input && typeof event.input === "object" && typeof event.input.description === "string" ? event.input.description : undefined,
+        prompt: event.input && typeof event.input === "object" && typeof event.input.prompt === "string" ? event.input.prompt : undefined,
+        inputSessionID: event.input && typeof event.input === "object" && typeof event.input.sessionID === "string" ? event.input.sessionID : undefined,
       });
     });
     await tool.hook("execute.after", async (event) => {
@@ -186,12 +188,15 @@ writeFileSync(hostLogFile, hostLogs);
 type ModelIdentity = Readonly<{ providerID: string; modelID: string; variant?: string }>;
 type HookEvidence = Readonly<{
   stage: "loaded" | "before" | "after";
+  tool?: string;
   parentSessionID: string;
   toolCallID: string;
   requestID?: string;
   agent?: string;
   model?: ModelIdentity;
   description?: string;
+  prompt?: string;
+  inputSessionID?: string;
   status?: string;
   rawResult?: unknown;
 }>;
@@ -199,29 +204,54 @@ type HookEvidence = Readonly<{
 type ProviderCall = Readonly<{
   /** The provider/model string exactly as the Mock Provider received it. */
   model: string;
-  /** Names of tools available in this call. */
-  toolNames: readonly string[];
-  /** Request ID derived from the actual tool_call arguments, not from scanning messages. */
-  requestID?: string;
-  /** Whether this call belongs to a subagent child session. */
-  isChild: boolean;
-  /** Unique tool call id from the parent assistant message, when known. */
-  toolCallID?: string;
+  /** Case name when this is a child Session call, taken from its latest user message. */
+  childCase?: string;
+}>;
+
+/** Exact arguments the Mock Provider puts into the parent's Native `subagent` tool call. */
+type SubagentArgs = Readonly<{ agent: string; description: string; prompt: string; model?: string; sessionID?: string }>;
+
+type AcceptanceCase = Readonly<{
+  name: string;
+  s4On: boolean;
+  routingOn: boolean;
+  agent: string;
+  description: string;
+  explicitModel?: string;
+  /** Model the child must actually run on. */
+  expectedModelID: string;
+  /** APPLIED: marker removed and model supplied. PRESERVED: Native input unchanged. */
+  expectedInput: "APPLIED" | "PRESERVED";
 }>;
 
 type CorrelationRow = Readonly<{
-  parentSessionID?: string;
-  requestID?: string;
+  case: string;
+  parentSessionID: string;
   nativeToolCallID?: string;
   childSessionID?: string;
   childParentID?: string;
-  agent?: string;
-  hookSelectedModel?: ModelIdentity;
+  hookObservedModel?: ModelIdentity;
   mockProviderRequestedModel?: string;
   childAssistantMessageModel?: ModelIdentity;
+  /** UNKNOWN: a link is missing or ambiguous. FAIL: a complete link contradicts the expectation. */
   verdict: "PASS" | "FAIL" | "UNKNOWN";
-  reason?: string;
+  reasons: readonly string[];
 }>;
+
+/**
+ * Text of the latest user message carrying a case token. The Host delivers background subagent results
+ * as later user messages, so the newest user message alone does not identify the current call.
+ */
+function caseText(messages: readonly unknown[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (recordOf(message) && message["role"] === "user") {
+      const text = typeof message["content"] === "string" ? message["content"] : JSON.stringify(message["content"]);
+      if (/E2E-(?:PARENT|CHILD) /u.test(text)) return text;
+    }
+  }
+  return "";
+}
 
 function recordOf(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -301,19 +331,6 @@ function closeServer(server: Server): Promise<void> {
   return new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
 }
 
-/** Resolve the wrapper to the real OpenCode 2.5.1 host executable.
- *
- * The /home/y_ohi/.local/bin/opencode wrapper refuses to run when HOME is
- * unset or relative (as the test deliberately uses for the --version probe),
- * so we detect that case and redirect to the real ELF binary it points to.
- */
-function resolveHostBinary(pathOrWrapper: string): string {
-  if (pathOrWrapper === "/home/y_ohi/.local/bin/opencode" || pathOrWrapper === "opencode") {
-    return "/home/y_ohi/.local/opt/opencode-v2-2.5.1/node_modules/.bin/opencode";
-  }
-  return pathOrWrapper;
-}
-
 /** Read and parse evidence lines from disk. */
 async function readEvidence(evidenceFile: string): Promise<HookEvidence[]> {
   const text = await readFile(evidenceFile, "utf8").catch(() => "");
@@ -369,15 +386,19 @@ function childSessionIDOf(rawResult: unknown): string | undefined {
 }
 
 describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () => {
-  it("correlates two active S4 Requests for one Native Agent through Provider and child Message", async () => {
-    const binaryEnv = process.env["JUSTICE_OPENCODE_BIN"];
-    if (!binaryEnv) throw new Error("JUSTICE_OPENCODE_BIN is required for the isolated acceptance run");
-    const binary = resolveHostBinary(binaryEnv);
+  it("correlates applied and Native-unchanged subagent calls through Provider and child Message", async () => {
+    // Pass the Host executable itself: the probe below runs without HOME, so a wrapper needing it fails.
+    const binary = process.env["JUSTICE_OPENCODE_BIN"];
+    if (!binary) throw new Error("JUSTICE_OPENCODE_BIN is required for the isolated acceptance run");
 
     const versionProcess = spawn(binary, ["--version"], { env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
     let versionOutput = "";
     versionProcess.stdout?.on("data", chunk => { versionOutput += String(chunk); });
-    await waitForExit(versionProcess);
+    // An unavailable executable emits "error" and never "exit".
+    await new Promise<void>((resolveProbe, rejectProbe) => {
+      versionProcess.once("error", rejectProbe);
+      versionProcess.once("exit", () => resolveProbe());
+    });
     expect(versionOutput.trim()).toBe(EXPECTED_VERSION);
 
     const root = await mkdtemp(resolve("/tmp/opencode", "justice-s4-routing-"));
@@ -399,8 +420,8 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
 
     try {
       const providerPort = await reservePort();
-      /** Tracks Request IDs for which the mock Provider has already generated a subagent tool_call. */
-      const subagentGeneratedForRequestID = new Set<string>();
+      /** Parent tool calls still to be generated, keyed by case name. */
+      const pendingCalls = new Map<string, SubagentArgs>();
       /** Records of actual Provider HTTP requests. */
       const providerRecords: ProviderCall[] = [];
 
@@ -414,65 +435,15 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
           for await (const chunk of request) data += String(chunk);
           const body: unknown = JSON.parse(data);
           const model = recordOf(body) && typeof body["model"] === "string" ? body["model"] : "UNKNOWN";
-          const toolNames = recordOf(body) && Array.isArray(body["tools"])
-            ? body["tools"].flatMap(tool => recordOf(tool) && recordOf(tool["function"]) && typeof tool["function"]["name"] === "string"
-                ? [tool["function"]["name"] as string]
-                : [])
-            : [];
           const messages = recordOf(body) && Array.isArray(body["messages"]) ? body["messages"] : [];
-          // Identify parent vs child Provider calls structurally. A parent call is the one
-          // where the user asks the Native agent to invoke the subagent; child calls carry
-          // the routed model and the subagent prompt, but never the parent invocation phrase.
-          // This stays correct even when the routed model happens to be "mock/parent".
-          const isParentInvocation = messages.some(m => {
-            if (!recordOf(m) || m["role"] !== "user") return false;
-            const text = typeof m["content"] === "string" ? m["content"] : JSON.stringify(m["content"]);
-            return /Invoke worker using Request /u.test(text);
-          });
-          const isChild = !isParentInvocation;
-
-          // Derive the requestID from the actual tool_call arguments when available (child call),
-          // otherwise fall back to scanning the message text for the parent prompt marker.
-          let requestID: string | undefined;
-          let toolCallID: string | undefined;
-          for (const message of messages) {
-            if (!recordOf(message) || !Array.isArray(message["tool_calls"])) continue;
-            for (const call of message["tool_calls"]) {
-              if (!recordOf(call)) continue;
-              const fn = recordOf(call["function"]) ? call["function"] : undefined;
-              const argsRaw = recordOf(fn) && typeof fn["arguments"] === "string" ? fn["arguments"] : undefined;
-              if (argsRaw === undefined) continue;
-              let args: unknown;
-              try { args = JSON.parse(argsRaw); } catch { continue; }
-              if (!recordOf(args) || args["agent"] !== "worker") continue;
-              const description = typeof args["description"] === "string" ? args["description"] : undefined;
-              const match = description ? /^\[justice:([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\] /u.exec(description) : null;
-              if (match) {
-                requestID = match[1];
-                toolCallID = typeof call["id"] === "string" ? call["id"] : undefined;
-                break;
-              }
-            }
-            if (requestID !== undefined) break;
-          }
-          if (requestID === undefined) {
-            // Parent calls carry the desired Request in the latest user prompt; the system guidance
-            // may mention all configured requests, so only scan the last user message.
-            const userMessages = messages.filter(m => recordOf(m) && m["role"] === "user");
-            const lastUser = userMessages[userMessages.length - 1];
-            const userText = recordOf(lastUser)
-              ? (typeof lastUser["content"] === "string" ? lastUser["content"] : JSON.stringify(lastUser["content"]))
-              : "";
-            requestID = ["request-a", "request-b", "request-parent"].find(id => userText.includes(id));
-          }
-
-          const shouldGenerateSubagent = isParentInvocation &&
-            typeof requestID === "string" &&
-            toolNames.includes("subagent") &&
-            !subagentGeneratedForRequestID.has(requestID);
-
-          const callID = toolCallID ?? `record-${providerRecords.length}`;
-          providerRecords.push({ model, toolNames, requestID, isChild, toolCallID: callID });
+          // Agent turns carry tools; title and summary requests reuse the same user text without them.
+          const isAgentTurn = recordOf(body) && Array.isArray(body["tools"]) && body["tools"].length > 0;
+          const userText = isAgentTurn ? caseText(messages) : "";
+          const childCase = /E2E-CHILD ([a-z0-9-]+)\b/u.exec(userText)?.[1];
+          const parentCase = childCase === undefined ? /E2E-PARENT ([a-z0-9-]+)\b/u.exec(userText)?.[1] : undefined;
+          const toolArgs = parentCase === undefined ? undefined : pendingCalls.get(parentCase);
+          if (parentCase !== undefined && toolArgs !== undefined) pendingCalls.delete(parentCase);
+          providerRecords.push({ model, childCase });
 
           const send = (delta: Record<string, unknown>, finishReason: string | null = null) => {
             response.write(`data: ${JSON.stringify({
@@ -485,22 +456,14 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
           };
 
           response.writeHead(200, { "content-type": "text/event-stream" });
-          if (shouldGenerateSubagent) {
-            subagentGeneratedForRequestID.add(requestID);
+          if (toolArgs !== undefined) {
             send({
               role: "assistant",
               tool_calls: [{
                 index: 0,
-                id: callID,
+                id: `call-${parentCase}`,
                 type: "function",
-                function: {
-                  name: "subagent",
-                  arguments: JSON.stringify({
-                    agent: "worker",
-                    description: `[justice:${requestID}] inspect the fixture`,
-                    prompt: `Request ${requestID}: reply with exactly ROUTING_CHILD_COMPLETE.`,
-                  }),
-                },
+                function: { name: "subagent", arguments: JSON.stringify(toolArgs) },
               }],
             });
             send({}, "tool_calls");
@@ -552,25 +515,40 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
           routeA: { model: "mock/model-a" },
           routeB: { model: "mock/model-b" },
           routeParent: { model: "mock/parent" },
+          routeUnknown: { model: "mock/model-u" },
         },
-        agents: { worker: { model: "@routeA", categories: ["task-a", "task-b", "task-parent"] } },
+        agents: {
+          worker: { model: "@routeA", categories: ["task-a", "task-b", "task-parent", "task-unknown"] },
+          pinned: { model: "@routeA", categories: ["task-pinned"] },
+        },
         categories: {
           "task-a": { model: "@routeA", agent: "worker" },
           "task-b": { model: "@routeB", agent: "worker" },
           "task-parent": { model: "@routeParent", agent: "worker" },
+          "task-unknown": { model: "@routeUnknown", agent: "worker" },
+          "task-pinned": { model: "@routeA", agent: "pinned" },
         },
         requests: {
           "request-a": { category: "task-a" },
           "request-b": { category: "task-b" },
           "request-parent": { category: "task-parent" },
+          "request-unknown-availability": { category: "task-unknown" },
+          "request-pinned": { category: "task-pinned" },
         },
         policy: {
           models: {
             "mock/model-a": { billingRef: "acceptance-a", availability: "AVAILABLE" },
             "mock/model-b": { billingRef: "acceptance-b", availability: "AVAILABLE" },
             "mock/parent": { billingRef: "acceptance-parent", availability: "AVAILABLE" },
+            "mock/model-u": { billingRef: "acceptance-u", availability: "UNKNOWN" },
           },
-          agents: { worker: { models: ["mock/model-a", "mock/model-b", "mock/parent"], categories: ["task-a", "task-b", "task-parent"] } },
+          agents: {
+            worker: {
+              models: ["mock/model-a", "mock/model-b", "mock/parent", "mock/model-u"],
+              categories: ["task-a", "task-b", "task-parent", "task-unknown"],
+            },
+            pinned: { models: ["mock/model-a"], categories: ["task-pinned"] },
+          },
         },
       }), "utf8");
 
@@ -580,6 +558,8 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
         default_agent: "build",
         agents: {
           worker: { mode: "subagent", description: "Deterministic test subagent", system: "Follow the prompt." },
+          other: { mode: "subagent", description: "Unbound test subagent", system: "Follow the prompt." },
+          pinned: { mode: "subagent", description: "Configured-model test subagent", system: "Follow the prompt.", model: "mock/pinned" },
         },
         providers: {
           mock: {
@@ -593,6 +573,8 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
               parent: { name: "Parent Mock Model" },
               "model-a": { name: "Request A Mock Model" },
               "model-b": { name: "Request B Mock Model" },
+              "model-u": { name: "Unknown Availability Mock Model" },
+              pinned: { name: "Agent Configured Mock Model" },
             },
           },
         },
@@ -726,17 +708,159 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
           project["canonical"] === root && resolvedLocation["directory"] === root,
       ).toBe(true);
 
-      // Drive one Request at a time; wait for the full correlation before moving to the next.
-      const rows: CorrelationRow[] = [];
-      const cases: ReadonlyArray<Readonly<{ requestID: string; expectedModelID: string; expectedVerdict: "PASS" | "FAIL" }>> = [
-        { requestID: "request-a", expectedModelID: "model-a", expectedVerdict: "PASS" },
-        { requestID: "request-b", expectedModelID: "model-b", expectedVerdict: "PASS" },
-        // Deliberately expect a non-parent model so the fixture proves structural child
-        // detection still works and reports the model mismatch when the child is routed to
-        // the same "mock/parent" model the parent session uses.
-        { requestID: "request-parent", expectedModelID: "model-a", expectedVerdict: "FAIL" },
+      const applied = (name: string, requestID: string, expectedModelID: string): AcceptanceCase => ({
+        name, s4On: true, routingOn: true, agent: "worker",
+        description: `[justice:${requestID}] inspect the fixture`, expectedModelID, expectedInput: "APPLIED",
+      });
+      const preserved = (name: string, overrides: Partial<AcceptanceCase> = {}): AcceptanceCase => ({
+        name, s4On: true, routingOn: true, agent: "worker",
+        description: "[justice:request-a] inspect the fixture",
+        // A Native child without any model inherits the parent Session model.
+        expectedModelID: "parent", expectedInput: "PRESERVED", ...overrides,
+      });
+      const cases: readonly AcceptanceCase[] = [
+        applied("request-a", "request-a", "model-a"),
+        applied("request-b", "request-b", "model-b"),
+        preserved("routing-off", { routingOn: false }),
+        preserved("s4-off", { s4On: false }),
+        preserved("s4-unavailable", { description: "[justice:request-unknown-availability] inspect the fixture" }),
+        preserved("marker-invalid", { description: "[justice:bad id] inspect the fixture" }),
+        preserved("request-unknown", { description: "[justice:request-missing] inspect the fixture" }),
+        preserved("agent-mismatch", { agent: "other" }),
+        preserved("explicit-model", { explicitModel: "mock/model-b", expectedModelID: "model-b" }),
+        preserved("agent-model", {
+          agent: "pinned", description: "[justice:request-pinned] inspect the fixture", expectedModelID: "pinned",
+        }),
+        // Negative control: request-parent routes to mock/parent, so expecting model-a must be reported as FAIL.
+        applied("negative-control", "request-parent", "model-a"),
       ];
-      for (const { requestID, expectedModelID, expectedVerdict } of cases) {
+
+      const rows: CorrelationRow[] = [];
+      const command = async (name: string, sessionID: string, expected: string): Promise<void> => {
+        const response = await request(baseURL, "/api/rpc/justice-s4-advisory/execute", jsonPost({
+          input: { command: name, sessionID, directory: root },
+        }));
+        expect(JSON.stringify(response)).toContain(expected);
+      };
+
+      /** Drives one parent tool call and correlates Tool Call -> child Session -> Provider -> Message. */
+      const drive = async (
+        testCase: AcceptanceCase,
+        parentSessionID: string,
+        continuedChild?: string,
+      ): Promise<CorrelationRow> => {
+        const prompt = `E2E-CHILD ${testCase.name} reply with exactly ROUTING_CHILD_COMPLETE.`;
+        pendingCalls.set(testCase.name, {
+          agent: testCase.agent,
+          description: testCase.description,
+          prompt,
+          ...(testCase.explicitModel === undefined ? {} : { model: testCase.explicitModel }),
+          ...(continuedChild === undefined ? {} : { sessionID: continuedChild }),
+        });
+        const readParent = async (): Promise<Record<string, unknown>> => {
+          const value = await request(baseURL, `/api/session/${parentSessionID}`);
+          const data = recordOf(value) ? value["data"] : undefined;
+          if (!recordOf(data)) throw new Error("parent Session unavailable");
+          return data;
+        };
+        const parentBefore = await readParent();
+        await request(baseURL, `/api/session/${parentSessionID}/prompt`, jsonPost({ text: `E2E-PARENT ${testCase.name}` }));
+
+        const hookRows = await poll(
+          async () => (await readEvidence(evidenceFile)).filter(e => e.parentSessionID === parentSessionID && e.tool === "subagent"),
+          list => {
+            const call = list.find(e => e.stage === "before" && e.prompt === prompt);
+            return call !== undefined && list.some(e => e.stage === "after" && e.toolCallID === call.toolCallID);
+          },
+          20_000,
+        ) ?? [];
+        const befores = hookRows.filter(e => e.stage === "before" && e.prompt === prompt);
+        const before = befores.length === 1 ? befores[0] : undefined;
+        const afters = hookRows.filter(e => e.stage === "after" && e.toolCallID === before?.toolCallID);
+        const childSessionID = afters.length === 1 ? childSessionIDOf(afters[0]?.rawResult) : undefined;
+
+        await poll(
+          async () => providerRecords.filter(r => r.childCase === testCase.name),
+          list => list.length > 0,
+          20_000,
+        );
+        // Let a duplicate request arrive before counting.
+        await new Promise(r => setTimeout(r, 500));
+        const providerCalls = providerRecords.filter(r => r.childCase === testCase.name);
+        const providerModel = providerCalls.length === 1 ? providerCalls[0]?.model : undefined;
+
+        let childParentID: string | undefined;
+        let assistantModel: ModelIdentity | undefined;
+        if (childSessionID !== undefined) {
+          const childResponse = await request(baseURL, `/api/session/${childSessionID}`).catch(() => undefined);
+          const child = recordOf(childResponse) ? childResponse["data"] : undefined;
+          childParentID = recordOf(child) && typeof child["parentID"] === "string" ? child["parentID"] : undefined;
+          // A continued child already holds older Messages; the newest one belongs to this call.
+          const assistants = await poll(
+            async () => {
+              const value = await request(baseURL, `/api/session/${childSessionID}/message?limit=100&order=asc`).catch(() => undefined);
+              const data = recordOf(value) && Array.isArray(value["data"]) ? value["data"] : [];
+              return data.filter((m: unknown): m is Record<string, unknown> =>
+                recordOf(m) && (m["type"] === "assistant" || m["role"] === "assistant"));
+            },
+            list => list.length >= (continuedChild === undefined ? 1 : 2),
+            10_000,
+          ) ?? [];
+          const newest = assistants.length >= (continuedChild === undefined ? 1 : 2) ? assistants.at(-1) : undefined;
+          if (newest !== undefined && recordOf(newest["model"])) {
+            const { providerID, id, variant } = newest["model"];
+            if (typeof providerID === "string" && typeof id === "string") {
+              assistantModel = { providerID, modelID: id, ...(typeof variant === "string" ? { variant } : {}) };
+            }
+          }
+        }
+
+        const missing: string[] = [];
+        if (before === undefined) missing.push(`hook-before=${befores.length}`);
+        if (afters.length !== 1) missing.push(`hook-after=${afters.length}`);
+        if (childSessionID === undefined) missing.push("child-session");
+        if (providerModel === undefined) missing.push(`provider-requests=${providerCalls.length}`);
+        if (assistantModel === undefined) missing.push("assistant-message");
+
+        const mismatched: string[] = [];
+        if (missing.length === 0 && before !== undefined) {
+          const marker = /^\[justice:[^\]]*\] /u;
+          const description = testCase.expectedInput === "APPLIED"
+            ? testCase.description.replace(marker, "")
+            : testCase.description;
+          const inputModel = testCase.expectedInput === "APPLIED"
+            ? `mock/${testCase.expectedModelID}`
+            : testCase.explicitModel;
+          const observedModel = before.model === undefined ? undefined : `${before.model.providerID}/${before.model.modelID}`;
+          if (before.toolCallID !== `call-${testCase.name}`) mismatched.push(`tool-call=${before.toolCallID}`);
+          if (before.description !== description) mismatched.push("description");
+          if (observedModel !== inputModel) mismatched.push(`input-model=${observedModel ?? "absent"}`);
+          if (providerModel !== testCase.expectedModelID) mismatched.push(`provider=${providerModel}`);
+          if (assistantModel?.providerID !== "mock" || assistantModel.modelID !== testCase.expectedModelID) {
+            mismatched.push(`assistant=${assistantModel?.modelID}`);
+          }
+          if (childParentID !== parentSessionID) mismatched.push("child-parent");
+          if (continuedChild !== undefined && childSessionID !== continuedChild) mismatched.push("continued-child");
+        }
+        const parentAfter = await readParent();
+        expect(parentAfter["agent"]).toBe(parentBefore["agent"]);
+        expect(parentAfter["model"]).toEqual(parentBefore["model"]);
+
+        return {
+          case: testCase.name,
+          parentSessionID,
+          nativeToolCallID: before?.toolCallID,
+          childSessionID,
+          childParentID,
+          hookObservedModel: before?.model,
+          mockProviderRequestedModel: providerModel,
+          childAssistantMessageModel: assistantModel,
+          verdict: missing.length > 0 ? "UNKNOWN" : mismatched.length > 0 ? "FAIL" : "PASS",
+          reasons: [...missing, ...mismatched],
+        };
+      };
+
+      for (const testCase of cases) {
         const createdResponse = await request(baseURL, "/api/session", jsonPost({
           agent: "build",
           model: { providerID: "mock", id: "parent" },
@@ -745,152 +869,28 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
         const created = recordOf(createdResponse) ? createdResponse["data"] : undefined;
         if (!recordOf(created) || typeof created["id"] !== "string") throw new Error("parent Session ID unavailable");
         const parentSessionID = created["id"];
-        const beforeParent = created;
 
-        const activated = await request(baseURL, "/api/rpc/justice-s4-advisory/execute", jsonPost({
-          input: { command: "justice-s4-on", sessionID: parentSessionID, directory: root },
-        }));
-        expect(recordOf(activated) && activated["output"]).toBeDefined();
-        expect(JSON.stringify(activated)).toContain("state=ON");
-        const activatedText = recordOf(activated) && typeof activated["output"] === "object" && activated["output"] !== null
-          ? (activated["output"] as Record<string, unknown>)["text"]
-          : undefined;
-        expect(typeof activatedText === "string" && activatedText.includes(requestID)).toBe(true);
+        if (testCase.s4On) await command("justice-s4-on", parentSessionID, "state=ON");
+        if (testCase.routingOn) await command("justice-s4-routing-on", parentSessionID, "state=ON");
+        const row = await drive(testCase, parentSessionID);
+        rows.push(row);
 
-        const routingActivation = await request(baseURL, "/api/rpc/justice-s4-advisory/execute", jsonPost({
-          input: { command: "justice-s4-routing-on", sessionID: parentSessionID, directory: root },
-        }));
-        expect(JSON.stringify(routingActivation)).toContain("state=ON");
-
-        await request(baseURL, `/api/session/${parentSessionID}/prompt`, jsonPost({
-          text: `Invoke worker using Request ${requestID}.`,
-        }));
-
-        // Wait for the routing Hook to fire and for the child session to be created.
-        const relevantEvidence = await poll(
-          async () => {
-            const all = await readEvidence(evidenceFile);
-            return all.filter(e =>
-              e.parentSessionID === parentSessionID &&
-              e.tool === "subagent" &&
-              (e.stage === "before" || e.stage === "after"),
-            );
-          },
-          list => list.length >= 2 && list.some(e => e.stage === "before") && list.some(e => e.stage === "after"),
-          20_000,
-        );
-
-        const afterParentResponse = await request(baseURL, `/api/session/${parentSessionID}`);
-        const afterParent = recordOf(afterParentResponse) ? afterParentResponse["data"] : undefined;
-        expect(recordOf(afterParent) && afterParent["agent"]).toBe(beforeParent["agent"]);
-        expect(recordOf(afterParent) && afterParent["model"]).toEqual(beforeParent["model"]);
-
-        if (relevantEvidence === undefined || relevantEvidence.length < 2) {
-          rows.push({
-            parentSessionID,
-            requestID,
-            verdict: "UNKNOWN",
-            reason: `subagent Hook evidence did not appear within timeout (found ${relevantEvidence?.length ?? 0})`,
-          });
-          continue;
+        // Continue the unrouted child with Routing and S4 both ON: it must stay on its model.
+        if (testCase.name === "routing-off") {
+          await command("justice-s4-routing-on", parentSessionID, "state=ON");
+          const continuation = preserved("child-continuation");
+          rows.push(row.childSessionID === undefined
+            ? { case: continuation.name, parentSessionID, verdict: "UNKNOWN", reasons: ["no-child-to-continue"] }
+            : await drive(continuation, parentSessionID, row.childSessionID));
         }
-
-        const before = relevantEvidence.find(e => e.stage === "before");
-        const after = relevantEvidence.find(e => e.stage === "after" && e.toolCallID === before?.toolCallID);
-        const childSessionID = after !== undefined ? childSessionIDOf(after.rawResult) : undefined;
-
-        // Wait for the Mock Provider to record the child call.
-        const providerCall = await poll(
-          async () => {
-            // Correlate the child Provider request by Request ID rather than tool call ID;
-            // the child request body carries the marker in its prompt, not a tool_call id.
-            return providerRecords.find(r => r.requestID === requestID && r.isChild);
-          },
-          r => r !== undefined,
-          20_000,
-        );
-
-        // Fetch the child session via Session API and verify parentID.
-        let childParentID: string | undefined;
-        let assistantModel: ModelIdentity | undefined;
-        if (childSessionID !== undefined) {
-          const childResponse = await request(baseURL, `/api/session/${childSessionID}`).catch(() => undefined);
-          const child = recordOf(childResponse) ? childResponse["data"] : undefined;
-          childParentID = recordOf(child) && typeof child["parentID"] === "string" ? child["parentID"] : undefined;
-
-          const assistantMessage = await poll(
-            async () => {
-              const childMessagesResponse = await request(baseURL, `/api/session/${childSessionID}/message?limit=100&order=asc`).catch(() => undefined);
-              const childMessages = recordOf(childMessagesResponse) && Array.isArray(childMessagesResponse["data"])
-                ? childMessagesResponse["data"]
-                : [];
-              return childMessages.find((message: unknown) =>
-                recordOf(message) && (message["type"] === "assistant" || message["role"] === "assistant")
-              );
-            },
-            m => m !== undefined,
-            10_000,
-          );
-          if (recordOf(assistantMessage) && recordOf(assistantMessage["model"])) {
-            assistantModel = {
-              providerID: typeof assistantMessage["model"]["providerID"] === "string" ? assistantMessage["model"]["providerID"] : "",
-              modelID: typeof assistantMessage["model"]["id"] === "string" ? assistantMessage["model"]["id"] : "",
-              ...(typeof assistantMessage["model"]["variant"] === "string"
-                ? { variant: assistantMessage["model"]["variant"] }
-                : {}),
-            };
-          }
-        }
-
-        const hookModel = before?.model;
-        const hookOK = hookModel?.providerID === "mock" && hookModel.modelID === expectedModelID;
-        const providerOK = providerCall?.model === expectedModelID;
-        const childOK = childSessionID !== undefined && childParentID === parentSessionID;
-        const assistantOK = assistantModel?.providerID === "mock" && assistantModel.modelID === expectedModelID;
-
-        let verdict: "PASS" | "FAIL" | "UNKNOWN" = "UNKNOWN";
-        let reason: string | undefined;
-        if (hookOK && providerOK && childOK && assistantOK) {
-          verdict = "PASS";
-        } else {
-          verdict = "FAIL";
-          const parts: string[] = [];
-          if (!hookOK) parts.push(`hook=${hookModel?.providerID}/${hookModel?.modelID ?? "?"}`);
-          if (!providerOK) parts.push(`provider=${providerCall?.model ?? "?"}`);
-          if (!childOK) parts.push(`child=${childSessionID ?? "?"}/parent=${childParentID ?? "?"}`);
-          if (!assistantOK) parts.push(`assistant=${assistantModel?.providerID}/${assistantModel?.modelID ?? "?"}`);
-          reason = parts.join(" ");
-        }
-        if (verdict !== "UNKNOWN") {
-          expect(verdict, reason).toBe(expectedVerdict);
-        }
-
-        rows.push({
-          parentSessionID,
-          requestID,
-          nativeToolCallID: before?.toolCallID,
-          childSessionID,
-          childParentID: childParentID,
-          agent: before?.agent,
-          hookSelectedModel: hookModel,
-          mockProviderRequestedModel: providerCall?.model,
-          childAssistantMessageModel: assistantOK ? assistantModel : assistantModel,
-          verdict,
-          reason,
-        });
       }
 
-      const passRows = rows.filter(r => r.requestID === "request-a" || r.requestID === "request-b");
-      const parentRow = rows.find(r => r.requestID === "request-parent");
-      expect(passRows.map(r => r.verdict), JSON.stringify({
-        observerLoaded: true,
-        rows,
-        providerCalls: providerRecords.map(r => ({ model: r.model, requestID: r.requestID, isChild: r.isChild, toolCallID: r.toolCallID })),
-      })).toEqual(["PASS", "PASS"]);
-      expect(rows.every(r => r.childParentID === r.parentSessionID)).toBe(true);
-      expect(parentRow?.verdict).toBe("FAIL");
-      expect(parentRow?.mockProviderRequestedModel).toBe("parent");
-      expect(parentRow?.childAssistantMessageModel?.modelID).toBe("parent");
+      const report = JSON.stringify({ hostVersion: versionOutput.trim(), rows });
+      console.log(report);
+      expect(rows, report).toHaveLength(cases.length + 1);
+      expect(rows.map(r => `${r.case}=${r.verdict}`), report).toEqual(
+        rows.map(r => `${r.case}=${r.case === "negative-control" ? "FAIL" : "PASS"}`),
+      );
     } finally {
       if (hostProcess) await stopProcess(hostProcess);
       if (providerServer) await closeServer(providerServer);
@@ -898,8 +898,11 @@ describe.skipIf(!RUN_E2E)("OpenCode 2.5.1 S4 subagent routing acceptance", () =>
       // It will be cleaned up by a follow-up run or by the caller.
       await writeFile(resolve(root, "cleanup-marker"), "owned temporary fixture", "utf8");
       if (process.env["JUSTICE_KEEP_FIXTURE"] !== "1") {
-        await import("node:fs/promises").then(({ rm }) => rm(root, { recursive: true, force: true }));
+        // The Host can still be flushing snapshot objects just after exit; never let cleanup mask a verdict.
+        await import("node:fs/promises")
+          .then(({ rm }) => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+          .catch(() => { console.warn(`temporary fixture was not fully removed: ${root}`); });
       }
     }
-  }, 180_000);
+  }, 420_000);
 });

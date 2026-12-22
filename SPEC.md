@@ -104,7 +104,15 @@ Each ON rereads layers. [Loader](src/runtime/s4-model-config/loader.ts) rejects 
 
 [Compiler](src/core/s4-model-config/compile.ts) validates references and uses global policy/native catalog to construct existing S4 input. Disabled/missing/non-chat/variant-mismatched candidates cannot be positively recommended. Declared agents must be native eligible agents. [Resolver](src/core/s4-resolution.ts) evaluates named Requests independently with exact candidate identity and binding. UNKNOWN stops; known UNAVAILABLE may advance only with permitted fallback. Explicit selection never falls back to another model. CANDIDATE_ONLY/UNAVAILABLE is not execution authorization. Configured billingRef/availability is not verified billing/quota.
 
-ON fixes immutable snapshot/profile/revision; edits do not update it. Failed ON leaves OFF, not old snapshot. OFF stops future injection; prior history remains. Context injection checks current session identity/generation and supplies bounded guidance to parent agent. No dispatch, native model overwrite, automatic retry, quota enforcement or native application. The [authority boundary](src/runtime/s4-authority-boundary.ts) is unwired; no agent-resistant human authority is established.
+ON fixes immutable snapshot/profile/revision; edits do not update it. Failed ON leaves OFF, not old snapshot. OFF stops future injection; prior history remains. Context injection checks current session identity/generation and supplies bounded guidance to parent agent. S4 Advisory performs no dispatch, native model overwrite, automatic retry, quota enforcement or native application; the sole model-completion path is S4 Subagent Routing below. The [authority boundary](src/runtime/s4-authority-boundary.ts) is unwired; no agent-resistant human authority is established.
+
+### S4 Subagent Routing
+
+A separate, Default-OFF, per-parent-Session opt-in (`/justice-s4-routing-on`, `/justice-s4-routing-off`, `/justice-s4-routing-status`), independent of S4 ON/OFF. It is the only S4 path that changes Native input. The parent agent omits `model` and prefixes `description` with `[justice:<Request ID>]` and one space; the Native `subagent` `execute.before` [Hook](src/runtime/s4-plugin.ts) then supplies the model and removes the marker. It does so only for a new child, with an active S4 snapshot that resolves that Request to `CANDIDATE_ONLY` for the called Agent, and with no tool-input or configured Agent model. The marker is a lookup key, not authorization.
+
+The Hook pins the opt-in, the S4 activation and the Session/project/directory when it starts and re-validates them immediately before writing. OFF then ON, S4 re-ON, a mismatched or unreadable Session, dispose or any error leaves the whole input unchanged, marker included; there is no retry or fallback. Routing ON/OFF is ordered independently of Advisory: a validated newer command is never overwritten by an older one, which returns `SUPERSEDED`. If the Hook could not be registered, Routing ON and STATUS return `UNAVAILABLE reason=HOOK_UNAVAILABLE` and nothing is opted in; Advisory and Model Manager are unaffected.
+
+The parent Session's Agent, model and variant and all permissions are unchanged. Later plugin Hooks may change the input again, so the finally executed model is not guaranteed; real-LLM marker adherence is not established.
 
 ## Model Preset
 

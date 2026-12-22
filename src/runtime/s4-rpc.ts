@@ -11,6 +11,7 @@ import type { S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
+import type { S4SubagentRoutingProjection } from "./s4-subagent-routing";
 import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from "./s4-subagent-routing-session";
 
 export const S4_RPC_ID = "justice-s4-advisory";
@@ -304,6 +305,8 @@ export type S4CommandDeps = Readonly<{
   getSession(sessionID: string): Promise<unknown>;
   /** Independent Default-OFF opt-in state; a controller-owned state is used when omitted. */
   routingSessions?: S4SubagentRoutingSessions;
+  /** False while no Native Hook can apply routing; ON/STATUS then report unavailability. Defaults to true. */
+  routingAvailable?(): boolean;
   /**
    * Reads configuration and Native agents/models and builds the activation input. Failures are the
    * fixed ActivationFailure subset; a thrown error is treated as NATIVE_READ_FAILED.
@@ -313,6 +316,15 @@ export type S4CommandDeps = Readonly<{
   currentConfigRevision?(): Promise<S4ConfigRevisionView>;
   /** True only for a known "session does not exist" failure; other read failures are NATIVE_READ_FAILED. */
   isSessionNotFound?(error: unknown): boolean;
+}>;
+
+/** One Hook invocation's claim on the routing opt-in and S4 activation that were current when it started. */
+export type S4RoutingLease = Readonly<{
+  /**
+   * Re-validates the Session and both generations, then runs `apply` with no await in between.
+   * Returns false, without calling `apply`, when anything changed. Session read errors are thrown.
+   */
+  commit(apply: (projection: Extract<S4SubagentRoutingProjection, { state: "ACTIVE" }>) => void): Promise<boolean>;
 }>;
 
 export type S4CommandController = Readonly<{
@@ -326,6 +338,7 @@ export type S4CommandController = Readonly<{
    * published. `supply` is not called when validation fails; errors from it are contained.
    */
   supplyContextGuidance(sessionID: string, supply: (guidance: string) => void): Promise<void>;
+  openRoutingLease(sessionID: string): Promise<S4RoutingLease | "OPT_IN_OFF" | "SNAPSHOT_UNAVAILABLE">;
   /** Read-only variant of the above that returns the text; the caller publishes after an await, so production publication must use supplyContextGuidance. */
   contextGuidance(sessionID: string): Promise<string | undefined>;
   dispose(): void;
@@ -344,6 +357,8 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   // an unknown sessionID never allocates per-ID map memory. Rejected numbers leave gaps, which
   // are not state changes; only a validated ON/OFF is promoted into activeGeneration.
   const activeGeneration = new Map<string, number>();
+  // Routing ON/OFF is ordered on its own, so Advisory commands never supersede it or the reverse.
+  const routingGeneration = new Map<string, number>();
   let disposed = false;
   let sequence = 0;
 
@@ -442,9 +457,22 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       try {
         if (disposed) return unavailable("DISPOSED");
         if (request.directory !== directory) return rejected("LOCATION_MISMATCH");
+        const routingMutation = command !== "justice-s4-routing-status";
+        const arrival = routingMutation ? ++sequence : 0;
         const failure = await validateSession(sessionID);
         if (disposed) return unavailable("DISPOSED");
         if (failure !== undefined) return failure;
+        if (command !== "justice-s4-routing-off" && deps.routingAvailable?.() === false) {
+          return response(
+            "UNAVAILABLE",
+            "Justice S4 Subagent Routing UNAVAILABLE reason=HOOK_UNAVAILABLE state=OFF (no routing opt-in was applied).",
+          );
+        }
+        if (routingMutation) {
+          // Only a validated ON/OFF is promoted, so a rejected later request supersedes nothing.
+          if (arrival < (routingGeneration.get(sessionID) ?? 0)) return rejected("SUPERSEDED");
+          routingGeneration.set(sessionID, arrival);
+        }
         if (command === "justice-s4-routing-on") routingSessions.turnOn(sessionID);
         if (command === "justice-s4-routing-off") routingSessions.turnOff(sessionID);
         const state = routingSessions.isOn(sessionID) ? "ON" : "OFF";
@@ -513,8 +541,29 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
   };
 
+  const openRoutingLease: S4CommandController["openRoutingLease"] = async (sessionID) => {
+    const optIn = routingSessions.generation(sessionID);
+    if (disposed || optIn === undefined) return "OPT_IN_OFF";
+    const activation = service.generation(sessionID);
+    if (activation === undefined || (await validateSession(sessionID)) !== undefined) return "SNAPSHOT_UNAVAILABLE";
+    const unchanged = (): boolean =>
+      !disposed && routingSessions.generation(sessionID) === optIn && service.generation(sessionID) === activation;
+    if (!unchanged() || service.routingProjection(sessionID, directory).state !== "ACTIVE") return "SNAPSHOT_UNAVAILABLE";
+    return Object.freeze({
+      commit: async (apply: Parameters<S4RoutingLease["commit"]>[0]): Promise<boolean> => {
+        const session = await deps.getSession(sessionID);
+        if (!unchanged() || checkSession(session, sessionID) !== undefined) return false;
+        const projection = service.routingProjection(sessionID, directory);
+        if (projection.state !== "ACTIVE") return false;
+        apply(projection);
+        return true;
+      },
+    });
+  };
+
   return Object.freeze({
     routingSessions,
+    openRoutingLease,
     handle: async (input: unknown): Promise<S4RpcResponse> => {
       const request = parseS4RpcRequest(input);
       return request === null ? rejected("INVALID_REQUEST") : executeS4Command(request);
@@ -529,6 +578,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     dispose: (): void => {
       disposed = true;
       activeGeneration.clear();
+      routingGeneration.clear();
       routingSessions.dispose();
       service.dispose();
     },

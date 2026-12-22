@@ -1149,6 +1149,13 @@ describe("registerS4Plugin with model configuration", () => {
     const p = await plugin({ s4: legacyRoutingConfig(), port: new MemPort(), toolHookThrows: true });
     expect((await p.send("justice-s4-on")).outcome).toBe("OK");
     expect(() => p.runBefore({ tool: "subagent", sessionID: "parent", input: {} })).toThrow("execute.before hook was not registered");
+    for (const command of ["justice-s4-routing-on", "justice-s4-routing-status"]) {
+      const response = await p.send(command);
+      expect(response.outcome).toBe("UNAVAILABLE");
+      expect(response.text).toBe("Justice S4 Subagent Routing UNAVAILABLE reason=HOOK_UNAVAILABLE state=OFF (no routing opt-in was applied).");
+    }
+    expect((await p.send("justice-s4-routing-off")).text).toContain("state=OFF");
+    expect((await p.managerSend({ op: "read", sessionID: "parent", directory: "/fixture" })).outcome).toBe("OK");
     await p.registration?.dispose();
   });
 

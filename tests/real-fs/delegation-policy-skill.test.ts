@@ -35,6 +35,8 @@ describe("justice-delegation-policy SKILL.md", () => {
     "The marker is a Request lookup key, not authorization",
     "real-LLM instruction adherence and usefulness are not guaranteed",
     "Mock Provider success is wiring evidence only",
+    "only when the owner has told you S4 Subagent Routing is ON",
+    "you cannot turn Routing on",
     "re-delegation",
     "not an enforced permission",
   ])("contains %s", (phrase) => {

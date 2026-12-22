@@ -261,7 +261,9 @@ export async function registerS4Plugin(
     // Lazy: the public parser is imported on first use and falls back to the bounded adapter.
     parseConcrete: await (parser ??= loadParseConcrete()),
   });
+  let routingHookRegistered = false;
   const controller = createS4CommandController({
+    routingAvailable: () => routingHookRegistered,
     service,
     directory,
     projectID,
@@ -293,13 +295,10 @@ export async function registerS4Plugin(
             recordSkip("EXISTING_CHILD");
             return;
           }
-          if (!controller.routingSessions.isOn(event.sessionID)) {
-            recordSkip("OPT_IN_OFF");
-            return;
-          }
-          const firstProjection = service.routingProjection(event.sessionID, directory);
-          if (firstProjection.state !== "ACTIVE") {
-            recordSkip("SNAPSHOT_UNAVAILABLE");
+          // Pins the opt-in, S4 activation and Session seen now; all are re-checked before any mutation.
+          const lease = await controller.openRoutingLease(event.sessionID);
+          if (typeof lease === "string") {
+            recordSkip(lease);
             return;
           }
           const targetAgent = input["agent"];
@@ -325,50 +324,54 @@ export async function registerS4Plugin(
                 model: typeof configured.id === "string" ? configured.id : "configured",
                 ...(typeof configured.variant === "string" ? { variant: configured.variant } : {}),
               };
-          const explicitModel = Object.hasOwn(input, "model")
-            ? { provider: "explicit", model: "explicit" }
-            : undefined;
-          const childSessionID = input["sessionID"];
-          // Refresh the active snapshot and opt-in after the awaited Host Agent read.
-          const projection = service.routingProjection(event.sessionID, directory);
-          if (!controller.routingSessions.isOn(event.sessionID)) {
-            recordSkip("OPT_IN_OFF");
-            return;
-          }
-          const decision = evaluateS4SubagentRouting({
-            description: typeof input["description"] === "string" ? input["description"] : "",
-            agent: targetAgent,
-            parentSessionID: event.sessionID,
-            ...(typeof childSessionID === "string" ? { childSessionID } : {}),
-            ...(explicitModel === undefined ? {} : { explicitModel }),
-            ...(configuredAgentModel === undefined ? {} : { configuredAgentModel }),
-            routingOn: true,
-            projection,
-            directory,
+          // Runs synchronously after the last await, so every input field read here is current.
+          const committed = await lease.commit(projection => {
+            // A Native or later-plugin change made while waiting is never overwritten.
+            if (event.input !== input || input["agent"] !== targetAgent) {
+              recordSkip("SNAPSHOT_UNAVAILABLE");
+              return;
+            }
+            if (Object.hasOwn(input, "sessionID")) {
+              recordSkip("EXISTING_CHILD");
+              return;
+            }
+            const description = input["description"];
+            const decision = evaluateS4SubagentRouting({
+              description: typeof description === "string" ? description : "",
+              agent: targetAgent,
+              parentSessionID: event.sessionID,
+              ...(Object.hasOwn(input, "model") ? { explicitModel: { provider: "explicit", model: "explicit" } } : {}),
+              ...(configuredAgentModel === undefined ? {} : { configuredAgentModel }),
+              routingOn: true,
+              projection,
+              directory,
+            });
+            if (decision.outcome === "SKIP") {
+              recordSkip(decision.reason);
+              return;
+            }
+            input["model"] = decision.model.variant === undefined
+              ? `${decision.model.provider}/${decision.model.model}`
+              : `${decision.model.provider}/${decision.model.model}#${decision.model.variant}`;
+            try {
+              input["description"] = decision.description;
+            } catch (error) {
+              // All or nothing: an unwritable description must not leave the model behind.
+              delete input["model"];
+              throw error;
+            }
+            routingDiagnostics.record("RECOMMENDATION_AVAILABLE");
+            routingDiagnostics.record("MODEL_APPLIED");
+            routingDiagnostics.record("CORRELATION_INCOMPLETE");
           });
-          if (decision.outcome === "SKIP") {
-            recordSkip(decision.reason);
-            return;
-          }
-          // Refuse to overwrite a Native/plugin mutation made while Agent config was read.
-          if (input["agent"] !== targetAgent || typeof input["description"] !== "string" ||
-            Object.hasOwn(input, "model") || input["sessionID"] !== childSessionID) {
-            recordSkip("SNAPSHOT_UNAVAILABLE");
-            return;
-          }
-          input["model"] = decision.model.variant === undefined
-            ? `${decision.model.provider}/${decision.model.model}`
-            : `${decision.model.provider}/${decision.model.model}#${decision.model.variant}`;
-          input["description"] = decision.description;
-          routingDiagnostics.record("RECOMMENDATION_AVAILABLE");
-          routingDiagnostics.record("MODEL_APPLIED");
-          routingDiagnostics.record("CORRELATION_INCOMPLETE");
+          if (!committed) recordSkip("SNAPSHOT_UNAVAILABLE");
         } catch {
           // Host/plugin errors leave Native input untouched and expose no raw details.
           recordSkip("SNAPSHOT_UNAVAILABLE");
         }
       });
       registrations.push(routingHook);
+      routingHookRegistered = true;
     } catch {
       recordSkip("SNAPSHOT_UNAVAILABLE");
     }

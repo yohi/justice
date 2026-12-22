@@ -130,9 +130,12 @@ export function createS4Advisory(): Readonly<{
   statusSnapshot(session: string, location: string): S4StatusSnapshot;
   /** Structured routing input resolved directly from the active S4 snapshot, never from rendered STATUS text. */
   routingProjection(session: string, location: string): S4SubagentRoutingProjection;
+  /** Identity of the active activation; changes on every ON, undefined while OFF or disposed. */
+  generation(session: string): number | undefined;
   dispose(): void;
 }> {
-  const sessions = new Map<string, Entry>();
+  const sessions = new Map<string, Entry & Readonly<{ generation: number }>>();
+  let activations = 0;
   let disposed = false;
   return Object.freeze({
     on(session: string, location: string, config: RequestInput): boolean {
@@ -144,7 +147,7 @@ export function createS4Advisory(): Readonly<{
           sessions.delete(session);
           return false;
         }
-        sessions.set(session, { kind: "single", location, config: copy });
+        sessions.set(session, { kind: "single", location, config: copy, generation: ++activations });
         return true;
       } catch {
         sessions.delete(session);
@@ -159,7 +162,7 @@ export function createS4Advisory(): Readonly<{
           sessions.delete(session);
           return false;
         }
-        sessions.set(session, { kind: "multi", location, input: copy });
+        sessions.set(session, { kind: "multi", location, input: copy, generation: ++activations });
         return true;
       } catch {
         sessions.delete(session);
@@ -232,6 +235,9 @@ export function createS4Advisory(): Readonly<{
       } catch {
         return Object.freeze({ state: "UNAVAILABLE" });
       }
+    },
+    generation(session: string): number | undefined {
+      return disposed ? undefined : sessions.get(session)?.generation;
     },
     dispose(): void { disposed = true; sessions.clear(); },
   });

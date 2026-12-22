@@ -40,6 +40,7 @@ async function harness(options: {
   returnedSessionId?: string;
   sessionProject?: string | null;
   workspaceID?: string;
+  getSession?: (sessionID: string) => Promise<unknown>;
 } = {}): Promise<{
   commands: Map<string, Command>;
   runTool(event: NativeToolEvent): Promise<unknown>;
@@ -75,7 +76,7 @@ async function harness(options: {
       cb({ add: command => commands.set(command.name, command.execute) }); return handle;
     } },
     session: {
-      get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => ({ id: options.returnedSessionId ?? sessionID, ...(options.sessionProject === null ? {} : { projectID: options.sessionProject ?? "project" }), location: { directory: options.sessionDirectory ?? "/fixture" } }),
+      get: async ({ sessionID }: { sessionID: string }): Promise<unknown> => options.getSession?.(sessionID) ?? ({ id: options.returnedSessionId ?? sessionID, ...(options.sessionProject === null ? {} : { projectID: options.sessionProject ?? "project" }), location: { directory: options.sessionDirectory ?? "/fixture" } }),
       hook: async (_name: string, cb: typeof hook): Promise<typeof handle> => { hook = cb; return handle; },
     },
     agent: { list: options.agentList ?? (async (): Promise<unknown> => ({ location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] })) },
@@ -227,6 +228,85 @@ describe("S4 plugin request and lifecycle boundaries", () => {
 
     expect(input).toEqual({ agent: "worker", description: "[justice:default] Review", prompt: "private prompt" });
     await h.dispose();
+  });
+
+  describe("Routing generation continuity during a Hook", () => {
+    const WORKERS = { location: { directory: "/fixture" }, data: [{ id: "worker", mode: "subagent" }] };
+    const original = { agent: "worker", description: "[justice:default] Review", prompt: "private prompt" };
+
+    /** Routing and S4 are ON; `during` runs while the Hook awaits the Native Agent list. */
+    async function runWhilePending(
+      during: (h: Awaited<ReturnType<typeof harness>>, session: { projectID: string }) => Promise<void>,
+      input: Record<string, unknown> = { ...original },
+    ): Promise<Record<string, unknown>> {
+      const session = { projectID: "project" };
+      let pending: (() => Promise<void>) | undefined;
+      const h = await harness({
+        getSession: async (id) => ({ id, projectID: session.projectID, location: { directory: "/fixture" } }),
+        agentList: async (): Promise<unknown> => {
+          const run = pending;
+          pending = undefined;
+          await run?.();
+          return WORKERS;
+        },
+      });
+      await h.s4("justice-s4-on", "parent");
+      await h.s4("justice-s4-routing-on", "parent");
+      pending = (): Promise<void> => during(h, session);
+      await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-g", id: "tool-g", input });
+      expect(pending).toBeUndefined();
+      await h.dispose();
+      return input;
+    }
+
+    it("applies the candidate when nothing changes while the Hook waits", async () => {
+      expect(await runWhilePending(async () => undefined)).toEqual({ ...original, description: "Review", model: "fixture/model" });
+    });
+
+    it.each([
+      ["Routing OFF then ON", ["justice-s4-routing-off", "justice-s4-routing-on"]],
+      ["S4 re-ON", ["justice-s4-on"]],
+      ["S4 OFF then ON", ["justice-s4-off", "justice-s4-on"]],
+    ])("preserves Native input after %s", async (_case, commands) => {
+      const input = await runWhilePending(async (h) => {
+        for (const command of commands) expect((await h.s4(command, "parent")).outcome).toBe("OK");
+      });
+      expect(input).toEqual(original);
+    });
+
+    it("preserves Native input when the Session stops matching this project", async () => {
+      expect(await runWhilePending(async (_h, session) => { session.projectID = "other"; })).toEqual(original);
+    });
+
+    it("preserves Native input when disposed while the Hook waits", async () => {
+      expect(await runWhilePending(async (h) => h.dispose())).toEqual(original);
+    });
+
+    it("leaves no partial mutation when an input field cannot be written", async () => {
+      const input: Record<string, unknown> = { ...original };
+      Object.defineProperty(input, "description", { writable: false });
+      expect(await runWhilePending(async () => undefined, input)).toEqual(original);
+      expect(input).not.toHaveProperty("model");
+    });
+
+    it.each([
+      ["names another project", async (id: string): Promise<unknown> => ({ id, projectID: "other", location: { directory: "/fixture" } })],
+      ["cannot be read", async (): Promise<unknown> => { throw new Error("private host failure"); }],
+    ])("preserves Native input when the Session at Hook start %s", async (_case, failing) => {
+      let broken = false;
+      const h = await harness({
+        getSession: async (id) => broken ? failing(id) : { id, projectID: "project", location: { directory: "/fixture" } },
+      });
+      await h.s4("justice-s4-on", "parent");
+      await h.s4("justice-s4-routing-on", "parent");
+      broken = true;
+      const input = { ...original };
+
+      await h.runTool({ tool: "subagent", sessionID: "parent", agent: "parent-agent", messageID: "message-s", id: "tool-s", input });
+
+      expect(input).toEqual(original);
+      await h.dispose();
+    });
   });
 
   it("does not alter non-subagent tool input", async () => {

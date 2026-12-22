@@ -176,6 +176,74 @@ function expectSafe(response: S4RpcResponse): void {
   expect(parseS4RpcResponse(response)).toEqual(response);
 }
 
+describe("S4 subagent routing generation", () => {
+  /** Holds the first Session read so a later command can overtake it. */
+  function holdFirstSessionRead(h: Harness): Deferred<unknown> {
+    const gate = deferred<unknown>();
+    h.setSession(async (id, call) => (call === 1 ? gate.promise : validSession(id)));
+    return gate;
+  }
+
+  it.each([
+    ["ON", "OFF", "justice-s4-routing-on", "justice-s4-routing-off", false],
+    ["OFF", "ON", "justice-s4-routing-off", "justice-s4-routing-on", true],
+  ] as const)("supersedes a delayed %s once a later %s is validated", async (_a, _b, older, newer, expected) => {
+    const h = harness();
+    const gate = holdFirstSessionRead(h);
+    const delayed = h.send(older);
+    await flush();
+    expect((await h.send(newer)).outcome).toBe("OK");
+
+    gate.resolve(validSession("parent"));
+    const stale = await delayed;
+
+    expect(stale.outcome).toBe("REJECTED");
+    expect(stale.text).toContain("SUPERSEDED");
+    expect(h.routing.isOn("parent")).toBe(expected);
+    expectSafe(stale);
+  });
+
+  it("does not let a later invalid request supersede a pending ON", async () => {
+    const h = harness();
+    const gate = deferred<unknown>();
+    h.setSession(async (id, call) => (call === 1 ? gate.promise : { ...(validSession(id) as object), projectID: "other" }));
+    const delayed = h.send("justice-s4-routing-on");
+    await flush();
+    expect((await h.send("justice-s4-routing-off")).outcome).toBe("REJECTED");
+
+    gate.resolve(validSession("parent"));
+
+    expect((await delayed).outcome).toBe("OK");
+    expect(h.routing.isOn("parent")).toBe(true);
+  });
+
+  it("does not let Advisory commands supersede a pending Routing ON", async () => {
+    const h = harness();
+    const gate = holdFirstSessionRead(h);
+    const delayed = h.send("justice-s4-routing-on");
+    await flush();
+    await h.send("justice-s4-off");
+
+    gate.resolve(validSession("parent"));
+
+    expect((await delayed).outcome).toBe("OK");
+    expect(h.routing.isOn("parent")).toBe(true);
+  });
+
+  it("applies nothing when disposed while the Session read is pending", async () => {
+    const h = harness();
+    const gate = holdFirstSessionRead(h);
+    const delayed = h.send("justice-s4-routing-on");
+    await flush();
+    h.controller.dispose();
+
+    gate.resolve(validSession("parent"));
+
+    expect((await delayed).text).toContain("DISPOSED");
+    expect(h.routing.isOn("parent")).toBe(false);
+  });
+});
+
 describe("S4 RPC contract", () => {
   it("defines a dedicated RPC and leaves the Daily definition untouched", () => {
     expect(S4_RPC_DEFINITION.id).toBe("justice-s4-advisory");
