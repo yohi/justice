@@ -93,6 +93,29 @@ describe("S4 subagent routing eligibility", () => {
     expect(eligible(overrides)).toEqual({ outcome: "SKIP", reason });
   });
 
+  it.each([
+    ["a non-array entry collection", { entries: "not-an-array" }],
+    ["an empty entry collection", { entries: [] }],
+    ["too many entries", { entries: Array.from({ length: 17 }, (_, index) => ({
+      requestID: `request-${index}`,
+      nativeAgent: "reviewer",
+      state: "UNAVAILABLE",
+    })) }],
+    ["a duplicate Request ID", { entries: [
+      { requestID: "review:deep", nativeAgent: "reviewer", state: "UNAVAILABLE" },
+      { requestID: "review:deep", nativeAgent: "reviewer", state: "UNAVAILABLE" },
+    ] }],
+    ["an invalid candidate variant", { entries: [
+      { requestID: "review:deep", nativeAgent: "reviewer", state: "CANDIDATE_ONLY", candidate: { provider: "fixture", model: "model", variant: "bad variant" } },
+    ] }],
+    ["an invalid unavailable Agent", { entries: [
+      { requestID: "review:deep", nativeAgent: "bad agent", state: "UNAVAILABLE" },
+    ] }],
+  ] as const)("refuses a malformed active projection with %s", (_case, overrides) => {
+    const malformed = { ...projection, ...overrides } as unknown as S4SubagentRoutingProjection;
+    expect(eligible({ projection: malformed })).toEqual({ outcome: "SKIP", reason: "SNAPSHOT_INVALID" });
+  });
+
   it("keeps the other same-Agent Request mapped to its own exact candidate", () => {
     expect(eligible({ description: "[justice:review:other] do work" })).toEqual({
       outcome: "APPLY",
@@ -118,5 +141,14 @@ describe("S4 subagent routing eligibility", () => {
     expect(JSON.stringify(snapshot)).not.toContain("private prompt");
     diagnostics.dispose();
     expect(diagnostics.snapshot().MODEL_APPLIED).toBe(0);
+    diagnostics.record("MODEL_APPLIED");
+    expect(diagnostics.snapshot().MODEL_APPLIED).toBe(0);
+  });
+
+  it("saturates a fixed diagnostic counter at its maximum", () => {
+    const diagnostics = createS4RoutingDiagnostics();
+    for (let index = 0; index < 1_000_001; index += 1) diagnostics.record("MODEL_APPLIED");
+
+    expect(diagnostics.snapshot().MODEL_APPLIED).toBe(1_000_000);
   });
 });

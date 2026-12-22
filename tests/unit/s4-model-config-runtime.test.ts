@@ -879,15 +879,19 @@ describe("STATUS rendering", () => {
 // ---------------------------------------------------------------------------------------------
 
 type Handler = (input: unknown) => Promise<S4RpcResponse>;
+type BeforeEvent = { tool: string; sessionID: string; input: unknown };
 async function plugin(options: {
   s4?: unknown;
   port: ConfigReadPort;
   models?: unknown;
+  agentList?: () => Promise<unknown>;
+  toolHookThrows?: boolean;
   location?: { directory?: string; project?: { id?: string }; workspaceID?: string };
 }) {
   let execute: Handler | undefined;
   let managerExecute: ((input: unknown) => Promise<unknown>) | undefined;
   let hook: ((event: { sessionID: string; system: Array<{ type: string; text: string }> }) => Promise<void>) | undefined;
+  let beforeHook: ((event: BeforeEvent) => Promise<void>) | undefined;
   const handle = { dispose: async (): Promise<void> => undefined };
   const context = {
     location: options.location ?? { directory: DIRECTORY, project: { id: "project" } },
@@ -903,7 +907,14 @@ async function plugin(options: {
       get: async ({ sessionID }: { sessionID: string }) => validSession(sessionID),
       hook: async (_name: string, cb: typeof hook) => { hook = cb; return handle; },
     },
-    agent: { list: async () => listed(nativeAgents) },
+    tool: {
+      hook: async (_name: "execute.before", cb: typeof beforeHook) => {
+        if (options.toolHookThrows) throw new Error("hook unavailable");
+        beforeHook = cb;
+        return handle;
+      },
+    },
+    agent: { list: async () => options.agentList?.() ?? listed(nativeAgents) },
     model: { list: async () => listed(options.models ?? nativeModels()) },
   };
   const registration = await registerS4Plugin(context as never, { version: "6.3.0", configReadPort: options.port });
@@ -914,12 +925,44 @@ async function plugin(options: {
       if (managerExecute === undefined) throw new Error("Model Manager RPC was not registered");
       return managerExecute(input);
     },
+    runBefore: (event: BeforeEvent): Promise<void> => {
+      if (beforeHook === undefined) throw new Error("execute.before hook was not registered");
+      return beforeHook(event);
+    },
     guidance: async (sessionID = "parent"): Promise<string> => {
       const event = { sessionID, system: [] as Array<{ type: string; text: string }> };
       await hook?.(event);
       return event.system.map((p) => p.text).join("\n");
     },
   };
+}
+
+function legacyRoutingConfig() {
+  const candidate = { provider: "provider-b", model: "model-b", billingRef: "budget-legacy" };
+  return {
+    registry: {
+      categories: [{ id: "review", profile: "p", enabled: true }],
+      profiles: [{ id: "p", enabled: true, candidates: [candidate] }],
+      bindings: [],
+      workers: [{ category: "review", nativeAgent: "reviewer" }],
+    },
+    agents: [{ agent: "reviewer", profile: "p", categories: ["review"], allowed: [candidate] }],
+    ownerAllowed: [candidate],
+    allowedAgentCategoryBindings: [],
+    allowedCategoryWorkerBindings: [{ categoryId: "review", workerAgentId: "reviewer", profileId: "p" }],
+    availability: [{ candidate, state: "AVAILABLE" }],
+    category: "review",
+  };
+}
+
+async function routingPlugin(options: {
+  agentList?: () => Promise<unknown>;
+  toolHookThrows?: boolean;
+} = {}) {
+  const p = await plugin({ s4: legacyRoutingConfig(), port: new MemPort(), ...options });
+  expect((await p.send("justice-s4-on")).outcome).toBe("OK");
+  expect((await p.send("justice-s4-routing-on")).outcome).toBe("OK");
+  return p;
 }
 
 describe("registerS4Plugin with model configuration", () => {
@@ -971,6 +1014,142 @@ describe("registerS4Plugin with model configuration", () => {
     expect(status.text).not.toContain("Revision");
     expect(status.text).not.toContain("Profile:");
     expect(await p.guidance()).toContain("CANDIDATE_ONLY");
+  });
+
+  it("applies the exact candidate only after both session-scoped opt-ins", async () => {
+    const p = await routingPlugin();
+    const input: Record<string, unknown> = {
+      agent: "reviewer",
+      description: "[justice:default] Review this change",
+    };
+
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input });
+
+    expect(input).toEqual({
+      agent: "reviewer",
+      description: "Review this change",
+      model: "provider-b/model-b",
+    });
+  });
+
+  it("leaves calls unchanged when routing is off or a child Session already exists", async () => {
+    const p = await routingPlugin();
+    const offInput: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+    await p.send("justice-s4-routing-off");
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input: offInput });
+    expect(offInput).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
+
+    await p.send("justice-s4-routing-on");
+    const childInput: Record<string, unknown> = {
+      agent: "reviewer",
+      description: "[justice:default] Review",
+      sessionID: "child",
+    };
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input: childInput });
+    expect(childInput.sessionID).toBe("child");
+    expect(childInput.model).toBeUndefined();
+  });
+
+  it("ignores non-record input, missing Agent IDs, and primary Agents", async () => {
+    const p = await routingPlugin();
+    await expect(p.runBefore({ tool: "subagent", sessionID: "parent", input: null })).resolves.toBeUndefined();
+    const invalidAgent: Record<string, unknown> = { agent: 42, description: "[justice:default] Review" };
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input: invalidAgent });
+    const primaryAgent: Record<string, unknown> = { agent: "build", description: "[justice:default] Review" };
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input: primaryAgent });
+    expect(invalidAgent.model).toBeUndefined();
+    expect(primaryAgent.model).toBeUndefined();
+  });
+
+  it("leaves input unchanged when the Native Agent list is from another directory", async () => {
+    let calls = 0;
+    const p = await routingPlugin({
+      agentList: async () => {
+        calls += 1;
+        if (calls === 1) return listed(nativeAgents);
+        return listed(nativeAgents, "/elsewhere");
+      },
+    });
+    const input: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input });
+    expect(input).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
+    await p.registration?.dispose();
+  });
+
+  it("rechecks Routing opt-in after the awaited Native Agent read", async () => {
+    let calls = 0;
+    let resolveAgentList!: (value: unknown) => void;
+    let signalAgentList!: () => void;
+    const entered = new Promise<void>(resolve => { signalAgentList = resolve; });
+    const pendingAgentList = new Promise<unknown>(resolve => { resolveAgentList = resolve; });
+    const p = await routingPlugin({
+      agentList: async () => {
+        calls += 1;
+        if (calls === 1) return listed(nativeAgents);
+        signalAgentList();
+        return pendingAgentList;
+      },
+    });
+    const input: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+    const pending = p.runBefore({ tool: "subagent", sessionID: "parent", input });
+    await entered;
+    await p.send("justice-s4-routing-off");
+    resolveAgentList(listed(nativeAgents));
+    await pending;
+
+    expect(input).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
+    await p.registration?.dispose();
+  });
+
+  it("does not overwrite a model added while the Native Agent read is pending", async () => {
+    let calls = 0;
+    let resolveAgentList!: (value: unknown) => void;
+    let signalAgentList!: () => void;
+    const entered = new Promise<void>(resolve => { signalAgentList = resolve; });
+    const pendingAgentList = new Promise<unknown>(resolve => { resolveAgentList = resolve; });
+    const p = await routingPlugin({
+      agentList: async () => {
+        calls += 1;
+        if (calls === 1) return listed(nativeAgents);
+        signalAgentList();
+        return pendingAgentList;
+      },
+    });
+    const input: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+    const pending = p.runBefore({ tool: "subagent", sessionID: "parent", input });
+    await entered;
+    input.model = "provider-a/model-a";
+    resolveAgentList(listed(nativeAgents));
+    await pending;
+
+    expect(input).toEqual({
+      agent: "reviewer",
+      description: "[justice:default] Review",
+      model: "provider-a/model-a",
+    });
+    await p.registration?.dispose();
+  });
+
+  it("leaves input unchanged when the Native Agent list throws", async () => {
+    let calls = 0;
+    const p = await routingPlugin({
+      agentList: async () => {
+        calls += 1;
+        if (calls === 1) return listed(nativeAgents);
+        throw new Error("Host agent list failed");
+      },
+    });
+    const input: Record<string, unknown> = { agent: "reviewer", description: "[justice:default] Review" };
+    await p.runBefore({ tool: "subagent", sessionID: "parent", input });
+    expect(input).toEqual({ agent: "reviewer", description: "[justice:default] Review" });
+    await p.registration?.dispose();
+  });
+
+  it("keeps S4 available when Native execute.before hook registration fails", async () => {
+    const p = await plugin({ s4: legacyRoutingConfig(), port: new MemPort(), toolHookThrows: true });
+    expect((await p.send("justice-s4-on")).outcome).toBe("OK");
+    expect(() => p.runBefore({ tool: "subagent", sessionID: "parent", input: {} })).toThrow("execute.before hook was not registered");
+    await p.registration?.dispose();
   });
 
   it("a malformed legacy options.s4 keeps the fixed CONFIG_INVALID responder without reading files", async () => {

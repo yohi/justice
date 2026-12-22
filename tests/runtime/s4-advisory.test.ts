@@ -111,6 +111,34 @@ describe("S4 advisory status snapshot", () => {
     expect(service.routingProjection("s1", "elsewhere")).toEqual({ state: "UNAVAILABLE" });
   });
 
+  it("projects unavailable Requests without exposing configured model details", () => {
+    const service = createS4Advisory();
+    const input: S4MultiInput = {
+      base: { ...base, ownerAllowed: [] },
+      requests: [{ id: "impl", category: "impl" }],
+      nativeModels: models([["coder", { provider: "fixture", model: "model-a" }]]),
+    };
+    expect(service.onMulti("s1", "workspace", input)).toBe(true);
+
+    const projection = service.routingProjection("s1", "workspace");
+
+    expect(projection).toEqual({
+      state: "ACTIVE",
+      sessionID: "s1",
+      directory: "workspace",
+      entries: [{ requestID: "impl", nativeAgent: "coder", state: "UNAVAILABLE" }],
+    });
+    expect(JSON.stringify(projection)).not.toContain("model-a");
+  });
+
+  it("returns unavailable routing projection after disposal", () => {
+    const service = createS4Advisory();
+    expect(service.onMulti("s1", "workspace", { base, requests: [{ id: "impl", category: "impl" }] })).toBe(true);
+    service.dispose();
+
+    expect(service.routingProjection("s1", "workspace")).toEqual({ state: "UNAVAILABLE" });
+  });
+
   it("status_all_entries_even_when_guidance_omits", () => {
     const longId = (prefix: string, i: number): string => `${prefix}${String(i).padStart(2, "0")}`.padEnd(256, "x");
     const longCategories = Array.from({ length: 14 }, (_, i) => longId("c", i));
