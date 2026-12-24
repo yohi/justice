@@ -812,7 +812,7 @@ describe("STATUS rendering", () => {
     "command. The shown state is the committed state at the time of this response (UNKNOWN means it " +
     "cannot be confirmed); later state is not guaranteed.";
 
-  it("legacy STATUS (no configMeta) is byte-identical and never reads the current revision", async () => {
+  it("legacy STATUS (no configMeta) keeps its text (record lines appended) and never reads the current revision", async () => {
     let revisionReads = 0;
     const service = createS4Advisory();
     const controller = createS4CommandController({
@@ -823,7 +823,7 @@ describe("STATUS rendering", () => {
     });
     await controller.handle({ command: "justice-s4-on", sessionID: "parent", directory: DIRECTORY });
     const status = await controller.handle({ command: "justice-s4-status", sessionID: "parent", directory: DIRECTORY });
-    expect(status).toEqual({
+    expect({ ...status, text: status.text.split("\nrecord=")[0] }).toEqual({
       outcome: "OK",
       text: [
         "Justice S4 Advisory STATUS (version 6.1.0)",
