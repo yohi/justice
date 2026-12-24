@@ -14,7 +14,11 @@ import {
   OBSERVATION_LINE_PATTERN,
   type ObservationIdentity,
 } from "../../src/runtime/observation-identity";
-import { CONTINUITY_LINE_PATTERN } from "../../src/runtime/daily-advisory-commands";
+import {
+  CONTINUITY_LINE_PATTERN,
+  MOVEMENT_LINE_PATTERN,
+  MOVEMENT_NOTE_NONE,
+} from "../../src/runtime/daily-advisory-commands";
 import {
   DELEGATION_LINE_PATTERNS,
   formatDelegationDiagnostics,
@@ -1234,6 +1238,10 @@ describe("GAP-05 inbox subscription lifecycle", () => {
     };
     const event: Queue["event"] = {
       subscribe: (options) => {
+        // The Host returns one stream per subscription; this queue stands for the inbox one.
+        if (options.types[0] === "session.moved") {
+          return { [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<unknown>>(() => undefined) }) };
+        }
         calls.push({ types: options.types, signal: options.signal });
         return {
           [Symbol.asyncIterator]: () => ({
@@ -1668,6 +1676,8 @@ describe("Daily continuity diagnostics", () => {
           OBSERVATION_LINE_PATTERN.test(l) ||
           CONTINUITY_LINE_PATTERN.test(l) ||
           l === `note=${NO_EPOCH_NOTE}` ||
+          MOVEMENT_LINE_PATTERN.test(l) ||
+          l === MOVEMENT_NOTE_NONE ||
           l === `next=${NEXT_TEXT}`;
         expect(ok).toBe(true);
       }
@@ -1679,7 +1689,7 @@ describe("Daily continuity diagnostics", () => {
     await t.run("justice-on", "s1");
     await t.run("justice-status", "s1");
     const b2 = after(t.last()).filter((l) => !l.startsWith("delegation"));
-    expect(b2.length).toBeLessThanOrEqual(4);
+    expect(b2.length).toBeLessThanOrEqual(6);
     checkBlock(b2);
   });
 });
@@ -1818,7 +1828,7 @@ describe("STATUS Delegation block", () => {
     expect(c(bad)).toMatch(/^continuity=ACTIVE/);
   });
 
-  it("keeps the total additional output within 9 lines and 2000 chars", async () => {
+  it("keeps the total additional output within 11 lines and 2000 chars", async () => {
     const t = await boot({
       delegationDiagnostics: () =>
         diag({
@@ -1833,7 +1843,7 @@ describe("STATUS Delegation block", () => {
     await t.run("justice-on", "s1");
     await t.run("justice-status", "s1");
     const extra = tail(t.last());
-    expect(extra.length).toBeLessThanOrEqual(9);
+    expect(extra.length).toBeLessThanOrEqual(11);
     expect(extra.join("\n").length).toBeLessThanOrEqual(2000);
   });
 });

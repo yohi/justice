@@ -87,6 +87,19 @@ export type ContinuitySnapshot = Readonly<{
 }>;
 
 export const TRANSITION_CAP = 256;
+/** Distinct move events counted per epoch. */
+export const MOVE_EVENT_CAP = 64;
+
+export type MoveObservationMode = "UNAVAILABLE" | "ACTIVE" | "ENDED";
+
+/** `session.moved` events seen by this instance during the current epoch. Diagnostic only. */
+export type MovementSnapshot = Readonly<{
+  stream: MoveObservationMode;
+  events: number;
+  toOtherLocation: number;
+  lastKnown: "HERE" | "ELSEWHERE";
+  limitReached: boolean;
+}>;
 
 export interface AdvisorySessions {
   isOn(sessionId: string): boolean;
@@ -107,6 +120,12 @@ export interface AdvisorySessions {
   setReviewObservation(mode: "ACTIVE" | "STOPPED"): void;
   /** `session.inbox.enqueued` event data. Never throws. */
   observeInbox(data: unknown): void;
+  /** Only ACTIVE and ENDED apply; the initial mode is UNAVAILABLE. Never throws. */
+  setMoveObservation(mode: "ACTIVE" | "ENDED"): void;
+  /** A whole `session.moved` event. Never throws; never changes the epoch, baseline or event buffer. */
+  observeMoved(event: unknown): void;
+  /** Null without an active epoch. */
+  movement(sessionId: string): MovementSnapshot | null;
 }
 
 /** Subagent call (design §7). Only extracted fields; never prompt / description text. */
@@ -345,6 +364,16 @@ type SessionState = {
   planObservationIncomplete: boolean;
   /** GAP-05 correlation state; touched only while the lifecycle is ACTIVE (or settled on STOPPED). */
   readonly review: ReviewState;
+  readonly moves: MoveState;
+};
+
+type MoveState = {
+  readonly startedAt: number;
+  readonly seen: Set<string>;
+  toOtherLocation: number;
+  lastSeq: number;
+  lastKnown: "HERE" | "ELSEWHERE";
+  limitReached: boolean;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -574,8 +603,15 @@ function clampTransitionCap(value: number | undefined): number {
 }
 
 export function createAdvisorySessions(
-  options: Readonly<{ directory?: string; identity?: ObservationIdentity; transitionCap?: number }> = {},
+  options: Readonly<{
+    directory?: string;
+    identity?: ObservationIdentity;
+    transitionCap?: number;
+    now?: () => number;
+  }> = {},
 ): AdvisorySessions {
+  const now = options.now ?? Date.now;
+  let moveMode: MoveObservationMode = "UNAVAILABLE";
   const directory = options.directory;
   const identity = options.identity ?? defaultObservationIdentity;
   const transitionCap = clampTransitionCap(options.transitionCap);
@@ -675,6 +711,14 @@ export function createAdvisorySessions(
         planReads: [],
         planObservationIncomplete: false,
         review,
+        moves: {
+          startedAt: now(),
+          seen: new Set(),
+          toOtherLocation: 0,
+          lastSeq: -1,
+          lastKnown: "HERE",
+          limitReached: false,
+        },
       });
       recordTransition(sessionId, "ON", epoch);
     },
@@ -802,6 +846,56 @@ export function createAdvisorySessions(
       } catch {
         // fail-open
       }
+    },
+
+    setMoveObservation(mode: "ACTIVE" | "ENDED"): void {
+      moveMode = mode;
+    },
+
+    observeMoved(event: unknown): void {
+      try {
+        if (!isRecord(event) || event["type"] !== "session.moved") return;
+        const data = event["data"];
+        if (!isRecord(data)) return;
+        const sessionId = data["sessionID"];
+        const location = data["location"];
+        const target = isRecord(location) ? location["directory"] : undefined;
+        const id = event["id"];
+        const created = event["created"];
+        if (typeof sessionId !== "string" || typeof target !== "string" || target.length === 0) return;
+        if (typeof id !== "string" || typeof created !== "number" || directory === undefined) return;
+        const moves = states.get(sessionId)?.moves;
+        // Events from before this epoch belong to no epoch we hold.
+        if (moves === undefined || !(created >= moves.startedAt) || moves.seen.has(id)) return;
+        const durable = event["durable"];
+        const seq = isRecord(durable) && typeof durable["seq"] === "number" ? durable["seq"] : undefined;
+        const here = target === directory;
+        // A late (older) event is counted but never overwrites a newer location.
+        if (seq === undefined || seq > moves.lastSeq) {
+          moves.lastKnown = here ? "HERE" : "ELSEWHERE";
+          if (seq !== undefined) moves.lastSeq = seq;
+        }
+        if (moves.seen.size >= MOVE_EVENT_CAP) {
+          moves.limitReached = true;
+          return;
+        }
+        moves.seen.add(id);
+        if (!here) moves.toOtherLocation += 1;
+      } catch {
+        // diagnostic only: never affects the session
+      }
+    },
+
+    movement(sessionId: string): MovementSnapshot | null {
+      const moves = states.get(sessionId)?.moves;
+      if (moves === undefined) return null;
+      return Object.freeze({
+        stream: moveMode,
+        events: moves.seen.size,
+        toOtherLocation: moves.toOtherLocation,
+        lastKnown: moves.lastKnown,
+        limitReached: moves.limitReached,
+      });
     },
 
     observeInbox(data: unknown): void {
