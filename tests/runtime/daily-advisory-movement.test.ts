@@ -197,6 +197,45 @@ describe("Daily Advisory movement observation", () => {
     expect(movementLine(await t.run("justice-status"))).toContain("movement=NOT_OBSERVED");
   });
 
+  /** A move back to MAIN that would change both facts if it were accepted. */
+  const valid = {
+    id: "evt_bad",
+    created: NOW + 50,
+    type: "session.moved",
+    durable: { aggregateID: "ses_a", seq: 99, version: 1 },
+    data: { sessionID: "ses_a", location: { directory: MAIN }, projectID: "p" },
+  };
+  const envelope = (over: Record<string, unknown>): unknown => ({ ...valid, durable: { ...valid.durable, ...over } });
+
+  it.each([
+    ["no durable envelope", { ...valid, durable: undefined }],
+    ["no seq", envelope({ seq: undefined })],
+    ["a string seq", envelope({ seq: "99" })],
+    ["a NaN seq", envelope({ seq: Number.NaN })],
+    ["a negative seq", envelope({ seq: -1 })],
+    ["a fractional seq", envelope({ seq: 99.5 })],
+    ["an infinite seq", envelope({ seq: Number.POSITIVE_INFINITY })],
+    ["no aggregate", envelope({ aggregateID: undefined })],
+    ["another aggregate", envelope({ aggregateID: "ses_b" })],
+    ["no version", envelope({ version: undefined })],
+    ["another version", envelope({ version: 2 })],
+    ["an infinite created", { ...valid, created: Number.POSITIVE_INFINITY }],
+    ["a foreign event id", { ...valid, id: "bad" }],
+  ])("keeps the known location and counts when an event has %s", async (_name, bad) => {
+    const t = await setup();
+    await t.run("justice-on");
+    await t.move(WT);
+    const before = movementLine(await t.run("justice-status"));
+    t.moved.push(bad);
+    await flush();
+    expect(movementLine(await t.run("justice-status"))).toBe(before);
+    // A rejected event must not move the ordering watermark either.
+    await t.move(MAIN);
+    expect(movementLine(await t.run("justice-status"))).toContain(
+      "moveEvents=2 toOtherLocation=1 lastKnownLocation=HERE",
+    );
+  });
+
   it.each([
     ["ENDED", {}],
     ["UNAVAILABLE", { subscribeMoved: (): unknown => { throw new Error("unsupported"); } }],

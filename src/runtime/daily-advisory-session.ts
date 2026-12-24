@@ -863,17 +863,22 @@ export function createAdvisorySessions(
         const id = event["id"];
         const created = event["created"];
         if (typeof sessionId !== "string" || typeof target !== "string" || target.length === 0) return;
-        if (typeof id !== "string" || typeof created !== "number" || directory === undefined) return;
+        if (typeof id !== "string" || !id.startsWith("evt_") || directory === undefined) return;
+        if (typeof created !== "number" || !Number.isFinite(created)) return;
+        // `session.moved` is durable: without its own envelope the event is not a diagnostic fact.
+        const durable = event["durable"];
+        if (!isRecord(durable)) return;
+        const seq = durable["seq"];
+        if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return;
+        if (durable["aggregateID"] !== sessionId || durable["version"] !== 1) return;
         const moves = states.get(sessionId)?.moves;
         // Events from before this epoch belong to no epoch we hold.
         if (moves === undefined || !(created >= moves.startedAt) || moves.seen.has(id)) return;
-        const durable = event["durable"];
-        const seq = isRecord(durable) && typeof durable["seq"] === "number" ? durable["seq"] : undefined;
         const here = target === directory;
         // A late (older) event is counted but never overwrites a newer location.
-        if (seq === undefined || seq > moves.lastSeq) {
+        if (seq > moves.lastSeq) {
           moves.lastKnown = here ? "HERE" : "ELSEWHERE";
-          if (seq !== undefined) moves.lastSeq = seq;
+          moves.lastSeq = seq;
         }
         if (moves.seen.size >= MOVE_EVENT_CAP) {
           moves.limitReached = true;
