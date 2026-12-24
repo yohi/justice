@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## [6.14.0](https://github.com/yohi/justice/compare/v6.13.0...v6.14.0) (2026-12-24)
+
+
+### Features
+
+* expose lifecycle state and worktree movement diagnostics ([767aef4](https://github.com/yohi/justice/commit/767aef44ef0a4ecd9aa35fb32a1c8e4f8b7dbf68)), closes [#357](https://github.com/yohi/justice/issues/357) [#413](https://github.com/yohi/justice/issues/413) [#456](https://github.com/yohi/justice/issues/456)
+* expose lifecycle state and worktree movement diagnostics ([f27d4e5](https://github.com/yohi/justice/commit/f27d4e549958a80163da61b3b8404c015649391c)), closes [#357](https://github.com/yohi/justice/issues/357) [#413](https://github.com/yohi/justice/issues/413) [#456](https://github.com/yohi/justice/issues/456)
+* improve Justice lifecycle diagnostics across worktree moves ([8d1c53c](https://github.com/yohi/justice/commit/8d1c53c6f880b49224bbadf1639708a1e288c7a9))
+* improve Justice lifecycle diagnostics across worktree moves (independent review) ([aebd744](https://github.com/yohi/justice/commit/aebd74422966f9f83336c1254072bf11837b48b7))
+
+
+### Bug Fixes
+
+* **daily:** 不完全な session.moved イベントを移動観測に数えない ([08f5011](https://github.com/yohi/justice/commit/08f5011f86c776ee8b2732bad7fb432938148855))
+* 移動観測と S4 STATUS の失敗時表示を是正 ([fe94fed](https://github.com/yohi/justice/commit/fe94fedd6810de58abdc0b5ba37e4ef041ccc3bc))
+
+
+### Reverts
+
+* restore pre-PR-479 state for independent review ([9b8ebc9](https://github.com/yohi/justice/commit/9b8ebc97108bf943e5c360de679f7bc00a6d248e))
+
 ## [6.13.0](https://github.com/yohi/justice/compare/v6.12.0...v6.13.0) (2026-12-22)
 
 
