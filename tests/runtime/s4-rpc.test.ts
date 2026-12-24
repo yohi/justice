@@ -933,12 +933,11 @@ describe("S4 project root display", () => {
     expect((await invalidRoot.send("justice-s4-on")).text).toBe("Justice S4 Advisory: UNAVAILABLE reason=ACTIVATION_FAILED state=OFF projectRoot=UNKNOWN (advisory only, not authorization)");
   });
 
-  it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS / ON success output are byte-identical to master", async () => {
+  it("OFF STATUS, UNAVAILABLE STATUS, OFF response and legacy STATUS / ON success output keep the master text; STATUS only appends record lines", async () => {
     const off = rootController({ revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }) });
-    expect(await off.send("justice-s4-status")).toEqual({
-      outcome: "OK",
-      text: `Justice S4 Advisory STATUS (version 6.1.0)\nstate=OFF\n${STATUS_NOTICE}`,
-    });
+    const offStatus = await off.send("justice-s4-status");
+    expect(offStatus.outcome).toBe("OK");
+    expect(offStatus.text.startsWith(`Justice S4 Advisory STATUS (version 6.1.0)\nstate=OFF\n${STATUS_NOTICE}\nrecord=`)).toBe(true);
     expect(await off.send("justice-s4-off")).toEqual({
       outcome: "OK",
       text: `Justice S4 Advisory: OFF applied for this session.\nJustice S4 Advisory STATUS (version 6.1.0)\nstate=OFF\n${STATUS_NOTICE}`,
@@ -968,7 +967,9 @@ describe("S4 project root display", () => {
       revision: async () => ({ state: "PRESENT", revision: DIGEST_A, projectRoot: "MAIN" }),
     });
     expect(await legacy.send("justice-s4-on")).toEqual({ outcome: "OK", text: `Justice S4 Advisory: ON applied for this session.\n${legacyBody}` });
-    expect(await legacy.send("justice-s4-status")).toEqual({ outcome: "OK", text: legacyBody });
+    const legacyStatus = await legacy.send("justice-s4-status");
+    expect(legacyStatus.outcome).toBe("OK");
+    expect(legacyStatus.text.startsWith(`${legacyBody}\nrecord=ON\nscope=THIS_PLUGIN_INSTANCE `)).toBe(true);
   });
 
   it("ON failures not produced by loadInput are byte-identical to master", async () => {
