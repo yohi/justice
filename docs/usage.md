@@ -189,6 +189,41 @@ GAP-05 is an observation of the reviewer's report, not a Justice judgement. Know
 
 The independent Git worktree comparison describes worktree changes, not agent authorship. UNKNOWN, NOT_EVALUATED and EVIDENCE_MISSING are limitations, not proof of failure; observed consistency does not establish formal PASS. See [technical semantics](../SPEC.md#daily-advisory) and [operations](operations.md).
 
+### After a Session moves to another Worktree
+
+OpenCode keeps one Justice instance per location. When a Session moves (for example when the agent creates a Worktree and calls `session.move`), the instance at the new location starts with Daily, S4 Advisory and S4 Subagent Routing all OFF. Nothing is carried over. The instance you left keeps its state, so moving back shows it again.
+
+Re-enable explicitly at the new location, as needed:
+
+```text
+/justice-on
+/justice-s4-on
+/justice-s4-routing-on
+```
+
+`/justice-on` starts a new epoch there. Changes made before it are not attributed. Until then, model-omitted subagent calls are not completed by S4 Routing.
+
+`/justice-s4-status` and `/justice-s4-routing-status` append `record=`, `scope=` and, when useful, `note=` and `next=` lines:
+
+| `record=` | How to read it |
+| --- | --- |
+| `ON` | Active in this instance |
+| `OFF_EXPLICIT_IN_THIS_INSTANCE` | This instance recorded an explicit OFF |
+| `ON_FAILED_IN_THIS_INSTANCE` | The last ON here did not take effect |
+| `ON_PENDING` | An ON is still in progress |
+| `NO_RECORD_IN_THIS_INSTANCE priorState=UNKNOWN` | This instance never handled ON or OFF for the session. This says nothing about other instances |
+| `HISTORY_UNAVAILABLE priorState=UNKNOWN` | Handled here, but the record was dropped (at most 256 sessions are kept) |
+
+With an active Daily epoch, `/justice-status` and `/justice-report` also print `movement=` and `movement.note=`:
+
+| `movement=` | How to read it |
+| --- | --- |
+| `OBSERVED` (`observationGap=POSSIBLE`) | A `session.moved` event was seen during this epoch. `continuity=ACTIVE` after a return does not mean observation was uninterrupted |
+| `NOT_OBSERVED` (`observationGap=NOT_ESTABLISHED`) | No move event was seen. This does not prove complete observation |
+| `UNKNOWN` | Move events could not be subscribed to, or the stream ended |
+
+`missedOperations=NOT_DETERMINED` always: Justice does not know what, how much or how long it missed. The epoch and baseline are not changed. If you need an uninterrupted record, move to the Worktree first and then run `/justice-run`, or start a new epoch with `/justice-on`.
+
 ## S4 guidance
 
 Prepare [model configuration](configuration.md#s4-model-configuration) or draft it with Model Manager. Run /justice-s4-on and /justice-s4-status in the selected session, then ask the parent agent to follow the applicable named Request. Request names are user-defined; Superpowers can use distinct implementer/reviewer requests without changing its skills.

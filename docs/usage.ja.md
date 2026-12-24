@@ -192,6 +192,41 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 
 独立したGit Worktree比較はWorktreeの変更であり、Agentの帰属を示しません。UNKNOWN、NOT_EVALUATED、EVIDENCE_MISSINGは制約・証拠不足であって失敗の証明ではありません。観測上の一致も正式PASSではありません。[技術仕様](../SPEC.md#daily-advisory)と[運用](operations.md)を参照してください。
 
+### Sessionが別のWorktreeへ移動した後
+
+OpenCodeはLocationごとに別のJustice instanceを持ちます。Sessionが移動すると（AgentがWorktreeを作成して`session.move`を呼ぶ場合など）、移動先のinstanceではDaily・S4 Advisory・S4 Subagent RoutingがすべてOFFで始まります。状態は引き継がれません。移動元のinstanceは状態を保持するため、戻ると再び表示されます。
+
+移動先で必要なものを明示的に再有効化してください。
+
+```text
+/justice-on
+/justice-s4-on
+/justice-s4-routing-on
+```
+
+`/justice-on`は移動先で新しいEpochを開始します。それ以前の変更は帰属しません。再有効化するまで、`model`を省略したSubagent呼び出しをS4 Routingは補完しません。
+
+`/justice-s4-status`と`/justice-s4-routing-status`は、`record=`、`scope=`と、必要に応じて`note=`、`next=`の行を末尾に追加します。
+
+| `record=` | 読み方 |
+| --- | --- |
+| `ON` | このinstanceで有効です |
+| `OFF_EXPLICIT_IN_THIS_INSTANCE` | このinstanceが明示的なOFFを記録しています |
+| `ON_FAILED_IN_THIS_INSTANCE` | ここで最後に実行したONは有効になりませんでした |
+| `ON_PENDING` | ONの処理中です |
+| `NO_RECORD_IN_THIS_INSTANCE priorState=UNKNOWN` | このinstanceはそのSessionのON・OFFを扱っていません。他のinstanceについては何も示しません |
+| `HISTORY_UNAVAILABLE priorState=UNKNOWN` | ここで扱いましたが記録が破棄されました（保持は最大256 Session） |
+
+Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は`movement=`と`movement.note=`も表示します。
+
+| `movement=` | 読み方 |
+| --- | --- |
+| `OBSERVED`（`observationGap=POSSIBLE`） | このEpoch中に`session.moved`イベントを受けました。戻った後の`continuity=ACTIVE`は、観測が途切れなかったことを意味しません |
+| `NOT_OBSERVED`（`observationGap=NOT_ESTABLISHED`） | 移動イベントを受けていません。完全な観測の証明ではありません |
+| `UNKNOWN` | 移動イベントを購読できないか、ストリームが終了しました |
+
+`missedOperations=NOT_DETERMINED`は常に表示されます。何を、どれだけ、どの期間観測できなかったかをJusticeは判断しません。EpochとBaselineは変更しません。途切れのない記録が必要な場合は、先にWorktreeへ移動してから`/justice-run`を実行するか、`/justice-on`で新しいEpochを開始してください。
+
 ## S4 guidance
 
 [モデル設定](configuration.md#s4-model-configuration)を用意するかModel ManagerでDraftを作ります。対象Sessionで/justice-s4-on、/justice-s4-statusを実行し、親Agentに該当する名前付きRequestを参照するよう指示します。Request名は利用者定義です。SuperpowersのSkillを変更せずImplementer・Reviewerに別Requestを利用できます。

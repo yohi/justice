@@ -16,6 +16,7 @@ import {
   createModelConfigFixedResponder,
   createModelConfigManager,
 } from "./s4-model-config/manager-rpc";
+import type { ObservationIdentity } from "./observation-identity";
 import { createModelConfigStore } from "./s4-model-config/store";
 import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse } from "./s4-rpc";
 import type { ConfigReadPort } from "./s4-model-config/loader";
@@ -104,6 +105,8 @@ export type S4PluginOptions = Readonly<{
   configReadPort?: ConfigReadPort;
   /** Optional read-only Model Preset snapshot provider for Model Manager visibility (untrusted output). */
   presetSnapshot?: (sessionID: string) => unknown;
+  /** Plugin-instance observation identity, shared with Daily so both show the same `instance=`. */
+  identity?: ObservationIdentity;
 }>;
 
 export function safeHome(): string | undefined {
@@ -272,6 +275,7 @@ export async function registerS4Plugin(
     loadInput,
     currentConfigRevision: () => readCurrentRevision(configPort),
     ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
+    ...(options.identity === undefined ? {} : { identity: options.identity }),
   });
   const routingDiagnostics = createS4RoutingDiagnostics();
   const recordSkip = (code: S4RoutingDiagnosticCode): void => routingDiagnostics.record(code);
