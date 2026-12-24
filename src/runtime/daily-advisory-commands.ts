@@ -22,12 +22,7 @@ import {
   type GitSnapshot,
 } from "./daily-advisory-report";
 import { formatDelegationDiagnostics, type DelegationDiagnostics } from "./delegation-map-plugin";
-import type {
-  AdvisorySessions,
-  ContinuitySnapshot,
-  EpochSnapshot,
-  MovementSnapshot,
-} from "./daily-advisory-session";
+import type { AdvisorySessions, ContinuitySnapshot, EpochSnapshot } from "./daily-advisory-session";
 import {
   createRegistrationIdentity,
   defaultObservationIdentity,
@@ -115,29 +110,6 @@ export function formatContinuityBlock(inst: InstanceIdentity, c: ContinuitySnaps
   return [line, ...extra];
 }
 
-/** Allowlist for the `movement=` diagnostic line. */
-export const MOVEMENT_LINE_PATTERN =
-  /^movement=((OBSERVED|NOT_OBSERVED) moveEvents=\d+ toOtherLocation=\d+ lastKnownLocation=(HERE|ELSEWHERE) eventStream=(ACTIVE|ENDED|UNAVAILABLE)( countLimit=REACHED)? observationGap=(POSSIBLE|NOT_ESTABLISHED)|UNKNOWN eventStream=(ENDED|UNAVAILABLE) observationGap=NOT_ESTABLISHED) missedOperations=NOT_DETERMINED$/;
-
-export const MOVEMENT_NOTE_OBSERVED =
-  "movement.note=A session.moved event was observed during this epoch. Operations outside this location are not observed here; what was missed and for how long is not determined. Epoch and baseline are unchanged.";
-export const MOVEMENT_NOTE_NONE =
-  "movement.note=No move event observed is not proof of complete observation for this epoch.";
-
-/** Shared by STATUS and Report. */
-export function formatMovementBlock(m: MovementSnapshot): readonly string[] {
-  const tail = "missedOperations=NOT_DETERMINED";
-  // Without a single event, a stream that is not running can say nothing about moves.
-  if (m.events === 0 && m.stream !== "ACTIVE")
-    return [`movement=UNKNOWN eventStream=${m.stream} observationGap=NOT_ESTABLISHED ${tail}`, MOVEMENT_NOTE_NONE];
-  const observed = m.events > 0;
-  const limit = m.limitReached ? " countLimit=REACHED" : "";
-  return [
-    `movement=${observed ? "OBSERVED" : "NOT_OBSERVED"} moveEvents=${m.events} toOtherLocation=${m.toOtherLocation} lastKnownLocation=${m.lastKnown} eventStream=${m.stream}${limit} observationGap=${observed ? "POSSIBLE" : "NOT_ESTABLISHED"} ${tail}`,
-    observed ? MOVEMENT_NOTE_OBSERVED : MOVEMENT_NOTE_NONE,
-  ];
-}
-
 type Registration = Readonly<{ dispose: () => Promise<void> | void }>;
 
 type RpcHandler = (input: unknown) => Promise<AdvisoryRpcResponse>;
@@ -147,7 +119,7 @@ export interface AdvisoryServiceContext {
   /** Optional read-only event domain; absent or unusable keeps GAP-05 at its fixed NOT_EVALUATED output. */
   readonly event?: {
     subscribe(options: {
-      readonly types: readonly ["session.inbox.enqueued"] | readonly ["session.moved"];
+      readonly types: readonly ["session.inbox.enqueued"];
       readonly signal: AbortSignal;
     }): unknown;
   };
@@ -338,15 +310,6 @@ export async function registerAdvisoryService(
   const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined };
 
   const { sessions, git } = deps;
-  /** Lines for the active epoch only; a failure degrades to UNKNOWN. */
-  const movementBlock = (sessionId: string): readonly string[] => {
-    try {
-      const movement = sessions.movement(sessionId);
-      return movement === null ? [] : formatMovementBlock(movement);
-    } catch {
-      return ["movement=UNKNOWN"];
-    }
-  };
   let identity: ObservationIdentity = defaultObservationIdentity;
   let inst: InstanceIdentity = { instance: "UNKNOWN", startedAt: "UNKNOWN", location: "UNKNOWN" };
   try {
@@ -472,7 +435,7 @@ export async function registerAdvisoryService(
       } catch {
         delegationBlock = ["delegation: UNKNOWN"];
       }
-      return [...statusLines, obsLine, ...block, ...movementBlock(sessionId), ...delegationBlock].join("\n");
+      return [...statusLines, obsLine, ...block, ...delegationBlock].join("\n");
     },
     "justice-report": async (sessionId) => {
       const initialSnapshot = sessions.snapshot(sessionId);
@@ -488,8 +451,7 @@ export async function registerAdvisoryService(
       if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
       currentSnapshot = latestSnapshot;
       const reportObservation = safeObservationLine(sessionId, currentSnapshot?.epoch ?? null);
-      const movement = movementBlock(sessionId);
-      const reportText = formatAdvisoryReport(
+      return formatAdvisoryReport(
         buildAdvisoryReport(
           currentSnapshot,
           now,
@@ -503,7 +465,6 @@ export async function registerAdvisoryService(
         ),
         reportObservation,
       );
-      return [reportText, ...movement].join("\n");
     },
     "justice-review": async (sessionId) => deps.reviewSummary(sessionId, "session"),
     "justice-review-project": async (sessionId) => deps.reviewSummary(sessionId, "project"),
@@ -619,46 +580,11 @@ export async function registerAdvisoryService(
     }
   }
 
-  // Separate from the inbox subscription so that neither failure disables the other.
-  const moveAbort = new AbortController();
-  if (typeof context.event?.subscribe === "function") {
-    try {
-      const stream: unknown = context.event.subscribe({
-        types: ["session.moved"],
-        signal: moveAbort.signal,
-      });
-      const iterate =
-        typeof stream === "object" && stream !== null
-          ? (stream as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator]
-          : undefined;
-      if (typeof iterate === "function") {
-        const iterable = stream as AsyncIterable<unknown>;
-        sessions.setMoveObservation("ACTIVE");
-        void (async (): Promise<void> => {
-          try {
-            for await (const ev of iterable) sessions.observeMoved(ev);
-          } catch {
-            /* iteration failure is treated as stream end */
-          } finally {
-            sessions.setMoveObservation("ENDED");
-          }
-        })();
-      }
-    } catch {
-      log("warn", "[Justice] Daily Advisory move subscription failed.");
-    }
-  }
-
   let disposed = false;
   return {
     dispose: async (): Promise<void> => {
       if (disposed) return;
       disposed = true;
-      try {
-        moveAbort.abort();
-      } catch {
-        /* fail-open */
-      }
       try {
         reviewAbort.abort();
       } catch {

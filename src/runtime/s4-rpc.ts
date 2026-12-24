@@ -10,12 +10,6 @@
 import { S4_MAX_REQUESTS, type S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
-import {
-  createRegistrationIdentity,
-  describeInstance,
-  type ObservationIdentity,
-} from "./observation-identity";
-import { createActivationRecords, formatActivationRecord, type ActivationSubject } from "./s4-activation-record";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
 import type { S4SubagentRoutingProjection } from "./s4-subagent-routing";
 import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from "./s4-subagent-routing-session";
@@ -322,8 +316,6 @@ export type S4CommandDeps = Readonly<{
   currentConfigRevision?(): Promise<S4ConfigRevisionView>;
   /** True only for a known "session does not exist" failure; other read failures are NATIVE_READ_FAILED. */
   isSessionNotFound?(error: unknown): boolean;
-  /** Observation identity for the STATUS scope line; one per plugin instance, shared with Daily. */
-  identity?: ObservationIdentity;
 }>;
 
 /** One Hook invocation's claim on the routing opt-in and S4 activation that were current when it started. */
@@ -374,24 +366,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   const routingGeneration = new Map<string, number>();
   let disposed = false;
   let sequence = 0;
-  const identity = deps.identity ?? createRegistrationIdentity();
-  const instance = describeInstance(identity, directory);
-  const activationRecords = createActivationRecords();
-  const routingRecords = createActivationRecords();
-
-  /** Appends diagnostic lines after the unchanged STATUS text; omitted when they would not fit. */
-  const withRecord = (text: string, subject: ActivationSubject, sessionID: string, on: boolean): string => {
-    const advisory = subject === "ADVISORY";
-    const lines = formatActivationRecord({
-      subject,
-      on,
-      kind: (advisory ? activationRecords : routingRecords).get(sessionID),
-      handled: (advisory ? activeGeneration : routingGeneration).has(sessionID),
-      scope: `scope=THIS_PLUGIN_INSTANCE instance=${instance.instance} location=${instance.location} session=${identity.displayToken("session", sessionID)}`,
-    });
-    const full = [text, ...lines].join("\n");
-    return full.length > S4_RPC_MAX_TEXT ? text : full;
-  };
 
   const notFound = (error: unknown): boolean => {
     try {
@@ -427,7 +401,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   /** Only for the current generation: confirm OFF (never restore an older ON). `projectRoot` only from loadInput failures. */
   const failOff = (sessionID: string, reason: S4UnavailableReason, projectRoot?: ProjectRootStatus): S4RpcResponse => {
     service.off(sessionID);
-    activationRecords.set(sessionID, "ON_FAILED");
     return unavailable(reason, "OFF", projectRoot);
   };
 
@@ -452,10 +425,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
     // No read here besides the revision read above: Current Project Root comes only from that read.
     const rendered = renderS4Status(snapshot, version, current, "STATUS");
-    const text = snapshot.state === "UNAVAILABLE"
-      ? rendered.text
-      : withRecord(rendered.text, "ADVISORY", sessionID, snapshot.state === "ON");
-    return response(rendered.ok && snapshot.state !== "UNAVAILABLE" ? "OK" : "UNAVAILABLE", text);
+    return response(rendered.ok && snapshot.state !== "UNAVAILABLE" ? "OK" : "UNAVAILABLE", rendered.text);
   };
 
   const activate = async (sessionID: string, order: number): Promise<S4RpcResponse> => {
@@ -482,7 +452,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     if (snapshot.state !== "ON") return failOff(sessionID, "SNAPSHOT_INVALID");
     const rendered = renderS4Status(snapshot, version);
     if (!rendered.ok) return failOff(sessionID, "SNAPSHOT_INVALID");
-    activationRecords.set(sessionID, "ON");
     return response("OK", `${PREFIX}: ON applied for this session.\n${rendered.text}`);
   };
 
@@ -512,8 +481,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
         if (command === "justice-s4-routing-on") routingSessions.turnOn(sessionID);
         if (command === "justice-s4-routing-off") routingSessions.turnOff(sessionID);
         const state = routingSessions.isOn(sessionID) ? "ON" : "OFF";
-        if (command === "justice-s4-routing-on") routingRecords.set(sessionID, state === "ON" ? "ON" : "ON_FAILED");
-        if (command === "justice-s4-routing-off") routingRecords.set(sessionID, "OFF_EXPLICIT");
         if (command === "justice-s4-routing-on" && state !== "ON") {
           return response(
             "UNAVAILABLE",
@@ -526,10 +493,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
           "Independent session opt-in; S4 Advisory activation is unchanged.",
           "For a named S4 Request, prefix the Native subagent description with [justice:<Request ID>] followed by one space.",
         ].join("\n");
-        return response(
-          "OK",
-          routingMutation ? text : withRecord(text, "ROUTING", sessionID, state === "ON"),
-        );
+        return response("OK", text);
       } catch {
         return unavailable("CONTEXT_UNAVAILABLE");
       }
@@ -549,7 +513,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       // Promotion: the previous entry is turned off for OFF and (Re-)ON alike.
       activeGeneration.set(sessionID, order);
       service.off(sessionID);
-      activationRecords.set(sessionID, command === "justice-s4-off" ? "OFF_EXPLICIT" : "ON_REQUESTED");
       if (command === "justice-s4-off") {
         const snapshot = service.statusSnapshot(sessionID, directory);
         if (snapshot.state !== "OFF") return unavailable("SNAPSHOT_INVALID", "UNKNOWN");
@@ -560,7 +523,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       if (mutation && current(sessionID, order)) {
         try {
           service.off(sessionID);
-          if (command === "justice-s4-on") activationRecords.set(sessionID, "ON_FAILED");
           return unavailable("CONTEXT_UNAVAILABLE", "OFF");
         } catch {
           /* fall through: state cannot be confirmed */
@@ -626,8 +588,6 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       disposed = true;
       activeGeneration.clear();
       routingGeneration.clear();
-      activationRecords.clear();
-      routingRecords.clear();
       routingSessions.dispose();
       service.dispose();
     },

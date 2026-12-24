@@ -39,8 +39,7 @@ async function harness(opts: { options?: Record<string, unknown>; port?: { read:
   const context = {
     location: { directory: "/fixture", project: { id: "project" } },
     options: opts.options,
-    // `tool.hook` lets the Daily Advisory RPC register.
-    tool: { hook: async () => plain, transform: async (cb?: (editor: { add: (tool: { id?: string }) => void }) => void) => {
+    tool: { transform: async (cb?: (editor: { add: (tool: { id?: string }) => void }) => void) => {
       cb?.({ add: tool => toolIds.push(tool.id ?? "tool") });
       return plain;
     } },
@@ -115,9 +114,7 @@ describe("V2 plugin Delegation Map wiring", () => {
     await run(h.hooks, event);
     expect(mapParts(event)).toHaveLength(1);
     expect(event.system.some(p => p.text.includes("CANDIDATE_ONLY"))).toBe(false);
-    // The scope line carries a per-instance token; everything else must match.
-    const comparable = (text: string | undefined): string | undefined => text?.replace(/^scope=.*$/mu, "scope=");
-    expect(comparable(await s4Status(h))).toBe(comparable(offStatus));
+    expect(await s4Status(h)).toBe(offStatus);
     await off.cleanup(); await h.cleanup();
   });
 
@@ -163,19 +160,5 @@ describe("V2 plugin Delegation Map wiring", () => {
     const h = await harness({ options: { s4: s4Config, delegation }, agents: AGENTS });
     await h.cleanup();
     expect(h.disposed.filter(l => l === "hook1" || l === "hook2")).toEqual(["hook2", "hook1"]);
-  });
-});
-
-describe("V2 plugin observation identity", () => {
-  it("shows the same instance and location tokens in Daily and S4 STATUS", async () => {
-    const h = await harness({ options: { s4: s4Config }, agents: AGENTS });
-    const request = (command: string): unknown => ({ command, sessionID: "parent", directory: "/fixture" });
-    const daily = (await h.rpcs.get("justice-daily-advisory")?.(request("justice-status")))?.text;
-    const s4 = (await h.rpcs.get("justice-s4-advisory")?.(request("justice-s4-status")))?.text;
-    const tokens = (text: string | undefined): string | undefined =>
-      /instance=[0-9a-f]{16} location=[0-9a-f]{16}/u.exec(text ?? "")?.[0];
-    expect(tokens(daily)).toBeDefined();
-    expect(tokens(s4)).toBe(tokens(daily));
-    await h.cleanup();
   });
 });
