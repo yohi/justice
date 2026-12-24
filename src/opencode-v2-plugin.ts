@@ -1,7 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import type { Info as ToolInfo, ToolEditor } from "@opencode/plugin/promise/tool";
 import type { JsonSchema } from "effect";
-import { createRegistrationIdentity, type ObservationIdentity } from "./runtime/observation-identity";
 import {
   executeJusticeReviewTool,
   type JusticeReviewToolArgs,
@@ -265,15 +264,13 @@ async function registerDailyAdvisory(
   adapter: JusticeV2AdapterPort,
   strictState: AdvisoryStrictState,
   delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined,
-  identity?: ObservationIdentity,
 ): Promise<{ readonly dispose: () => Promise<void> } | undefined> {
   const advisory = advisoryContextOf(context);
   if (advisory === undefined) return undefined;
   const directory: unknown = context.location?.directory;
   const root = typeof directory === "string" && directory.length > 0 ? directory : process.cwd();
   return registerAdvisoryService(advisory, {
-    sessions: createAdvisorySessions({ directory: root, ...(identity === undefined ? {} : { identity }) }),
-    ...(identity === undefined ? {} : { identity }),
+    sessions: createAdvisorySessions({ directory: root }),
     git: createAdvisoryGitPort(root),
     version: JUSTICE_PLUGIN_VERSION,
     strictState,
@@ -365,11 +362,9 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         }
         // Declared before Advisory so STATUS can read Delegation diagnostics once the plugin is assigned below.
         let delegation: DelegationMapPlugin | undefined;
-        // One observation identity per plugin instance, so Daily and S4 show the same `instance=`.
-        const identity = createRegistrationIdentity();
         let advisory: { readonly dispose: () => Promise<void> } | undefined;
         try {
-          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id), identity);
+          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id));
         } catch {
           // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
         }
@@ -385,7 +380,6 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           s4 = await registerS4Plugin(context, {
             ...(preset === undefined ? {} : { presetSnapshot: preset.snapshotOf }),
             version: JUSTICE_PLUGIN_VERSION,
-            identity,
             isSessionNotFound: isSessionNotFoundError,
             ...(deps.s4ConfigReadPort === undefined ? {} : { configReadPort: deps.s4ConfigReadPort }),
           });

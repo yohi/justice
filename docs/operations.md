@@ -8,8 +8,6 @@ If commands are missing, check the fixed host version and both package exports (
 
 In an existing session use /justice-status, /justice-s4-status or /justice-model as appropriate. They report distinct states. A timeout or disconnect is not successful ON/OFF; inspect status rather than automatically retry. S4 and Manager RPC timeout is 45 seconds. Daily reports are read-only; ON/OFF change the observation epoch.
 
-State is per location. After a Session moves to another Worktree, check `record=` in the S4 STATUS output and `continuity=` / `movement=` in Daily STATUS; see [After a Session moves to another Worktree](usage.md#after-a-session-moves-to-another-worktree).
-
 ## Daily Git baseline
 
 | Reason | Meaning / action |
