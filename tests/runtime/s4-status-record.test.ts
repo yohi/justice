@@ -31,11 +31,15 @@ const input: S4MultiInput = {
 };
 
 function harness(
-  options: Readonly<{ directory?: string; load?: () => Promise<ActivationResult> }> = {},
+  options: Readonly<{
+    directory?: string;
+    load?: () => Promise<ActivationResult>;
+    service?: ReturnType<typeof createS4Advisory>;
+  }> = {},
 ): Readonly<{ send(command: S4CommandName, sessionID?: string): Promise<S4RpcResponse> }> {
   const directory = options.directory ?? "/private/fixture";
   const controller = createS4CommandController({
-    service: createS4Advisory(),
+    service: options.service ?? createS4Advisory(),
     directory,
     projectID: "project",
     version: "6.13.0",
@@ -143,6 +147,14 @@ describe("S4 activation record edge cases", () => {
     for (const status of ["justice-s4-status", "justice-s4-routing-status"] as const) {
       expect((await h.send(status, "ses_first")).text).toContain("record=HISTORY_UNAVAILABLE priorState=UNKNOWN");
     }
+  });
+
+  it.each(["ON", "OFF"] as const)("appends no record to a %s snapshot that cannot be rendered", async (state) => {
+    const service = { ...createS4Advisory(), statusSnapshot: () => ({ state, advisoryOnly: false }) as never };
+    const response = await harness({ service }).send("justice-s4-status");
+    expect(response.outcome).toBe("UNAVAILABLE");
+    expect(response.text).toContain("state=UNAVAILABLE reason=SNAPSHOT_INVALID");
+    expect(response.text).not.toContain("record=");
   });
 
   it("bounds the record store", () => {

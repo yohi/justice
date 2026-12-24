@@ -117,7 +117,7 @@ export function formatContinuityBlock(inst: InstanceIdentity, c: ContinuitySnaps
 
 /** Allowlist for the `movement=` diagnostic line. */
 export const MOVEMENT_LINE_PATTERN =
-  /^movement=((OBSERVED|NOT_OBSERVED) moveEvents=\d+ toOtherLocation=\d+ lastKnownLocation=(HERE|ELSEWHERE) eventStream=(ACTIVE|ENDED|UNAVAILABLE)( countLimit=REACHED)? observationGap=(POSSIBLE|NOT_ESTABLISHED)|UNKNOWN eventStream=(ENDED|UNAVAILABLE) observationGap=NOT_ESTABLISHED) missedOperations=NOT_DETERMINED$/;
+  /^movement=((OBSERVED|NOT_OBSERVED) moveEvents=\d+ toOtherLocation=\d+ lastKnownLocation=(HERE|ELSEWHERE) eventStream=(ACTIVE|ENDED|UNAVAILABLE)( countLimit=REACHED)? observationGap=(POSSIBLE|NOT_ESTABLISHED)|UNKNOWN( eventStream=(ENDED|UNAVAILABLE))? observationGap=NOT_ESTABLISHED) missedOperations=NOT_DETERMINED$/;
 
 export const MOVEMENT_NOTE_OBSERVED =
   "movement.note=A session.moved event was observed during this epoch. Operations outside this location are not observed here; what was missed and for how long is not determined. Epoch and baseline are unchanged.";
@@ -344,7 +344,8 @@ export async function registerAdvisoryService(
       const movement = sessions.movement(sessionId);
       return movement === null ? [] : formatMovementBlock(movement);
     } catch {
-      return ["movement=UNKNOWN"];
+      // The stream state is unknown too, so no `eventStream=` is claimed.
+      return ["movement=UNKNOWN observationGap=NOT_ESTABLISHED missedOperations=NOT_DETERMINED"];
     }
   };
   let identity: ObservationIdentity = defaultObservationIdentity;
@@ -621,6 +622,16 @@ export async function registerAdvisoryService(
 
   // Separate from the inbox subscription so that neither failure disables the other.
   const moveAbort = new AbortController();
+  let moveSubscribed = false;
+  const stopMoveObservation = (): void => {
+    if (!moveSubscribed) return;
+    moveSubscribed = false;
+    try {
+      sessions.setMoveObservation("ENDED");
+    } catch {
+      /* fail-open */
+    }
+  };
   if (typeof context.event?.subscribe === "function") {
     try {
       const stream: unknown = context.event.subscribe({
@@ -634,13 +645,14 @@ export async function registerAdvisoryService(
       if (typeof iterate === "function") {
         const iterable = stream as AsyncIterable<unknown>;
         sessions.setMoveObservation("ACTIVE");
+        moveSubscribed = true;
         void (async (): Promise<void> => {
           try {
             for await (const ev of iterable) sessions.observeMoved(ev);
           } catch {
             /* iteration failure is treated as stream end */
           } finally {
-            sessions.setMoveObservation("ENDED");
+            stopMoveObservation();
           }
         })();
       }
@@ -664,6 +676,7 @@ export async function registerAdvisoryService(
       } catch {
         /* fail-open */
       }
+      stopMoveObservation();
       stopReviewObservation();
       for (const registration of registrations.reverse()) {
         try {

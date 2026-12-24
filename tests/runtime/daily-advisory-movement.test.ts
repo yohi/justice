@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MOVEMENT_LINE_PATTERN,
   registerAdvisoryService,
@@ -63,7 +63,7 @@ async function setup(options: Readonly<{ subscribeMoved?: () => unknown }> = {})
     },
     tool: { hook: async () => ({ dispose: () => undefined }) },
   };
-  await registerAdvisoryService(context, {
+  const registration = await registerAdvisoryService(context, {
     sessions,
     git,
     directory: MAIN,
@@ -89,7 +89,7 @@ async function setup(options: Readonly<{ subscribeMoved?: () => unknown }> = {})
     });
     await flush();
   };
-  return { sessions, moved, run, move };
+  return { sessions, moved, run, move, dispose: registration.dispose };
 }
 
 const movementLine = (text: string): string | undefined =>
@@ -274,5 +274,37 @@ describe("Daily Advisory movement observation", () => {
       expect(l).not.toContain("ses_a");
     }
     expect(lines[0]).toMatch(MOVEMENT_LINE_PATTERN);
+  });
+
+  it("degrades to an allow-listed UNKNOWN line when the movement read throws", async () => {
+    const t = await setup();
+    await t.run("justice-on");
+    vi.spyOn(t.sessions, "movement").mockImplementation(() => { throw new Error("boom"); });
+    const line = movementLine(await t.run("justice-status"));
+    expect(line).toBe("movement=UNKNOWN observationGap=NOT_ESTABLISHED missedOperations=NOT_DETERMINED");
+    expect(line).toMatch(MOVEMENT_LINE_PATTERN);
+  });
+
+  it("marks the move stream ENDED on dispose even when the stream ignores the abort", async () => {
+    const t = await setup();
+    await t.run("justice-on");
+    await t.dispose();
+    expect(t.sessions.movement("ses_a")?.stream).toBe("ENDED");
+  });
+
+  it("keeps UNAVAILABLE on dispose when the move stream was never subscribed", async () => {
+    const t = await setup({ subscribeMoved: (): unknown => ({}) });
+    await t.run("justice-on");
+    await t.dispose();
+    expect(t.sessions.movement("ses_a")?.stream).toBe("UNAVAILABLE");
+  });
+
+  it("swallows a failure while marking the ended move stream", async () => {
+    const t = await setup();
+    const spy = vi.spyOn(t.sessions, "setMoveObservation").mockImplementation(() => { throw new Error("boom"); });
+    t.moved.end();
+    await flush();
+    // An escaped rejection from the detached consumer would fail the run.
+    expect(spy).toHaveBeenCalledWith("ENDED");
   });
 });

@@ -452,10 +452,11 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
     // No read here besides the revision read above: Current Project Root comes only from that read.
     const rendered = renderS4Status(snapshot, version, current, "STATUS");
-    const text = snapshot.state === "UNAVAILABLE"
+    // An UNAVAILABLE response (including an unrenderable ON/OFF snapshot) carries no record lines.
+    const text = !rendered.ok
       ? rendered.text
       : withRecord(rendered.text, "ADVISORY", sessionID, snapshot.state === "ON");
-    return response(rendered.ok && snapshot.state !== "UNAVAILABLE" ? "OK" : "UNAVAILABLE", text);
+    return response(rendered.ok ? "OK" : "UNAVAILABLE", text);
   };
 
   const activate = async (sessionID: string, order: number): Promise<S4RpcResponse> => {
