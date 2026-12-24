@@ -221,9 +221,9 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 
 | `movement=` | 読み方 |
 | --- | --- |
-| `OBSERVED`（`observationGap=POSSIBLE`） | このEpoch中に`session.moved`イベントを受けました。戻った後の`continuity=ACTIVE`は、観測が途切れなかったことを意味しません |
+| `OBSERVED`（`observationGap=POSSIBLE`） | このEpoch中に`session.moved`イベントを受けました。戻った後の`continuity=ACTIVE`は、観測が途切れなかったことを意味しません。イベント受信後にストリームが終了した場合も`OBSERVED`のままで、`eventStream=ENDED`と表示されます。終了後の移動は数えません |
 | `NOT_OBSERVED`（`observationGap=NOT_ESTABLISHED`） | 移動イベントを受けていません。完全な観測の証明ではありません |
-| `UNKNOWN` | 移動イベントを購読できないか、ストリームが終了しました |
+| `UNKNOWN` | 移動イベントを1件も受けておらず、購読できないかストリームが終了しています。`eventStream=`がない場合は、移動情報の読取り自体に失敗しています |
 
 `missedOperations=NOT_DETERMINED`は常に表示されます。何を、どれだけ、どの期間観測できなかったかをJusticeは判断しません。EpochとBaselineは変更しません。途切れのない記録が必要な場合は、先にWorktreeへ移動してから`/justice-run`を実行するか、`/justice-on`で新しいEpochを開始してください。
 

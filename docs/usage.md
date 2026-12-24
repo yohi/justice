@@ -218,9 +218,9 @@ With an active Daily epoch, `/justice-status` and `/justice-report` also print `
 
 | `movement=` | How to read it |
 | --- | --- |
-| `OBSERVED` (`observationGap=POSSIBLE`) | A `session.moved` event was seen during this epoch. `continuity=ACTIVE` after a return does not mean observation was uninterrupted |
+| `OBSERVED` (`observationGap=POSSIBLE`) | A `session.moved` event was seen during this epoch. `continuity=ACTIVE` after a return does not mean observation was uninterrupted. It stays `OBSERVED` with `eventStream=ENDED` if the stream ends after an event; later moves are not counted |
 | `NOT_OBSERVED` (`observationGap=NOT_ESTABLISHED`) | No move event was seen. This does not prove complete observation |
-| `UNKNOWN` | Move events could not be subscribed to, or the stream ended |
+| `UNKNOWN` | No move event was received, and move events could not be subscribed to or the stream ended. Without `eventStream=`, reading the movement state itself failed |
 
 `missedOperations=NOT_DETERMINED` always: Justice does not know what, how much or how long it missed. The epoch and baseline are not changed. If you need an uninterrupted record, move to the Worktree first and then run `/justice-run`, or start a new epoch with `/justice-on`.
 
