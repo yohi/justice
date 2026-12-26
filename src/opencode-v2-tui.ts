@@ -9,7 +9,7 @@ import { createModelConfigTuiPlugin } from "./runtime/s4-model-tui";
  * (`/justice-model`), all Native TUI only: slash commands, command palette, Native RPC client, Toast and
  * Dialog. All state and diagnostics live in the Server plugin (`@yohi/justice/server`); results are
  * displayed directly and never go through the LLM. The single exception is `/justice-run`, which sends
- * exactly one `session.prompt` with the `brainstorming` skill to its fixed session (never retried).
+ * exactly one `session.prompt` with only the target text to its fixed session (never retried).
  * Importing this module has no side effects; `setup` is only invoked by a host.
  */
 const advisory = createAdvisoryTuiPlugin();

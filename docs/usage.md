@@ -47,7 +47,7 @@ These are process choices, not plugin modes. High-risk work does not authorize S
 ```
 
    Ask the parent agent to reference configured named Requests. Use `/justice-model` to inspect the effective configuration; do not treat a draft or a recommendation as applied native configuration.
-   `/justice-run` is an optional launch helper, not a replacement for the workflow in steps 2-4. It attempts Daily Advisory ON and then S4 ON; if either is not established, it reports that and continues. It then sends at most one target prompt with the `brainstorming` skill attached. It does not confirm Daily READY (check `/justice-status` when required), select or invoke a named Request, or carry out the remaining planning and follow-on work. Continue with the applicable steps below.
+   `/justice-run` is an optional launch helper, not a replacement for the owner decisions and checks in the other steps. It attempts Daily Advisory ON and then S4 ON; if either is not established, it reports that and continues. It then sends your target text as is, at most once. It attaches no skill and prescribes no stage: the native agent chooses the stages, skills and delegation that fit the task, using what is installed. Superpowers is not required. To start with a design discussion, say so in the target. The command does not confirm Daily READY (check `/justice-status` when required), select a named Request, or approve anything. It never changes S4 Subagent Routing; see [below](#s4-subagent-routing) for turning it on.
 
 ```text
 /justice-run <one-line target>
@@ -242,9 +242,11 @@ Routing is a separate opt-in, OFF by default for every session. S4 ON does not e
 - `/justice-s4-routing-off` — opt out.
 - `/justice-s4-routing-status` — show the opt-in state and the marker format.
 
-To use it, activate S4, turn Routing ON, and tell the parent agent that it is ON (the agent cannot read the TUI state). The agent calls `subagent` without `model` and starts `description` with `[justice:<Request ID>]` and one space. Justice then fills in the S4 candidate and removes the marker.
+To use it, activate S4 and turn Routing ON. While both are ON, the S4 guidance supplied with each request tells the parent agent that Routing is ON, so you do not need to say so. The notice is left out if it would exceed the 8,192-character guidance limit; in that case, tell the agent yourself. The notice reports your opt-in only; it does not prove that Routing was applied to a call. If you tell the agent not to use Routing, the notice instructs it to follow you, but Justice does not read that statement and the opt-in stays ON; to stop Routing for certain, run `/justice-s4-routing-off`. The agent calls `subagent` without `model` and starts `description` with `[justice:<Request ID>]` and one space. Justice then fills in the S4 candidate and removes the marker.
 
 Justice leaves the call exactly as the agent wrote it when anything does not match: an existing child `sessionID`, an explicit `model`, a configured Agent model, a missing, invalid or unknown marker, a different Agent, an unavailable S4 snapshot, or a change of opt-in, S4 activation or Session while the call was being checked. The child then runs on whatever model Native OpenCode selects, which Justice does not verify.
+
+When `/justice-run` starts from Home, it creates the session and sends the target at once, so Routing cannot be ON for that first request. Turn it ON afterwards (later requests carry the notice), or open a session first, turn Routing ON there, and then run `/justice-run`.
 
 `reason=HOOK_UNAVAILABLE` from ON or STATUS means routing cannot run on this host and nothing was opted in. Another plugin can still change the call after Justice, and a real model may not add the marker.
 

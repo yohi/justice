@@ -46,7 +46,7 @@ describe("classifyPromptError", () => {
     "ConflictError",
     "UnauthorizedError",
   ])("%s is a definite failure", (tag) => {
-    expect(classifyPromptError({ _tag: tag, message: "Skill not found: brainstorming" })).toEqual({
+    expect(classifyPromptError({ _tag: tag, message: "raw host message" })).toEqual({
       kind: "FAILED",
       tag,
     });
@@ -91,7 +91,7 @@ describe("renderLaunchReport", () => {
       "Session: ses_1",
       "Daily Advisory ON: established",
       "S4 Advisory ON: unknown, not confirmed (continued)",
-      "brainstorming: send failed (InvalidRequestError); not retried and no other route was tried",
+      "Target prompt: send failed (InvalidRequestError); not retried and no other route was tried",
     ]);
   });
   it("never contains a raw error message or a path", () => {
@@ -100,18 +100,18 @@ describe("renderLaunchReport", () => {
     ).not.toMatch(/\/|Transport/u);
   });
   it.each<[SendOutcome, string]>([
-    [{ kind: "SENT" }, "brainstorming: sent once to this session"],
+    [{ kind: "SENT" }, "Target prompt: sent once to this session"],
     [
       { kind: "NOT_SENT_STATE_CHANGED" },
-      "brainstorming: not sent (the TUI saw the screen or the worktree location change before sending)",
+      "Target prompt: not sent (the TUI saw the screen or the worktree location change before sending)",
     ],
     [
       { kind: "FAILED", tag: "SkillLoadError" },
-      "brainstorming: send failed (SkillLoadError); not retried and no other route was tried",
+      "Target prompt: send failed (SkillLoadError); not retried and no other route was tried",
     ],
     [
       { kind: "UNKNOWN" },
-      "brainstorming: result unknown (the request may or may not have been processed); not resent",
+      "Target prompt: result unknown (the request may or may not have been processed); not resent",
     ],
   ])("renders the send line for %j", (send, line) => {
     const lines = renderLaunchReport({ sessionID: "ses_1", daily: "ESTABLISHED", s4: "NOT_ESTABLISHED", send }).split("\n");

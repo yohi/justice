@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ModelConfigMeta, S4MultiInput } from "../../src/core/s4-guidance";
+import { S4_MAX_GUIDANCE_CHARS, type ModelConfigMeta, type S4MultiInput } from "../../src/core/s4-guidance";
 import { ADVISORY_RPC_DEFINITION } from "../../src/runtime/advisory-rpc";
 import { createS4Advisory, type S4AdvisoryService, type S4StatusSnapshot } from "../../src/runtime/s4-advisory";
 import { createS4SubagentRoutingSessions } from "../../src/runtime/s4-subagent-routing-session";
@@ -632,6 +632,126 @@ describe("S4 command ordering races", () => {
     expect((await on).text).toContain("SUPERSEDED");
     expect(g.calls.onMulti).toBe(0);
     expect(g.state()).toBe("OFF");
+  });
+});
+
+describe("S4 Routing ON notice in context guidance", () => {
+  const NOTICE_HEAD = "S4 Subagent Routing: ON for this session (owner opt-in).";
+  const count = (text: string | undefined): number => (text ?? "").split(NOTICE_HEAD).length - 1;
+  const both = async (h: Harness): Promise<void> => {
+    await h.send("justice-s4-on");
+    await h.send("justice-s4-routing-on");
+  };
+
+  it("leaves guidance identical while OFF, appends one notice while ON, and removes it after OFF", async () => {
+    const h = harness();
+    await h.send("justice-s4-on");
+    const plain = h.real.guidanceText("parent", DIRECTORY);
+    expect(await h.controller.contextGuidance("parent")).toBe(plain);
+
+    await h.send("justice-s4-routing-on");
+    for (let i = 0; i < 2; i++) {
+      const text = await h.controller.contextGuidance("parent");
+      expect(text?.startsWith(`${plain}\n\n${NOTICE_HEAD}`)).toBe(true);
+      expect(count(text)).toBe(1);
+      expect(text).toContain("[justice:<Request ID>]");
+      expect(text).toContain("NOT_CONFIGURED");
+      expect(text).toContain("explicit owner model instruction");
+    }
+
+    await h.send("justice-s4-routing-off");
+    expect(await h.controller.contextGuidance("parent")).toBe(plain);
+  });
+
+  it("does not use another session's opt-in", async () => {
+    const h = harness();
+    await h.send("justice-s4-on");
+    await h.send("justice-s4-routing-on", "other");
+    expect(count(await h.controller.contextGuidance("parent"))).toBe(0);
+  });
+
+  it("supplies nothing while S4 Advisory is OFF", async () => {
+    const h = harness();
+    await both(h);
+    await h.send("justice-s4-off");
+    expect(h.routing.isOn("parent")).toBe(true);
+    expect(await h.controller.contextGuidance("parent")).toBeUndefined();
+  });
+
+  it.each([
+    ["location", { id: "parent", projectID: "project", location: { directory: "/other" } }],
+    ["project", { id: "parent", projectID: "other", location: { directory: DIRECTORY } }],
+    ["session", { id: "other", projectID: "project", location: { directory: DIRECTORY } }],
+  ])("supplies nothing on a %s mismatch", async (_name, session) => {
+    const h = harness();
+    await both(h);
+    h.setSession(async () => session);
+    expect(await h.controller.contextGuidance("parent")).toBeUndefined();
+  });
+
+  it("reads Routing after the final session check, so an OFF made while waiting is seen", async () => {
+    const h = harness();
+    await both(h);
+    const gate = deferred<unknown>();
+    h.setSession(() => gate.promise);
+    const pending = h.controller.contextGuidance("parent");
+    h.routing.turnOff("parent");
+    gate.resolve(validSession("parent"));
+    const text = await pending;
+    expect(text).toContain("Request: impl");
+    expect(count(text)).toBe(0);
+  });
+
+  const controllerWith = async (
+    text: string,
+    extra: Partial<Parameters<typeof createS4CommandController>[0]>,
+  ): Promise<string | undefined> => {
+    const real = createS4Advisory();
+    const controller = createS4CommandController({
+      service: Object.freeze({ ...real, guidanceText: () => text }),
+      directory: DIRECTORY,
+      projectID: "project",
+      version: "6.1.0",
+      getSession: async (id) => validSession(id),
+      loadInput: async () => ({ ok: true, value: input }),
+      ...extra,
+    });
+    await controller.handle({ command: "justice-s4-on", sessionID: "parent", directory: DIRECTORY });
+    await controller.handle({ command: "justice-s4-routing-on", sessionID: "parent", directory: DIRECTORY });
+    return controller.contextGuidance("parent");
+  };
+
+  it("states in the notice alone that an owner OFF statement wins and that an earlier ON is not proof", async () => {
+    const notice = ((await controllerWith("G", {})) ?? "").slice("G\n\n".length);
+    expect(notice.startsWith(NOTICE_HEAD)).toBe(true);
+    expect(notice).toContain(
+      "An owner statement that Routing is OFF or must not be used wins over this notice: then do not omit `model` or add the marker for Routing.",
+    );
+    expect(notice).toContain("An ON line seen only in earlier context is not proof that Routing is still ON.");
+    expect(notice).toContain("An explicit owner model instruction wins.");
+    expect(notice).toContain("whose Native Agent Model is NOT_CONFIGURED");
+    expect(notice).toContain("This does not prove that Routing was applied to a call.");
+  });
+
+  it("keeps the guidance and omits the notice when the Routing state cannot be read or applied", async () => {
+    const broken = Object.freeze({
+      ...createS4SubagentRoutingSessions(),
+      isOn: (): boolean => { throw new Error("unreadable"); },
+    });
+    expect(await controllerWith("G", { routingSessions: broken })).toBe("G");
+    const on = createS4SubagentRoutingSessions();
+    on.turnOn("parent");
+    expect(await controllerWith("G", { routingSessions: on, routingAvailable: () => false })).toBe("G");
+  });
+
+  it("omits only the notice when the total would exceed the guidance limit", async () => {
+    const added = ((await controllerWith("G", {})) ?? "").length - 1;
+    expect(added).toBeGreaterThan(0);
+    const fits = "x".repeat(S4_MAX_GUIDANCE_CHARS - added);
+    const atLimit = await controllerWith(fits, {});
+    expect(atLimit).toHaveLength(S4_MAX_GUIDANCE_CHARS);
+    expect(count(atLimit)).toBe(1);
+    expect(await controllerWith(`${fits}x`, {})).toBe(`${fits}x`);
   });
 });
 

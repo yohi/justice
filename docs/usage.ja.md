@@ -50,7 +50,7 @@ Native First / Superpowers Firstを原則とし、Hostの実行機能を重複�
 ```
 
    親Agentに設定済みの名前付きRequestを参照するよう指示します。`/justice-model` で有効構成を確認できますが、Draftや推薦はNative設定への適用ではありません。
-   `/justice-run` は任意の起動補助であり、手順2〜4の代替ではありません。Daily Advisory ON、続いてS4 ONを試み、どちらかが成立しなくても結果を示して続行します。その後、`brainstorming` Skillを添付した対象Promptを最大1回送ります。DailyがREADYかは確認しないため、必要な場合は `/justice-status` で確認してください。名前付きRequestの選択・利用や、その後の計画・後続作業も代替しません。該当する以下の手順を続けてください。
+   `/justice-run` は任意の起動補助であり、他の手順にあるOwnerの判断と確認の代替ではありません。Daily Advisory ON、続いてS4 ONを試み、どちらかが成立しなくても結果を示して続行します。その後、対象の文をそのまま最大1回送ります。Skillの添付や工程の指定はしません。作業に合う工程・Skill・委譲は、導入済みの機能を使ってNative Agentが選びます。Superpowersは必須ではありません。設計の対話から始めたい場合は、対象の文にそう書いてください。DailyがREADYかは確認しないため、必要な場合は `/justice-status` で確認してください。名前付きRequestの選択や承認も行いません。S4 Subagent Routingの状態は変更しません。有効化の方法は[後述](#s4-subagent-routing)します。
 
 ```text
 /justice-run <1行の対象>
@@ -245,9 +245,11 @@ Routingは独立した同意設定で、すべてのSessionで既定はOFFです
 - `/justice-s4-routing-off` — 無効化します。
 - `/justice-s4-routing-status` — 有効化状態とmarkerの書式を表示します。
 
-利用するには、S4を有効化してRoutingをONにし、ONであることを親Agentに伝えます（AgentはTUIの状態を読めません）。Agentは `model` を指定せずに `subagent` を呼び、`description` を `[justice:<Request ID>]` と半角スペース1つで始めます。JusticeがS4候補のモデルを補完し、markerを取り除きます。
+利用するには、S4を有効化してRoutingをONにします。両方がONの間は、リクエストごとに渡されるS4 GuidanceがRoutingのONを親Agentに知らせるため、利用者が伝える必要はありません。Guidanceの上限8,192文字を超える場合、この通知は省略されます。その場合は利用者がAgentに伝えてください。通知は同意設定がONであることだけを示し、呼び出しにRoutingが適用された証明ではありません。会話でRoutingを使わないよう伝えた場合、通知はその指示に従うようAgentに求めますが、Justiceは会話の内容を読まず、同意設定はONのままです。確実に停止するには `/justice-s4-routing-off` を実行してください。Agentは `model` を指定せずに `subagent` を呼び、`description` を `[justice:<Request ID>]` と半角スペース1つで始めます。JusticeがS4候補のモデルを補完し、markerを取り除きます。
 
 次のいずれかに当てはまる場合、Justiceは呼び出しをAgentが書いたまま変更しません。既存の子 `sessionID`、明示 `model`、Agentに設定されたモデル、markerの欠落・不正・未知、Agentの不一致、S4 Snapshotの利用不可、確認中の同意設定・S4有効化・Sessionの変化です。この場合の子のモデルはNative OpenCodeの選択に従い、Justiceは確認しません。
+
+Homeから `/justice-run` を実行すると、Sessionの作成直後に対象が送られるため、最初のリクエストの時点でRoutingをONにはできません。後からONにするか（以降のリクエストに通知が付きます）、先にSessionを開いてRoutingをONにしてから `/justice-run` を実行してください。
 
 ONまたはSTATUSの `reason=HOOK_UNAVAILABLE` は、このHostではRoutingを実行できず、何も有効化していないことを示します。Justiceより後に別のPluginが呼び出しを変更する可能性があり、実モデルがmarkerを付ける保証もありません。
 

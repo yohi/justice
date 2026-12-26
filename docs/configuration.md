@@ -246,7 +246,7 @@ Each line shows the mapped agent for a role with its status from the native `age
 
 ### Relation to S4
 
-The Map does not read S4 state and does not turn S4 on or off. With S4 OFF, the Map still appears and shows no model candidates. With S4 ON, S4 guidance and the Map are injected independently under separate markers, and the S4 text is unchanged. Together they add up to 1,200 plus 8,192 characters at most.
+The Map does not read S4 state and does not turn S4 on or off. With S4 OFF, the Map still appears and shows no model candidates. With S4 ON, S4 guidance and the Map are injected independently under separate markers, and the Map does not change the S4 text. Together they add up to 1,200 plus 8,192 characters at most.
 
 ### When nothing is injected
 
