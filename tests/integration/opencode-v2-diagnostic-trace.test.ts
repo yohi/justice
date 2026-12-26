@@ -6,6 +6,7 @@ import {
   instanceLines,
   MAIN,
   move,
+  publishMoved,
   s4,
   TREE,
   traceLines,
@@ -65,6 +66,26 @@ describe("diagnostic trace wiring", () => {
     expect(traced.block).toBe(off.block);
     // The session ID differs per world and appears only as a token.
     expect(traced.status).toBe(off.status);
+  });
+
+  it.each([
+    ["no id", { id: undefined }],
+    ["no created", { created: undefined }],
+  ])("counts a move in neither Daily nor the trace when it has %s", async (_name, over) => {
+    const w = world();
+    const main = await start(w, MAIN);
+    await main.send("justice-on");
+    await publishMoved(w, {
+      id: "evt_incomplete",
+      created: Date.now(),
+      type: "session.moved",
+      data: { sessionID: w.root, location: { directory: TREE }, projectID: "project" },
+      durable: { aggregateID: w.root, seq: 1, version: 1 },
+      ...over,
+    });
+    const status = await main.status();
+    expect(status).toContain("movement=NOT_OBSERVED");
+    expect(events(status).filter((line) => line.includes("MOVED"))).toEqual([]);
   });
 
   it("shows the earlier location's records after a move, without inheriting state", async () => {

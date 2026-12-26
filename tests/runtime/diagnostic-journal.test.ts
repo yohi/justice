@@ -58,6 +58,7 @@ const moved = (
   over: { projectID?: unknown; seq?: number } = {},
 ): Record<string, unknown> => ({
   id: `evt_${(eventSeq += 1)}`,
+  created: 1_700_000_000_000 + eventSeq,
   type: "session.moved",
   durable: { aggregateID: sessionID, seq: over.seq ?? eventSeq, version: 1 },
   data: { sessionID, location, projectID: "projectID" in over ? over.projectID : PROJECT },
@@ -349,6 +350,39 @@ describe("moves", () => {
     const lines = a.lines("s1");
     expect(lines).toContain(NOT_OBSERVED);
     expect(own(lines)).toMatch(/instanceUnattributed=NONE$/);
+  });
+
+  const INCOMPLETE: readonly (readonly [string, Record<string, unknown>])[] = [
+    ["no id", { id: undefined }],
+    ["a numeric id", { id: 1 }],
+    ["a foreign id prefix", { id: "msg_1" }],
+    ["no created", { created: undefined }],
+    ["a string created", { created: "1700000000000" }],
+    ["a NaN created", { created: Number.NaN }],
+    ["an infinite created", { created: Number.POSITIVE_INFINITY }],
+    ["a negative infinite created", { created: Number.NEGATIVE_INFINITY }],
+  ];
+
+  it.each(INCOMPLETE)("records no move for an envelope with %s", (_name, over) => {
+    const { a } = setup();
+    a.moved({ ...moved("s1", { directory: "/b" }), ...over });
+    const lines = a.lines("s1");
+    expect(lines).toContain(NOT_OBSERVED);
+    expect(own(lines)).toMatch(/instanceUnattributed=NONE$/);
+  });
+
+  it.each([
+    ["a workspace", { directory: "/b", workspaceID: "w" }, PROJECT],
+    ["another project", { directory: "/q" }, "prj_other"],
+    ["an unreadable destination", { directory: "b" }, PROJECT],
+  ])("still revokes on an incomplete move to %s", (_name, location, projectID) => {
+    for (const [, over] of INCOMPLETE) {
+      const { a } = setup();
+      a.moved({ ...moved("s1", location, { projectID }), ...over });
+      expect(a.lines("s1")).toContain(NOT_ATTRIBUTED);
+      confirm(a, "s1");
+      expect(a.lines("s1")).toContain(NOT_OBSERVED);
+    }
   });
 
   it("shows the subscription state of the reading instance", () => {

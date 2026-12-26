@@ -338,7 +338,7 @@ function buildRecorder(input: RecorderInput): DiagnosticRecorder {
 
   const onMoved = (event: unknown): void => {
     if (!isRecord(event) || event.type !== "session.moved") return;
-    const { data, durable } = event;
+    const { data, durable, id, created } = event;
     if (!isRecord(data) || !isRecord(durable)) return;
     const { sessionID, location, projectID: target } = data;
     const { seq, aggregateID, version } = durable;
@@ -356,7 +356,14 @@ function buildRecorder(input: RecorderInput): DiagnosticRecorder {
     if (otherProject) to = "OTHER_PROJECT";
     else if (workspace) to = "WORKSPACE";
     else to = journal.digest(`location\0${location.directory}`);
-    append(session, Object.freeze({ kind: "MOVED", code: "AWAY", to, seq }));
+    // Same envelope rule as Daily movement: an incomplete event is not an observed move.
+    // It gates the record only, so a negative destination still revokes attribution.
+    const complete =
+      typeof id === "string" &&
+      id.startsWith("evt_") &&
+      typeof created === "number" &&
+      Number.isFinite(created);
+    if (complete) append(session, Object.freeze({ kind: "MOVED", code: "AWAY", to, seq }));
     if (otherProject || workspace) revoke(session);
   };
 

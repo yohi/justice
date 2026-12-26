@@ -53,11 +53,18 @@ export function world(projectID = "project"): World {
 /** Changes the Host's session location and publishes `session.moved` to every live instance. */
 export async function move(w: World, directory: string, projectID = "project"): Promise<void> {
   w.sessions.set(w.root, { id: w.root, projectID, location: { directory } });
-  const event = {
+  const seq = ++w.seq;
+  await publishMoved(w, {
+    id: `evt_${seq}`,
+    created: Date.now(),
     type: "session.moved",
     data: { sessionID: w.root, location: { directory }, projectID },
-    durable: { aggregateID: w.root, seq: ++w.seq, version: 1 },
-  };
+    durable: { aggregateID: w.root, seq, version: 1 },
+  });
+}
+
+/** Delivers one raw event to every subscribed instance, whatever its envelope looks like. */
+export async function publishMoved(w: World, event: unknown): Promise<void> {
   for (const listener of w.listeners)
     if (listener.types.includes("session.moved")) listener.push(event);
   await flush();

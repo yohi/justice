@@ -145,6 +145,8 @@ instance の開始・終了は Session のイベントではなく、instance �
 
 両方の Location に届くので、**移動先が自分の Location(同じ directory で Workspace なし)でない instance だけ**が記録する。同じ Session で同じ `seq` の `MOVED` が既にあれば捨てる。移動元への復帰は、そのとき Session がいた側の instance が記録し、移動元から見ると `to=HERE` になる。
 
+`MOVED` を記録するのは、`evt_` で始まる string の `id` と有限な number の `created` を持つイベントだけである(既存の Daily の移動観測と同じ)。欠けるイベントは観測した移動として扱わない。これは記録だけの条件で、帰属確認の失効(§6.4)は変えない。`id` と `created` は保存しない。
+
 別 Project への移動は `to=OTHER_PROJECT`、Workspace への移動は `to=WORKSPACE` とだけ記録し、移動先の記録とはつなげない。directory が同じでも Workspace が付けば `WORKSPACE` とし、`HERE` や `OTHER_n` にはしない。
 
 **移動や所在の推定はしない。** 観測したイベントだけを、ジャーナルに届いた順に表示する。
