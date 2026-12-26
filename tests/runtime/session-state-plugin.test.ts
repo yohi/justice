@@ -3,6 +3,7 @@ import { SESSION_STATE_MARKER, type FeatureState, type SessionStateView } from "
 import {
   registerSessionStatePlugin,
   type SessionStateContextEvent,
+  type SessionStateObserver,
   type SessionStatePluginContext,
 } from "../../src/runtime/session-state-plugin";
 
@@ -142,5 +143,164 @@ describe("registerSessionStatePlugin", () => {
     const failing = harness({ hookThrows: true });
     const plugin = await registerSessionStatePlugin(failing.context, failing.read);
     await expect(plugin.dispose()).resolves.toBeUndefined();
+  });
+});
+
+function recording(over: Partial<SessionStateObserver> = {}) {
+  const calls: unknown[][] = [];
+  const observer: SessionStateObserver = {
+    registration: (value) => { calls.push(["registration", value]); },
+    beginSessionRead: (sessionID) => {
+      calls.push(["begin", sessionID]);
+      return {
+        done: (value: unknown): void => { calls.push(["done", value]); },
+        failed: (): void => { calls.push(["failed"]); },
+      };
+    },
+    added: (sessionID, view) => { calls.push(["added", sessionID, view]); },
+    omitted: (sessionID, reason) => { calls.push(["omitted", sessionID, reason]); },
+    ...over,
+  };
+  const names = (): unknown[] => calls.map(([name]) => name).filter((name) => name !== "registration");
+  const last = (): unknown[] | undefined => calls.at(-1);
+  return { calls, observer, names, last };
+}
+const throwingObserver: SessionStateObserver = {
+  registration: () => { throw new Error("boom"); },
+  beginSessionRead: () => { throw new Error("boom"); },
+  added: () => { throw new Error("boom"); },
+  omitted: () => { throw new Error("boom"); },
+};
+
+describe("session state observer", () => {
+  it("reports the added view after the push, with one ticket settled before it", async () => {
+    const system: unknown[] = [];
+    let sizeAtNotify = -1;
+    const h = harness();
+    const r = recording();
+    const observer: SessionStateObserver = {
+      ...r.observer,
+      added: (id, view) => { sizeAtNotify = system.length; r.observer.added(id, view); },
+    };
+    await registerSessionStatePlugin(h.context, h.read, observer);
+    await fire(h, system);
+    expect(r.names()).toEqual(["begin", "done", "added"]);
+    expect(r.last()).toEqual(["added", "s1", ON]);
+    expect(sizeAtNotify).toBe(1);
+    expect(h.reads).toEqual(["s1"]);
+  });
+
+  it("reports LOCATION_MISMATCH for a root session elsewhere", async () => {
+    const h = harness({ get: async () => session({ location: { directory: "/moved" } }) });
+    const r = recording();
+    await registerSessionStatePlugin(h.context, h.read, r.observer);
+    await fire(h);
+    expect(r.last()).toEqual(["added", "s1", "LOCATION_MISMATCH"]);
+  });
+
+  it.each([
+    ["a child", session({ parentID: "root" })],
+    ["another id", session({ id: "s2" })],
+    ["another project", session({ projectID: "elsewhere" })],
+    ["a top-level workspace", session({ workspaceID: "w" })],
+    ["no directory", session({ location: {} })],
+  ])("only settles the ticket for %s", async (_name, value) => {
+    const h = harness({ get: async () => value });
+    const r = recording();
+    await registerSessionStatePlugin(h.context, h.read, r.observer);
+    await fire(h);
+    expect(r.names()).toEqual(["begin", "done"]);
+    expect(r.calls.at(-1)).toEqual(["done", value]);
+  });
+
+  it("keeps today's block for a nested workspace id and leaves the refusal to the recorder", async () => {
+    const value = session({ location: { directory: "/fixture", workspaceID: "w" } });
+    const h = harness({ get: async () => value });
+    const r = recording();
+    await registerSessionStatePlugin(h.context, h.read, r.observer);
+    expect(await fire(h)).toHaveLength(1);
+    expect(r.names()).toEqual(["begin", "done", "added"]);
+  });
+
+  it("reports a duplicate marker as an omission", async () => {
+    const h = harness();
+    const r = recording();
+    await registerSessionStatePlugin(h.context, h.read, r.observer);
+    const system: unknown[] = [];
+    await fire(h, system);
+    await fire(h, system);
+    expect(r.last()).toEqual(["omitted", "s1", "DUPLICATE_MARKER"]);
+  });
+
+  it.each([
+    ["a verified root", session(), ["begin", "done", "omitted"]],
+    ["a child", session({ parentID: "root" }), ["begin", "done"]],
+  ])("reports disposal while reading %s", async (_name, value, expected) => {
+    let release: (() => void) | undefined;
+    const h = harness({ get: () => new Promise((resolve) => { release = (): void => resolve(value); }) });
+    const r = recording();
+    const plugin = await registerSessionStatePlugin(h.context, h.read, r.observer);
+    const pending = fire(h);
+    await plugin.dispose();
+    release?.();
+    expect(await pending).toEqual([]);
+    expect(r.names()).toEqual(expected);
+    if (expected.includes("omitted")) expect(r.last()).toEqual(["omitted", "s1", "DISPOSED"]);
+  });
+
+  it("settles a failed read without an omission", async () => {
+    const h = harness({ get: async () => { throw new Error("boom"); } });
+    const r = recording();
+    await registerSessionStatePlugin(h.context, h.read, r.observer);
+    expect(await fire(h)).toEqual([]);
+    expect(r.names()).toEqual(["begin", "failed"]);
+  });
+
+  it("separates a failed build from a failed add", async () => {
+    const build = harness({ read: () => { throw new Error("boom"); } });
+    const first = recording();
+    await registerSessionStatePlugin(build.context, build.read, first.observer);
+    await fire(build);
+    expect(first.last()).toEqual(["omitted", "s1", "BUILD_FAILED"]);
+    const add = harness();
+    const second = recording();
+    await registerSessionStatePlugin(add.context, add.read, second.observer);
+    await add.hooks[0]?.({ sessionID: "s1", system: Object.freeze([]) as unknown as unknown[] });
+    expect(second.last()).toEqual(["omitted", "s1", "ADD_FAILED"]);
+  });
+
+  it.each([
+    ["DISABLED", { options: {} }],
+    ["CONFIG_INVALID", { options: { sessionState: { enabled: "yes" } } }],
+    ["CONTEXT_UNAVAILABLE", { location: { directory: "/fixture", workspaceID: "w", project: { id: "project" } } }],
+    ["HOOK_FAILED", { hookThrows: true }],
+    ["REGISTERED", {}],
+  ])("reports registration %s", async (expected, over) => {
+    const h = harness(over);
+    const r = recording();
+    await registerSessionStatePlugin(h.context, h.read, r.observer);
+    expect(r.calls).toEqual([["registration", expected]]);
+  });
+
+  it("leaves the block and the session reads unchanged when every observer method throws", async () => {
+    let gets = 0;
+    const get = async (): Promise<unknown> => { gets += 1; return session(); };
+    const plain = harness({ get });
+    await registerSessionStatePlugin(plain.context, plain.read);
+    const expected = await fire(plain);
+    gets = 0;
+    const h = harness({ get });
+    await registerSessionStatePlugin(h.context, h.read, throwingObserver);
+    expect(await fire(h)).toEqual(expected);
+    expect(gets).toBe(1);
+    const failingTicket = harness();
+    await registerSessionStatePlugin(failingTicket.context, failingTicket.read, {
+      ...throwingObserver,
+      beginSessionRead: () => ({
+        done: () => { throw new Error("boom"); },
+        failed: () => { throw new Error("boom"); },
+      }),
+    });
+    expect(await fire(failingTicket)).toEqual(expected);
   });
 });
