@@ -263,8 +263,8 @@ describe("formatTrace", () => {
 
   it("keeps every line within the patterns and 400 characters, without location digests", () => {
     const longest = { state: "UNAVAILABLE", reason: "OFF_EXPLICIT_IN_THIS_INSTANCE" } as const;
-    const lines = [
-      ...formatTrace(
+    const valid = [
+      formatTrace(
         withEntries(
           [
             entry(
@@ -296,9 +296,17 @@ describe("formatTrace", () => {
           { since: "UNKNOWN", sharing: "INSTANCE_ONLY", moves: "UNAVAILABLE" },
         ),
       ),
-      ...formatTrace({ ...example, attributed: false, entries: [], instances: [instanceB] }),
-      ...formatTrace({ ...example, entries: [], instances: [instanceB] }),
-      ...formatTrace({ ...example, since: "/home/x" }),
+      formatTrace({ ...example, attributed: false, entries: [], instances: [instanceB] }),
+      formatTrace({ ...example, entries: [], instances: [instanceB] }),
+    ];
+    // UNKNOWN is itself an allowed line, so the patterns alone would accept a fallback.
+    expect(valid.map((result) => eventLines(result).length)).toEqual([7, 0, 0]);
+    expect(valid.flat()).not.toContain("trace: UNKNOWN");
+    const fallback = formatTrace({ ...example, since: "/home/x" });
+    expect(fallback).toEqual(["trace: UNKNOWN"]);
+    const lines = [
+      ...valid.flat(),
+      ...fallback,
       ...formatTraceUnavailable("CONFIG_INVALID"),
       ...formatTraceUnavailable("CONTEXT_UNAVAILABLE"),
     ];

@@ -89,7 +89,7 @@ async function setup(
     text: "",
   });
   const identity = createObservationIdentity({ hmacKey: Buffer.alloc(32, 7), now: () => CLOCK });
-  const sessions = createAdvisorySessions({ directory: DIR, identity });
+  const sessions = createAdvisorySessions({ directory: DIR, identity, now: () => CLOCK });
   if (opts.turnOnThrows === true) {
     sessions.turnOn = () => {
       throw new Error("boom /home/secret");
@@ -336,7 +336,10 @@ describe("STATUS trace", () => {
     await t.hooks.get("execute.after")?.({ tool: "opencode_worktree_create", sessionID: "ses_a", id: "c" });
     const movement = (text: string): string | undefined =>
       text.split("\n").find((line) => line.startsWith("movement="));
-    expect(movement(await t.run("justice-status"))).toBe(movement(await plain.run("justice-status")));
+    const expected = movement(await plain.run("justice-status"));
+    expect(expected).toContain(" moveEvents=1 ");
+    expect(expected).toContain(" lastKnownLocation=ELSEWHERE ");
+    expect(movement(await t.run("justice-status"))).toBe(expected);
     expect((await t.send("justice-off")).outcome).toBe("OK");
   });
 });

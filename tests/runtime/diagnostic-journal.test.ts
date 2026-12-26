@@ -75,6 +75,33 @@ const NOT_OBSERVED = "trace.events: NOT_OBSERVED (no retained record)";
 const NOT_ATTRIBUTED = "trace.events: UNAVAILABLE (SESSION_NOT_ATTRIBUTED)";
 const journalOf = (host: object): unknown => (host as { [key: symbol]: unknown })[JOURNAL_SYMBOL];
 
+type JournalMethods = Record<string, (...args: unknown[]) => unknown>;
+/** A host whose journal delegates to a real one, after `intercept` has seen each call. */
+const wrappedHost = (intercept: (method: string, args: unknown[]) => void): object => {
+  const source = {};
+  make(source);
+  const real = journalOf(source) as JournalMethods & { rev: number };
+  const wrap =
+    (name: string) =>
+    (...args: unknown[]) => {
+      intercept(name, args);
+      return real[name]!(...args);
+    };
+  const names = ["digest", "since", "open", "context", "close", "append", "read", "fail"];
+  const journal = { rev: real.rev, ...Object.fromEntries(names.map((n) => [n, wrap(n)])) };
+  return Object.defineProperty({}, JOURNAL_SYMBOL, { value: journal });
+};
+/** Everything that crosses into the journal's storage. `digest` takes raw values by design. */
+const recordingHost = () => {
+  const calls: Array<readonly [string, unknown[]]> = [];
+  const host = wrappedHost((method, args) => {
+    if (method !== "digest") calls.push([method, args]);
+  });
+  const dump = (): string => inspect(calls, { depth: 9, maxArrayLength: null });
+  const methods = (): string[] => calls.map(([method]) => method);
+  return { host, dump, methods };
+};
+
 describe("process sharing", () => {
   it("lets another location of the same project read the event", () => {
     const host = {};
@@ -306,6 +333,21 @@ describe("moves", () => {
       expect(reader.lines("s1")).toContain(NOT_ATTRIBUTED);
     },
   );
+
+  it.each([
+    ["a workspace", { directory: "/b", workspaceID: "w" }, PROJECT],
+    ["another project", { directory: "/q" }, "prj_other"],
+  ])("revokes on a move to %s even when recording it fails", (_name, location, projectID) => {
+    const host = wrappedHost((method) => {
+      if (method === "append") throw new Error("boom");
+    });
+    const a = make(host);
+    confirm(a, "s1");
+    a.moved(moved("s1", location, { projectID }));
+    const lines = a.lines("s1");
+    expect(lines).toContain(NOT_ATTRIBUTED);
+    expect(text(lines)).toContain("recordFailures=1");
+  });
 
   it("does not confirm by itself on a move back", () => {
     const { a } = setup();
@@ -632,7 +674,7 @@ describe("safety", () => {
   });
 
   it("counts a rejected event and discards an unlisted reason", () => {
-    const host = {};
+    const { host, dump } = recordingHost();
     const a = make(host);
     confirm(a, "s1");
     a.record("s1", { kind: "S4", code: "NOPE" } as never);
@@ -641,9 +683,8 @@ describe("safety", () => {
     expect(text(lines)).toContain("recordFailures=1");
     expect(events(lines)).toEqual([expect.stringMatching(/S4 ON_FAILED reason=UNKNOWN_REASON$/)]);
     expect(text(lines)).not.toContain("AKIAIOSFODNN7EXAMPLE");
-    expect(inspect(journalOf(host), { depth: 9, showHidden: true })).not.toContain(
-      "AKIAIOSFODNN7EXAMPLE",
-    );
+    expect(dump()).toContain("UNKNOWN_REASON");
+    expect(dump()).not.toContain("AKIAIOSFODNN7EXAMPLE");
   });
 
   it("shows UNKNOWN time for a clock that throws", () => {
@@ -682,15 +723,19 @@ describe("safety", () => {
   });
 
   it("keeps no raw id or path in the output or the journal", () => {
-    const host = {};
+    const { host, dump, methods } = recordingHost();
     const a = make(host, { directory: "/home/secret", projectID: "prj_SECRET" });
     a.beginSessionRead("ses_SECRET").done(session("ses_SECRET", {}, "prj_SECRET", "/home/secret"));
     a.record("ses_SECRET", S4_ON);
     a.moved(moved("ses_SECRET", { directory: "/home/secret2" }, { projectID: "prj_SECRET" }));
+    a.setContextRegistration("REGISTERED");
     const output = text(a.lines("ses_SECRET"));
     expect(events(a.lines("ses_SECRET"))).toHaveLength(2);
-    const dump = inspect(journalOf(host), { depth: 9, showHidden: true });
-    for (const value of [output, dump]) expect(value).not.toMatch(/SECRET|secret/);
+    a.end();
+    expect(methods()).toEqual(
+      expect.arrayContaining(["open", "context", "close", "append", "read"]),
+    );
+    for (const value of [output, dump()]) expect(value).not.toMatch(/SECRET|secret/);
   });
 
   it("lists every reason of the existing vocabularies", () => {

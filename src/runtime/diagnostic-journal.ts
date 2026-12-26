@@ -363,8 +363,12 @@ function buildRecorder(input: RecorderInput): DiagnosticRecorder {
       id.startsWith("evt_") &&
       typeof created === "number" &&
       Number.isFinite(created);
-    if (complete) append(session, Object.freeze({ kind: "MOVED", code: "AWAY", to, seq }));
-    if (otherProject || workspace) revoke(session);
+    try {
+      if (complete) append(session, Object.freeze({ kind: "MOVED", code: "AWAY", to, seq }));
+    } finally {
+      // Losing the record must not keep a session that left the scope attributed.
+      if (otherProject || workspace) revoke(session);
+    }
   };
 
   return Object.freeze({
