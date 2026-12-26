@@ -83,7 +83,7 @@ export interface JusticeV2PluginDeps {
 
 const PLUGIN_ID = "justice";
 /** Shown by `/justice-status`; kept in sync with package.json by Release Please. */
-export const JUSTICE_PLUGIN_VERSION = "6.14.0"; // x-release-please-version
+export const JUSTICE_PLUGIN_VERSION = "6.15.0"; // x-release-please-version
 const ADVISORY_REVIEW_UNAVAILABLE = "Justice review summary: UNAVAILABLE (Justice not initialized)";
 const JUSTICE_REVIEW_TOOL_NAME = "justice_review";
 // Must stay identical to the V1 `defineJusticeReviewTool` description.
