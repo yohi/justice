@@ -16,6 +16,7 @@ import { renderReviewDigestText } from "./runtime/review-digest-view";
 import { OpenCodeAdapter, type OpenCodePluginInit } from "./runtime/opencode-adapter";
 import {
   registerAdvisoryService,
+  type AdvisoryRegistration,
   type AdvisoryServiceContext,
   type AdvisoryStrictState,
   type ReviewSummaryView,
@@ -24,7 +25,9 @@ import { createAdvisoryGitPort } from "./runtime/daily-advisory-report";
 import { createAdvisorySessions } from "./runtime/daily-advisory-session";
 import { registerModelPresetPlugin, type ModelPresetPlugin } from "./runtime/model-preset-plugin";
 import { registerDelegationMapPlugin, type DelegationDiagnostics, type DelegationMapPlugin } from "./runtime/delegation-map-plugin";
-import { registerS4Plugin } from "./runtime/s4-plugin";
+import { registerS4Plugin, type S4Plugin } from "./runtime/s4-plugin";
+import { registerSessionStatePlugin, type SessionStatePlugin } from "./runtime/session-state-plugin";
+import type { FeatureState, SessionStateView } from "./core/session-state/format";
 import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
 
 /**
@@ -62,6 +65,9 @@ import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
  * S4 (advisory model guidance, opt-in per session): served over its own Native RPC
  * (`justice-s4-advisory`) when `rpc.register` exists; the Server registers no S4 slash commands and
  * only keeps the context guidance hook. Independent of Daily and fail-open.
+ *
+ * Session State Context (opt-in, `options.sessionState`, default OFF): a separate read-only context hook that
+ * tells the parent agent the current Daily / S4 / Routing state. It changes nothing and is fail-open.
  *
  * Importing this module has no side effects; `setup` is only invoked by a host.
  * This entry makes no Host-enforcement claim.
@@ -266,7 +272,7 @@ async function registerDailyAdvisory(
   strictState: AdvisoryStrictState,
   delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined,
   identity?: ObservationIdentity,
-): Promise<{ readonly dispose: () => Promise<void> } | undefined> {
+): Promise<AdvisoryRegistration | undefined> {
   const advisory = advisoryContextOf(context);
   if (advisory === undefined) return undefined;
   const directory: unknown = context.location?.directory;
@@ -309,6 +315,30 @@ async function registerDailyAdvisory(
       return isErrorContent(summary) ? "Review summary unavailable." : summary;
     },
   });
+}
+
+const NOT_REGISTERED: FeatureState = Object.freeze({ state: "UNAVAILABLE", reason: "NOT_REGISTERED" });
+const READ_FAILED: FeatureState = Object.freeze({ state: "UNKNOWN", reason: "READ_FAILED" });
+
+/** Synchronous; one feature that cannot be read is UNKNOWN and does not hide the others. */
+function readSessionState(
+  sessionId: string,
+  advisory: AdvisoryRegistration | undefined,
+  s4: S4Plugin | undefined,
+): SessionStateView {
+  let daily: FeatureState;
+  let s4State = { advisory: NOT_REGISTERED, routing: NOT_REGISTERED };
+  try {
+    daily = advisory?.sessionState?.(sessionId) ?? NOT_REGISTERED;
+  } catch {
+    daily = READ_FAILED;
+  }
+  try {
+    s4State = s4?.sessionState(sessionId) ?? s4State;
+  } catch {
+    s4State = { advisory: READ_FAILED, routing: READ_FAILED };
+  }
+  return { daily, s4: s4State.advisory, routing: s4State.routing };
 }
 
 function unavailableShell(): never {
@@ -367,7 +397,7 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         let delegation: DelegationMapPlugin | undefined;
         // One observation identity per plugin instance, so Daily and S4 show the same `instance=`.
         const identity = createRegistrationIdentity();
-        let advisory: { readonly dispose: () => Promise<void> } | undefined;
+        let advisory: AdvisoryRegistration | undefined;
         try {
           advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id), identity);
         } catch {
@@ -380,7 +410,7 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         } catch {
           // fail-open: presets stay unavailable; S4/Daily/review are unaffected.
         }
-        let s4: { dispose(): Promise<void> } | undefined;
+        let s4: S4Plugin | undefined;
         try {
           s4 = await registerS4Plugin(context, {
             ...(preset === undefined ? {} : { presetSnapshot: preset.snapshotOf }),
@@ -401,7 +431,22 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         } catch {
           // fail-open: the Map stays unavailable; S4/presets/review are unaffected.
         }
+        // Session State is an independent context hook (default OFF, fail-open); it only reads Daily and S4.
+        let sessionState: SessionStatePlugin | undefined;
+        try {
+          sessionState = await registerSessionStatePlugin(
+            context as unknown as Parameters<typeof registerSessionStatePlugin>[0],
+            (id) => readSessionState(id, advisory, s4),
+          );
+        } catch {
+          // fail-open: no state block; everything registered above is kept.
+        }
         return async (): Promise<void> => {
+          try {
+            await sessionState?.dispose();
+          } catch {
+            /* fail-open */
+          }
           try {
             await preset?.dispose();
           } catch {

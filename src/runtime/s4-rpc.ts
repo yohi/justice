@@ -10,12 +10,13 @@
 import { S4_MAX_GUIDANCE_CHARS, S4_MAX_REQUESTS, type S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
+import type { FeatureState } from "../core/session-state/format";
 import {
   createRegistrationIdentity,
   describeInstance,
   type ObservationIdentity,
 } from "./observation-identity";
-import { createActivationRecords, formatActivationRecord, type ActivationSubject } from "./s4-activation-record";
+import { activationRecordCode, createActivationRecords, formatActivationRecord, type ActivationSubject } from "./s4-activation-record";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
 import type { S4SubagentRoutingProjection } from "./s4-subagent-routing";
 import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from "./s4-subagent-routing-session";
@@ -351,8 +352,13 @@ export type S4RoutingLease = Readonly<{
   ): Promise<boolean>;
 }>;
 
+/** The state and reason / record code that the two STATUS commands report. */
+export type S4SessionState = Readonly<{ advisory: FeatureState; routing: FeatureState }>;
+
 export type S4CommandController = Readonly<{
   routingSessions: S4SubagentRoutingSessions;
+  /** Synchronous and read-only; the caller validates the Session. Routing is the opt-in, not its application. */
+  sessionState(sessionID: string): S4SessionState;
   /** Validates an untrusted RPC input, then runs the single command operation. */
   handle(input: unknown): Promise<S4RpcResponse>;
   executeS4Command(request: S4RpcRequest): Promise<S4RpcResponse>;
@@ -402,6 +408,35 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     });
     const full = [text, ...lines].join("\n");
     return full.length > S4_RPC_MAX_TEXT ? text : full;
+  };
+
+  const sessionState = (sessionID: string): S4SessionState => {
+    if (disposed) {
+      const gone: FeatureState = { state: "UNAVAILABLE", reason: "DISPOSED" };
+      return { advisory: gone, routing: gone };
+    }
+    const snapshot = service.statusSnapshot(sessionID, directory);
+    let advisory: FeatureState;
+    if (!renderS4Status(snapshot, version).ok) {
+      advisory = { state: "UNAVAILABLE", reason: snapshot.state === "UNAVAILABLE" ? snapshot.reason : "SNAPSHOT_INVALID" };
+    } else if (snapshot.state === "ON") {
+      advisory = { state: "ON" };
+    } else {
+      advisory = {
+        state: "OFF",
+        reason: activationRecordCode(false, activationRecords.get(sessionID), activeGeneration.has(sessionID)),
+      };
+    }
+    let routing: FeatureState;
+    if (deps.routingAvailable?.() === false) routing = { state: "UNAVAILABLE", reason: "HOOK_UNAVAILABLE" };
+    else if (routingSessions.isOn(sessionID)) routing = { state: "ON" };
+    else {
+      routing = {
+        state: "OFF",
+        reason: activationRecordCode(false, routingRecords.get(sessionID), routingGeneration.has(sessionID)),
+      };
+    }
+    return { advisory, routing };
   };
 
   const notFound = (error: unknown): boolean => {
@@ -633,6 +668,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
 
   return Object.freeze({
     routingSessions,
+    sessionState,
     openRoutingLease,
     handle: async (input: unknown): Promise<S4RpcResponse> => {
       const request = parseS4RpcRequest(input);

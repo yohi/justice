@@ -227,6 +227,16 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 
 `missedOperations=NOT_DETERMINED`は常に表示されます。何を、どれだけ、どの期間観測できなかったかをJusticeは判断しません。EpochとBaselineは変更しません。途切れのない記録が必要な場合は、先にWorktreeへ移動してから`/justice-run`を実行するか、`/justice-on`で新しいEpochを開始してください。
 
+### Agentへの状態表示
+
+[`options.sessionState`](configuration.md#session-state-context)を有効にすると、Root Sessionの要求ごとに、現在のLocationでのDaily Advisory、S4 Advisory、S4 Subagent Routingの状態を示す短いブロックが付きます。状態と理由コードは`/justice-status`、`/justice-s4-status`、`/justice-s4-routing-status`と同じです。移動後は移動先の状態を示すため、通常は`NO_EPOCH_IN_THIS_INSTANCE`または`NO_RECORD_IN_THIS_INSTANCE`付きのOFFになります。
+
+- ONでない機能がTaskに必要な場合、ブロックはAgentに、対応するコマンドを一度だけ伝えるよう求めます。実行するのは利用者だけで、自動では有効になりません。Agentがこの文面に従うことは保証できません。
+- 明示的にOFFにした機能のコマンドは案内しません。別のLocationで行ったOFFは、ここからは確認できません。
+- `UNKNOWN (LOCATION_MISMATCH)`は、このInstanceが担当するLocationにSessionがいないことを示します。ONを意味することはありません。
+- Routingの`ON`は利用者のopt-inだけを示します。S4 AdvisoryがONでない間は効果がなく、モデルが補完された証拠にもなりません。
+- Sessionを移動せずに別のWorktreeで作業しても、ブロックは変わりません。
+
 ## S4 guidance
 
 [モデル設定](configuration.md#s4-model-configuration)を用意するかModel ManagerでDraftを作ります。対象Sessionで/justice-s4-on、/justice-s4-statusを実行し、親Agentに該当する名前付きRequestを参照するよう指示します。Request名は利用者定義です。SuperpowersのSkillを変更せずImplementer・Reviewerに別Requestを利用できます。

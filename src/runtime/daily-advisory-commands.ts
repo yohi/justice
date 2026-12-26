@@ -10,6 +10,7 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { extractPlanScope, extractPlanStructure, type PlanStructure } from "../core/daily-advisory/classify";
 import { extractPlanTasks, type PlanTasks } from "../core/daily-advisory/plan-tasks";
+import type { FeatureState } from "../core/session-state/format";
 import { normalizeSafeRelativePath } from "../core/trigger-detector";
 import {
   buildAdvisoryReport,
@@ -81,6 +82,14 @@ const ISO_OR_UNKNOWN = /^(UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/;
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isTime = (v: unknown): v is string => typeof v === "string" && ISO_OR_UNKNOWN.test(v);
 
+type OffContinuityCode = "OFF_EXPLICIT_IN_THIS_INSTANCE" | "OFF_HISTORY_UNAVAILABLE" | "NO_EPOCH_IN_THIS_INSTANCE";
+
+/** The `continuity=` code of a session without an active epoch. */
+function offContinuityCode(c: ContinuitySnapshot): OffContinuityCode {
+  if (c.last !== null && c.last.kind === "OFF_EXPLICIT" && c.last.epoch === c.lastEpoch) return "OFF_EXPLICIT_IN_THIS_INSTANCE";
+  return c.lastEpoch === null ? "NO_EPOCH_IN_THIS_INSTANCE" : "OFF_HISTORY_UNAVAILABLE";
+}
+
 /** Throws on an invalid snapshot; callers turn that into `continuity=UNKNOWN`. */
 export function formatContinuityBlock(inst: InstanceIdentity, c: ContinuitySnapshot): readonly string[] {
   if (typeof c !== "object" || c === null || !isTime(inst.startedAt)) throw new Error("invalid");
@@ -99,7 +108,7 @@ export function formatContinuityBlock(inst: InstanceIdentity, c: ContinuitySnaps
     const onAt = last !== null && last.kind === "ON" && last.epoch === c.active.epoch ? last.at : "UNKNOWN";
     const code = c.active.baselineReady ? "ACTIVE" : "ACTIVE_BASELINE_UNAVAILABLE";
     line = `continuity=${code} ${head} onAt=${onAt} lastEpoch=${lastEpochText} ${tail}`;
-  } else if (last !== null && last.kind === "OFF_EXPLICIT" && last.epoch === c.lastEpoch) {
+  } else if (last !== null && offContinuityCode(c) === "OFF_EXPLICIT_IN_THIS_INSTANCE") {
     line = `continuity=OFF_EXPLICIT_IN_THIS_INSTANCE ${head} offAt=${last.at} lastEpoch=${lastEpochText} ${tail}`;
   } else if (c.lastEpoch !== null) {
     line = `continuity=OFF_HISTORY_UNAVAILABLE ${head} lastEpoch=${lastEpochText} priorState=UNKNOWN ${tail}`;
@@ -166,6 +175,8 @@ export interface AdvisoryServiceContext {
 }
 
 export type AdvisoryRegistration = Readonly<{
+  /** Synchronous and read-only; the state STATUS would report. Absent when the RPC was not registered. */
+  sessionState?: (sessionId: string) => FeatureState;
   dispose: () => Promise<void>;
 }>;
 
@@ -317,6 +328,23 @@ async function selectPlan(
   return { state: second.state === "NONE" ? "INCOMPLETE" : second.state };
 }
 
+type ActiveState = Readonly<{
+  state: "READY" | "UNAVAILABLE";
+  reason: string;
+  gitDiagnostics: readonly string[];
+}>;
+
+/** State of an active epoch, from its baseline alone; null without one. Shared by STATUS and `sessionState`. */
+function activeState(sessions: AdvisorySessions, sessionId: string): ActiveState | null {
+  if (!sessions.isOn(sessionId)) return null;
+  const baseline = sessions.snapshot(sessionId)?.baseline;
+  if (!isGitSnapshot(baseline)) return { state: "UNAVAILABLE", reason: "BASELINE_UNAVAILABLE", gitDiagnostics: [] };
+  const gitDiagnostics = formatGitSnapshotDiagnostics(baseline);
+  if (baseline.state === "UNAVAILABLE")
+    return { state: "UNAVAILABLE", reason: baselineFailureReason(baseline), gitDiagnostics };
+  return { state: "READY", reason: "NONE", gitDiagnostics };
+}
+
 /** Fixed reason code for an unconfirmed baseline; unclassifiable causes stay GIT_UNAVAILABLE. */
 function baselineFailureReason(baseline: unknown): string {
   if (isGitSnapshot(baseline) && baseline.state === "UNAVAILABLE")
@@ -425,25 +453,11 @@ export async function registerAdvisoryService(
       return "Justice Daily Advisory: OFF for this session. Advisory only; not Strict Assurance.";
     },
     "justice-status": async (sessionId) => {
-      let state: "OFF" | "READY" | "UNAVAILABLE" = "OFF";
-      let reason = "NOT_ENABLED_OR_NO_EPOCH";
-      let gitDiagnostics: readonly string[] = [];
-      if (sessions.isOn(sessionId)) {
-        const snap = sessions.snapshot(sessionId);
-        const baseline = snap?.baseline;
-        if (!isGitSnapshot(baseline)) {
-          state = "UNAVAILABLE";
-          reason = "BASELINE_UNAVAILABLE";
-        } else if (baseline.state === "UNAVAILABLE") {
-          state = "UNAVAILABLE";
-          reason = isGitUnavailableReason(baseline.reason) ? baseline.reason : "GIT_UNAVAILABLE";
-          gitDiagnostics = formatGitSnapshotDiagnostics(baseline);
-        } else {
-          state = "READY";
-          reason = "NONE";
-          gitDiagnostics = formatGitSnapshotDiagnostics(baseline);
-        }
-      }
+      const { state, reason, gitDiagnostics } = activeState(sessions, sessionId) ?? {
+        state: "OFF" as const,
+        reason: "NOT_ENABLED_OR_NO_EPOCH",
+        gitDiagnostics: [],
+      };
       const statusLines = [
         `Daily Advisory: ${state} (reason=${reason})`,
         "Justice Daily Advisory status (Advisory only; not Strict Assurance)",
@@ -663,6 +677,12 @@ export async function registerAdvisoryService(
 
   let disposed = false;
   return {
+    sessionState: (sessionId: string): FeatureState => {
+      if (disposed) return { state: "UNAVAILABLE", reason: "DISPOSED" };
+      const active = activeState(sessions, sessionId);
+      if (active === null) return { state: "OFF", reason: offContinuityCode(sessions.continuity(sessionId)) };
+      return active.state === "READY" ? { state: "READY" } : { state: "UNAVAILABLE", reason: active.reason };
+    },
     dispose: async (): Promise<void> => {
       if (disposed) return;
       disposed = true;

@@ -18,7 +18,7 @@ import {
 } from "./s4-model-config/manager-rpc";
 import type { ObservationIdentity } from "./observation-identity";
 import { createModelConfigStore } from "./s4-model-config/store";
-import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse } from "./s4-rpc";
+import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse, type S4SessionState } from "./s4-rpc";
 import type { ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
 import {
@@ -109,6 +109,12 @@ export type S4PluginOptions = Readonly<{
   identity?: ObservationIdentity;
 }>;
 
+export type S4Plugin = Readonly<{
+  /** Synchronous and read-only; what the S4 STATUS commands would report for a validated session. */
+  sessionState(sessionID: string): S4SessionState;
+  dispose(): Promise<void>;
+}>;
+
 export function safeHome(): string | undefined {
   try {
     return homedir();
@@ -145,7 +151,7 @@ async function disposeAll(registrations: Registration[]): Promise<void> {
 export async function registerS4Plugin(
   context: Plugin.Context,
   options: S4PluginOptions = {},
-): Promise<{ dispose(): Promise<void> } | undefined> {
+): Promise<S4Plugin | undefined> {
   const rpc = rpcOf(context);
   // Without RPC there is no exclusive public route; nothing is registered.
   if (rpc === undefined) return undefined;
@@ -212,6 +218,10 @@ export async function registerS4Plugin(
     try {
       const registration = await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: createS4FixedResponder(fixed) });
       return {
+        sessionState: (): S4SessionState => ({
+          advisory: { state: "UNAVAILABLE", reason: fixed },
+          routing: { state: "UNAVAILABLE", reason: fixed },
+        }),
         dispose: async (): Promise<void> => {
           manager?.dispose();
           await disposeAll([registration, ...(manager === undefined ? [] : [manager.registration])]);
@@ -403,6 +413,7 @@ export async function registerS4Plugin(
     return undefined;
   }
   return {
+    sessionState: controller.sessionState,
     dispose: async (): Promise<void> => {
       controller.dispose();
       routingDiagnostics.dispose();
