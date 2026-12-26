@@ -1,6 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createJusticeV2Plugin, type JusticeV2AdapterPort } from "../../src/opencode-v2-plugin";
 import { SESSION_STATE_MARKER } from "../../src/core/session-state/format";
+import { createAdvisoryGitPort } from "../../src/runtime/daily-advisory-report";
+
+// No real Git process: every Daily baseline is unavailable without a specific reason.
+vi.mock("../../src/runtime/daily-advisory-report", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../src/runtime/daily-advisory-report")>();
+  return {
+    ...original,
+    createAdvisoryGitPort: vi.fn((): ReturnType<typeof original.createAdvisoryGitPort> => ({
+      snapshot: async () => ({ state: "UNAVAILABLE" }),
+      readPlanFile: async () => null,
+      worktreeRoot: async () => null,
+    })),
+  };
+});
 
 type Part = { type: string; text: string };
 type Event = { sessionID: string; system: Part[]; tools?: unknown };
@@ -105,6 +119,7 @@ describe("V2 plugin session state wiring", () => {
     for (const c of ["justice-on", "justice-s4-on", "justice-s4-routing-on"]) await main.send(c);
     const before = (await main.request()).block;
     expect(dailyLine(before)).toMatch(/UNAVAILABLE \([A-Z_]+\)$/u);
+    expect(createAdvisoryGitPort).toHaveBeenCalledWith(MAIN);
     move(w, TREE);
     const left = (await main.request()).block;
     expect(left).toContain("UNKNOWN (LOCATION_MISMATCH)");
