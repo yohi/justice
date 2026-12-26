@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## [6.17.0](https://github.com/yohi/justice/compare/v6.16.0...v6.17.0) (2026-12-26)
+
+
+### Features
+
+* add opt-in diagnostic tracing across session locations ([7e35a6e](https://github.com/yohi/justice/commit/7e35a6eece968ff4a43eec9cd08f2583ae1a6425))
+* S4 と Routing の遷移を通知 ([6ae11e9](https://github.com/yohi/justice/commit/6ae11e9a102675f7ad6d70878b123419fad2bb58))
+* STATUS に診断トレースを追加 ([c8a93aa](https://github.com/yohi/justice/commit/c8a93aa4843f18fb13489c73eb7d32a54bc905d9))
+* プロセス内の有界診断ジャーナルを追加 ([d9791b0](https://github.com/yohi/justice/commit/d9791b0022a6d449f6fd3825e9e84677dcf7af59))
+* 状態 Context の追加・省略を通知 ([53f8cff](https://github.com/yohi/justice/commit/53f8cff67226d763e388c09999d2414767d02ab7))
+* 診断トレースの語彙と表示を追加 ([1cf3102](https://github.com/yohi/justice/commit/1cf3102cb7395df66121dddd9f5db65f7beac215))
+* 診断トレースを opt-in で配線 ([3f13d9d](https://github.com/yohi/justice/commit/3f13d9d8c04b4b928388e839547cf475f8271cbd))
+
+
+### Bug Fixes
+
+* 不完全な session.moved を観測済み移動として記録しない ([525e402](https://github.com/yohi/justice/commit/525e402710e87dee41d54b44c770fb7d48e4728c))
+* 移動の記録に失敗しても帰属を取り消し、診断トレースの空振りテストを解消 ([7aee57f](https://github.com/yohi/justice/commit/7aee57f088710d03c2a2933e086f68b17a665e57))
+
 ## [6.16.0](https://github.com/yohi/justice/compare/v6.15.0...v6.16.0) (2026-12-26)
 
 
