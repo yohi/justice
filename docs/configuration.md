@@ -200,6 +200,27 @@ Enable them with the `presets` option of the Justice plugin entry:
 - Each preset is one marker line plus a body, capped at 1,500 characters. This cap is separate from the 8,192 S4 guidance characters.
 - Failures are fail-open: an invalid option, a failed match or a hook error adds no preset and does not affect the session.
 
+## Session State Context
+
+This option tells the parent agent the current Daily Advisory, S4 Advisory and S4 Subagent Routing state of its own session. It is default OFF and independent of every other option. It never turns anything on.
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@yohi/justice",
+    "options": {
+      "sessionState": { "enabled": true }
+    }
+  }]
+}
+```
+
+- `enabled` is a required boolean. An absent option, `false`, an unknown key or another type registers nothing.
+- The option is read once at plugin registration. Restart the Host to apply a change.
+- One short block (at most about 1,000 characters) is added to each request of a verified root session. Child sessions and Workspace contexts get none.
+
+See [usage](usage.md#session-state-for-the-agent) for how to read it.
+
 ## Delegation Map
 
 The Delegation Map adds a short advisory block to the context of a root session. It shows which registered native agents fit each role and points to the `justice-delegation-policy` skill. It is default OFF and independent of S4, Model Presets, Daily Assurance and Strict Assurance.

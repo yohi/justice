@@ -29,6 +29,14 @@ export function createActivationRecords(cap: number = DEFAULT_CAP): ActivationRe
 
 export type ActivationSubject = "ADVISORY" | "ROUTING";
 
+export type ActivationRecordCode =
+  | "ON"
+  | "OFF_EXPLICIT_IN_THIS_INSTANCE"
+  | "ON_FAILED_IN_THIS_INSTANCE"
+  | "ON_PENDING"
+  | "NO_RECORD_IN_THIS_INSTANCE"
+  | "HISTORY_UNAVAILABLE";
+
 const NEXT: Readonly<Record<ActivationSubject, string>> = {
   ADVISORY:
     "next=Run /justice-s4-on in this session at this location. It does not restore an earlier activation.",
@@ -39,6 +47,19 @@ const NOTE_NO_RECORD =
   "note=This plugin instance has no record for this session. Another instance or location cannot be seen here; this is not evidence that it was ever ON or OFF.";
 const NOTE_HISTORY_UNAVAILABLE =
   "note=This plugin instance handled this session, but the record is no longer available. Whether it was turned off is UNKNOWN.";
+
+/** The `record=` code of a STATUS response. `handled` comes from state that is never evicted. */
+export function activationRecordCode(
+  on: boolean,
+  kind: ActivationRecordKind | undefined,
+  handled: boolean,
+): ActivationRecordCode {
+  if (on) return "ON";
+  if (kind === "OFF_EXPLICIT") return "OFF_EXPLICIT_IN_THIS_INSTANCE";
+  if (kind === "ON_FAILED") return "ON_FAILED_IN_THIS_INSTANCE";
+  if (kind === "ON_REQUESTED") return "ON_PENDING";
+  return kind === undefined && !handled ? "NO_RECORD_IN_THIS_INSTANCE" : "HISTORY_UNAVAILABLE";
+}
 
 /** Fixed lines appended to a STATUS response. `handled` comes from state that is never evicted. */
 export function formatActivationRecord(
@@ -51,15 +72,14 @@ export function formatActivationRecord(
   }>,
 ): readonly string[] {
   const { subject, on, kind, handled, scope } = input;
-  if (on) return ["record=ON", scope];
-  if (kind === "OFF_EXPLICIT") return ["record=OFF_EXPLICIT_IN_THIS_INSTANCE", scope, NEXT[subject]];
-  if (kind === "ON_FAILED") return ["record=ON_FAILED_IN_THIS_INSTANCE", scope, NEXT[subject]];
-  if (kind === "ON_REQUESTED") return ["record=ON_PENDING", scope];
-  const missing = kind === undefined && !handled;
+  const code = activationRecordCode(on, kind, handled);
+  if (code === "ON" || code === "ON_PENDING") return [`record=${code}`, scope];
+  if (code === "OFF_EXPLICIT_IN_THIS_INSTANCE" || code === "ON_FAILED_IN_THIS_INSTANCE")
+    return [`record=${code}`, scope, NEXT[subject]];
   return [
-    `record=${missing ? "NO_RECORD_IN_THIS_INSTANCE" : "HISTORY_UNAVAILABLE"} priorState=UNKNOWN`,
+    `record=${code} priorState=UNKNOWN`,
     scope,
-    missing ? NOTE_NO_RECORD : NOTE_HISTORY_UNAVAILABLE,
+    code === "NO_RECORD_IN_THIS_INSTANCE" ? NOTE_NO_RECORD : NOTE_HISTORY_UNAVAILABLE,
     NEXT[subject],
   ];
 }
