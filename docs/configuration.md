@@ -221,6 +221,27 @@ This option tells the parent agent the current Daily Advisory, S4 Advisory and S
 
 See [usage](usage.md#session-state-for-the-agent) for how to read it.
 
+## Diagnostic trace
+
+This option appends a short history of past observations to `/justice-status`, so you can look back after, for example, a Session moved to another Worktree. It is default OFF, independent of every other option, and never turns anything on.
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@yohi/justice",
+    "options": {
+      "diagnostics": { "enabled": true }
+    }
+  }]
+}
+```
+
+- `enabled` is a required boolean. An absent option or `false` records and shows nothing. An unknown key or another type records nothing and `/justice-status` shows `trace: UNAVAILABLE (CONFIG_INVALID)`.
+- The option is read once at plugin registration. Restart the Host to apply a change.
+- A Workspace location, or one without a directory or project, shows `trace: UNAVAILABLE (CONTEXT_UNAVAILABLE)`.
+
+See [usage](usage.md#diagnostic-trace) for how to read it.
+
 ## Delegation Map
 
 The Delegation Map adds a short advisory block to the context of a root session. It shows which registered native agents fit each role and points to the `justice-delegation-policy` skill. It is default OFF and independent of S4, Model Presets, Daily Assurance and Strict Assurance.

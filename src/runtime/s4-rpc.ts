@@ -7,6 +7,7 @@
 // Responses carry fixed vocabulary, counts and validated identifiers only: no raw exceptions,
 // absolute paths, credentials, billing references or prompts.
 
+import type { S4Failure, TraceEvent } from "../core/diagnostic-trace/events";
 import { S4_MAX_GUIDANCE_CHARS, S4_MAX_REQUESTS, type S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
@@ -336,7 +337,11 @@ export type S4CommandDeps = Readonly<{
   isSessionNotFound?(error: unknown): boolean;
   /** Observation identity for the STATUS scope line; one per plugin instance, shared with Daily. */
   identity?: ObservationIdentity;
+  /** Display-only notification of a completed state transition; its errors are contained. */
+  onTransition?(sessionID: string, event: S4TransitionEvent): void;
 }>;
+
+export type S4TransitionEvent = Extract<TraceEvent, { kind: "S4" | "ROUTING" }>;
 
 /** One Hook invocation's claim on the routing opt-in and S4 activation that were current when it started. */
 export type S4RoutingLease = Readonly<{
@@ -395,6 +400,18 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   const instance = describeInstance(identity, directory);
   const activationRecords = createActivationRecords();
   const routingRecords = createActivationRecords();
+
+  /** Called after the state change it describes; never affects that change or the response. */
+  const notify = (sessionID: string, event: S4TransitionEvent): void => {
+    try {
+      deps.onTransition?.(sessionID, event);
+    } catch {
+      /* diagnostic only */
+    }
+  };
+  const notifyFailure = (sessionID: string, reason: S4UnavailableReason): void =>
+    // The journal replaces an unlisted reason with UNKNOWN_REASON.
+    notify(sessionID, { kind: "S4", code: "ON_FAILED", reason: reason as S4Failure });
 
   /** Appends diagnostic lines after the unchanged STATUS text; omitted when they would not fit. */
   const withRecord = (text: string, subject: ActivationSubject, sessionID: string, on: boolean): string => {
@@ -474,6 +491,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   const failOff = (sessionID: string, reason: S4UnavailableReason, projectRoot?: ProjectRootStatus): S4RpcResponse => {
     service.off(sessionID);
     activationRecords.set(sessionID, "ON_FAILED");
+    notifyFailure(sessionID, reason);
     return unavailable(reason, "OFF", projectRoot);
   };
 
@@ -530,6 +548,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     const rendered = renderS4Status(snapshot, version);
     if (!rendered.ok) return failOff(sessionID, "SNAPSHOT_INVALID");
     activationRecords.set(sessionID, "ON");
+    notify(sessionID, { kind: "S4", code: "ON" });
     return response("OK", `${PREFIX}: ON applied for this session.\n${rendered.text}`);
   };
 
@@ -559,8 +578,19 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
         if (command === "justice-s4-routing-on") routingSessions.turnOn(sessionID);
         if (command === "justice-s4-routing-off") routingSessions.turnOff(sessionID);
         const state = routingSessions.isOn(sessionID) ? "ON" : "OFF";
-        if (command === "justice-s4-routing-on") routingRecords.set(sessionID, state === "ON" ? "ON" : "ON_FAILED");
-        if (command === "justice-s4-routing-off") routingRecords.set(sessionID, "OFF_EXPLICIT");
+        if (command === "justice-s4-routing-on") {
+          routingRecords.set(sessionID, state === "ON" ? "ON" : "ON_FAILED");
+          notify(
+            sessionID,
+            state === "ON"
+              ? { kind: "ROUTING", code: "ON" }
+              : { kind: "ROUTING", code: "ON_FAILED", reason: "SESSION_CAPACITY" },
+          );
+        }
+        if (command === "justice-s4-routing-off") {
+          routingRecords.set(sessionID, "OFF_EXPLICIT");
+          notify(sessionID, { kind: "ROUTING", code: "OFF_EXPLICIT" });
+        }
         if (command === "justice-s4-routing-on" && state !== "ON") {
           return response(
             "UNAVAILABLE",
@@ -598,6 +628,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       service.off(sessionID);
       activationRecords.set(sessionID, command === "justice-s4-off" ? "OFF_EXPLICIT" : "ON_REQUESTED");
       if (command === "justice-s4-off") {
+        notify(sessionID, { kind: "S4", code: "OFF_EXPLICIT" });
         const snapshot = service.statusSnapshot(sessionID, directory);
         if (snapshot.state !== "OFF") return unavailable("SNAPSHOT_INVALID", "UNKNOWN");
         return response("OK", `${PREFIX}: OFF applied for this session.\n${renderS4Status(snapshot, version).text}`);
@@ -607,7 +638,10 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       if (mutation && current(sessionID, order)) {
         try {
           service.off(sessionID);
-          if (command === "justice-s4-on") activationRecords.set(sessionID, "ON_FAILED");
+          if (command === "justice-s4-on") {
+            activationRecords.set(sessionID, "ON_FAILED");
+            notifyFailure(sessionID, "CONTEXT_UNAVAILABLE");
+          }
           return unavailable("CONTEXT_UNAVAILABLE", "OFF");
         } catch {
           /* fall through: state cannot be confirmed */

@@ -18,7 +18,8 @@ import {
 } from "./s4-model-config/manager-rpc";
 import type { ObservationIdentity } from "./observation-identity";
 import { createModelConfigStore } from "./s4-model-config/store";
-import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse, type S4SessionState } from "./s4-rpc";
+import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse, type S4SessionState, type S4TransitionEvent } from "./s4-rpc";
+import type { SessionReadTicket } from "./diagnostic-journal";
 import type { ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
 import {
@@ -107,6 +108,10 @@ export type S4PluginOptions = Readonly<{
   presetSnapshot?: (sessionID: string) => unknown;
   /** Plugin-instance observation identity, shared with Daily so both show the same `instance=`. */
   identity?: ObservationIdentity;
+  /** Display-only notification of S4 and Routing transitions. */
+  onTransition?: (sessionID: string, event: S4TransitionEvent) => void;
+  /** Observes the outcome of the controller's existing Session reads; it issues no read of its own. */
+  beginSessionRead?: (sessionID: string) => SessionReadTicket;
 }>;
 
 export type S4Plugin = Readonly<{
@@ -114,6 +119,33 @@ export type S4Plugin = Readonly<{
   sessionState(sessionID: string): S4SessionState;
   dispose(): Promise<void>;
 }>;
+
+/** Hands the outcome of one existing read to a ticket; the value or error is passed through unchanged. */
+function observedSessionRead(
+  read: (sessionID: string) => Promise<unknown>,
+  begin: S4PluginOptions["beginSessionRead"],
+): (sessionID: string) => Promise<unknown> {
+  if (begin === undefined) return read;
+  const quietly = <T>(action: () => T): T | undefined => {
+    try {
+      return action();
+    } catch {
+      return undefined;
+    }
+  };
+  return async (sessionID: string): Promise<unknown> => {
+    const ticket = quietly(() => begin(sessionID));
+    let session: unknown;
+    try {
+      session = await read(sessionID);
+    } catch (error) {
+      quietly(() => ticket?.failed());
+      throw error;
+    }
+    quietly(() => ticket?.done(session));
+    return session;
+  };
+}
 
 export function safeHome(): string | undefined {
   try {
@@ -281,7 +313,11 @@ export async function registerS4Plugin(
     directory,
     projectID,
     version: options.version ?? "UNKNOWN",
-    getSession: (sessionID: string): Promise<unknown> => context.session.get({ sessionID }),
+    getSession: observedSessionRead(
+      (sessionID: string): Promise<unknown> => context.session.get({ sessionID }),
+      options.beginSessionRead,
+    ),
+    ...(options.onTransition === undefined ? {} : { onTransition: options.onTransition }),
     loadInput,
     currentConfigRevision: () => readCurrentRevision(configPort),
     ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
