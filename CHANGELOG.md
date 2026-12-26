@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## [6.15.0](https://github.com/yohi/justice/compare/v6.14.0...v6.15.0) (2026-12-26)
+
+
+### Features
+
+* enable Build-led orchestration through /justice-run ([fc69c1c](https://github.com/yohi/justice/commit/fc69c1c11cbf511e7fd7596c918c5c0a3e9cef9e))
+* **workflow:** enable Build-led orchestration through justice-run ([56c650f](https://github.com/yohi/justice/commit/56c650f487b815a5ead85b1ad9a167ad8b57d029)), closes [#413](https://github.com/yohi/justice/issues/413)
+
+
+### Bug Fixes
+
+* **s4:** let an owner OFF statement win over the Routing ON notice ([5c1dde1](https://github.com/yohi/justice/commit/5c1dde1c3f308f5f1cd6ef09c55c26600d7661a8)), closes [#413](https://github.com/yohi/justice/issues/413)
+
 ## [6.14.0](https://github.com/yohi/justice/compare/v6.13.0...v6.14.0) (2026-12-24)
 
 
