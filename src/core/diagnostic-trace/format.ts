@@ -203,12 +203,15 @@ function render(snapshot: TraceSnapshot): readonly string[] {
   const counts = attributed
     ? `events=${entries.length} dropped=${snapshot.dropped}`
     : "events=UNAVAILABLE dropped=UNAVAILABLE";
+  let bodyLines = eventLines;
+  if (!attributed) bodyLines = [NOT_ATTRIBUTED];
+  else if (eventLines.length === 0) bodyLines = [NOT_OBSERVED];
 
   return [
     `${HEAD} sharing=${snapshot.sharing} ${counts}`,
     `${PROCESS} journalSince=${snapshot.since} evictedSessions=${snapshot.evictedSessions} recordFailures=${snapshot.recordFailures}`,
     ...instanceLines,
-    ...(!attributed ? [NOT_ATTRIBUTED] : eventLines.length === 0 ? [NOT_OBSERVED] : eventLines),
+    ...bodyLines,
     `trace.coverage: launch=NOT_OBSERVED worktreeCreate=NATIVE_TOOL_ONLY moves=${snapshot.moves} provider=NOT_OBSERVED llm=NOT_OBSERVED nativeExecution=NOT_OBSERVED`,
     NOTE,
     LOCATION,
