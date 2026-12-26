@@ -7,7 +7,7 @@
 // Responses carry fixed vocabulary, counts and validated identifiers only: no raw exceptions,
 // absolute paths, credentials, billing references or prompts.
 
-import { S4_MAX_REQUESTS, type S4MultiInput } from "../core/s4-guidance";
+import { S4_MAX_GUIDANCE_CHARS, S4_MAX_REQUESTS, type S4MultiInput } from "../core/s4-guidance";
 import { toProjectRootStatus, type ProjectRootStatus } from "../core/s4-model-config/project-root";
 import { s4IdSchema } from "../core/s4-registry";
 import {
@@ -19,6 +19,16 @@ import { createActivationRecords, formatActivationRecord, type ActivationSubject
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
 import type { S4SubagentRoutingProjection } from "./s4-subagent-routing";
 import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from "./s4-subagent-routing-session";
+
+/**
+ * Appended to the S4 guidance only while this session's Routing opt-in is ON. It reports the opt-in, not
+ * that Routing was or will be applied to a call; the Hook re-checks every condition by itself.
+ */
+const ROUTING_ON_NOTICE = [
+  "S4 Subagent Routing: ON for this session (owner opt-in).",
+  "For a matching CANDIDATE_ONLY request whose Native Agent Model is NOT_CONFIGURED, omit `model` and start `description` with `[justice:<Request ID>]` and one space.",
+  "An explicit owner model instruction wins. This does not prove that Routing was applied to a call.",
+].join("\n");
 
 export const S4_RPC_ID = "justice-s4-advisory";
 export const S4_RPC_METHOD = "execute";
@@ -571,6 +581,17 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
   };
 
+  /** Adds the Routing ON notice. Anything but a confirmed ON, or an over-limit total, leaves the guidance as is. */
+  const withRoutingNotice = (guidance: string, sessionID: string): string => {
+    try {
+      if (deps.routingAvailable?.() === false || !routingSessions.isOn(sessionID)) return guidance;
+      const full = `${guidance}\n\n${ROUTING_ON_NOTICE}`;
+      return full.length > S4_MAX_GUIDANCE_CHARS ? guidance : full;
+    } catch {
+      return guidance;
+    }
+  };
+
   const supplyContextGuidance = async (sessionID: string, supply: (guidance: string) => void): Promise<void> => {
     try {
       if (disposed || service.status(sessionID, directory).state !== "ON") return;
@@ -579,7 +600,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       if (disposed || generation !== activeGeneration.get(sessionID) || checkSession(session, sessionID) !== undefined) return;
       // Final check passed: read and publish with no await in between.
       const guidance = service.guidanceText(sessionID, directory);
-      if (guidance !== undefined) supply(guidance);
+      if (guidance !== undefined) supply(withRoutingNotice(guidance, sessionID));
     } catch {
       // Fail-open: validation, read or publish failures never reach the Host.
     }

@@ -43,7 +43,7 @@ This skill helps choose an execution method and decide when to delegate. It is g
 
 Omitting `model` from a Native `subagent` call is not consent to choose a model.
 
-Your part: only when the owner has told you S4 Subagent Routing is ON for this Session, and the work matches a named S4 Request shown as `CANDIDATE_ONLY`, omit `model` and start `description` with `[justice:<Request ID>]` and one space. You do not set the candidate yourself and you cannot turn Routing on. An explicit owner model instruction still comes first.
+Your part: only when the owner has told you S4 Subagent Routing is ON for this Session, or the current S4 guidance for this Session says it is ON, and the work matches a named S4 Request shown as `CANDIDATE_ONLY`, omit `model` and start `description` with `[justice:<Request ID>]` and one space. You do not set the candidate yourself and you cannot turn Routing on. An explicit owner model instruction still comes first. An owner statement that Routing is OFF wins over the guidance, and an ON line seen only in earlier context is not proof that it is still ON.
 
 The Justice Hook's part: it completes the model. Automatic model completion is permitted only when all of these observable conditions hold:
 

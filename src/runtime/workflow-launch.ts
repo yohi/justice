@@ -6,7 +6,6 @@
 // credentials; the only error detail allowed is the Host `_tag` identifier.
 
 export const WORKFLOW_LAUNCH_COMMAND = "justice-run";
-export const WORKFLOW_LAUNCH_SKILL_ID = "brainstorming";
 /** Counted in Unicode code points. */
 export const WORKFLOW_LAUNCH_TARGET_MAX = 2000;
 export const WORKFLOW_LAUNCH_TITLE = "Justice: Workflow launch";
@@ -109,7 +108,7 @@ export function renderLaunchReport(report: LaunchReport): string {
     `Session: ${report.sessionID}`,
     `Daily Advisory ON: ${stepText(report.daily)}`,
     `S4 Advisory ON: ${stepText(report.s4)}`,
-    `${WORKFLOW_LAUNCH_SKILL_ID}: ${sendText(report.send)}`,
+    `Target prompt: ${sendText(report.send)}`,
   ].join("\n");
 }
 

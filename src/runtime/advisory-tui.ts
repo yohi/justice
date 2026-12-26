@@ -7,8 +7,8 @@
 // It keeps NO diagnostic logic and NO ON/OFF state: the Server plugin is the single source of truth. It
 // never uses synthetic or any client API other than `client.rpc` and `client.session.create`, and never
 // falls back to the LLM when the Server is unreachable. The single exception is `/justice-run`: per
-// invocation it sends exactly one `client.session.prompt` with the `brainstorming` skill attached to the
-// fixed session, never retries it, never uses `session.command`, and sends nothing when the TUI observes
+// invocation it sends exactly one `client.session.prompt` with only the owner's target text (no attached
+// skill) to the fixed session, never retries it, never uses `session.command`, and sends nothing when the TUI observes
 // that the screen or the worktree location changed immediately before sending (a Host-side session move
 // the TUI has not observed is not guaranteed to stop the send).
 // Structural typing only (no `@opencode/*` runtime import).
@@ -23,7 +23,6 @@ import {
 import { showPagedDialog as sharedShowPagedDialog } from "./dialog-pager";
 import {
   WORKFLOW_LAUNCH_COMMAND,
-  WORKFLOW_LAUNCH_SKILL_ID,
   WORKFLOW_LAUNCH_TITLE,
   classifyPromptError,
   renderLaunchReport,
@@ -53,12 +52,11 @@ export interface AdvisoryTuiContext {
     /** Public V2.3.2 client: `session.create({ location })` resolves to the created SessionInfo. */
     readonly session?: {
       create(input: { readonly location: { readonly directory: string } }): Promise<unknown>;
-      /** Used only by `/justice-run`: one prompt with the brainstorming skill attached. */
+      /** Used only by `/justice-run`: one prompt with only the target text. */
       prompt?(
         input: {
           readonly sessionID: string;
           readonly text: string;
-          readonly skills: ReadonlyArray<{ readonly id: string }>;
         },
         requestOptions?: { readonly signal?: AbortSignal },
       ): Promise<unknown>;
@@ -686,7 +684,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
               // Exactly one call: there is no retry path and no other route (never `session.command`).
               try {
                 await session.prompt(
-                  { sessionID, text: target, skills: [{ id: WORKFLOW_LAUNCH_SKILL_ID }] },
+                  { sessionID, text: target },
                   { signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS) },
                 );
                 send = { kind: "SENT" };
@@ -831,9 +829,9 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
           commands: [
             {
               id: `justice.launcher.${WORKFLOW_LAUNCH_COMMAND}`,
-              title: "Justice: Run workflow (brainstorming)",
+              title: "Justice: Run workflow",
               description:
-                "Turn Daily Advisory and S4 ON, then start brainstorming once with the given one-line target (advisory only)",
+                "Turn Daily Advisory and S4 ON, then send the given one-line target once to the agent (advisory only)",
               group: "Justice",
               slash: { name: WORKFLOW_LAUNCH_COMMAND, arguments: true as const },
               run: (input?: string): Promise<void> => runLaunch(input),

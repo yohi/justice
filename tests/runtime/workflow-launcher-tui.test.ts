@@ -12,16 +12,16 @@ type Cmd = Readonly<{
 }>;
 type Layer = Readonly<{ mode?: string; commands?: readonly Cmd[] }>;
 type RpcOptions = { signal?: AbortSignal; location?: { directory: string } };
-type PromptInput = { sessionID: string; text: string; skills: ReadonlyArray<{ id: string }> };
+type PromptInput = { sessionID: string; text: string };
 type PromptOptions = { signal?: AbortSignal };
 
 const SID = "ses_abc123";
 const NEW_SID = "ses_new1";
 const OTHER_SID = "ses_other456";
 const DIR = "/work/project";
-const SENT_LINE = "brainstorming: sent once to this session";
+const SENT_LINE = "Target prompt: sent once to this session";
 const NOT_SENT_LINE =
-  "brainstorming: not sent (the TUI saw the screen or the worktree location change before sending)";
+  "Target prompt: not sent (the TUI saw the screen or the worktree location change before sending)";
 const BUSY_TEXT = "Justice: a Justice command is already running for this session.";
 
 type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
@@ -197,7 +197,7 @@ describe("/justice-run in an existing session", () => {
     expect(cmd.id).toBe("justice.launcher.justice-run");
   });
 
-  it("turns Daily then S4 ON for the current session and sends exactly one brainstorming prompt to it", async () => {
+  it("turns Daily then S4 ON for the current session and sends exactly one prompt to it", async () => {
     const h = launcherHarness();
     h.setup();
     await h.command("justice-run").run("https://github.com/o/r/issues/1");
@@ -208,13 +208,44 @@ describe("/justice-run in an existing session", () => {
     expect(h.prompt.mock.calls[0]?.[0]).toEqual({
       sessionID: SID,
       text: "https://github.com/o/r/issues/1",
-      skills: [{ id: "brainstorming" }],
     });
     expect(h.prompt.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(h.create).not.toHaveBeenCalled();
     expect(h.dialogs.at(-1)?.message).toContain(SENT_LINE);
     expect(h.dialogs.at(-1)?.message).toContain("Daily Advisory ON: established");
     expect(h.dialogs.at(-1)?.message).toContain("S4 Advisory ON: established");
+  });
+
+  it.each([
+    "Develop a JSON diff CLI with the Python standard library.",
+    "失敗しているテストの原因を調査し、修正してください。",
+    "Investigate how the cache is invalidated; do not change anything.",
+    "Start with brainstorming, then design the CLI.",
+  ])("sends only the owner's text, with no attached skill, stage or agent: %s", async (target) => {
+    const h = launcherHarness();
+    h.setup();
+    await h.command("justice-run").run(target);
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.prompt.mock.calls[0]?.[0]).toStrictEqual({ sessionID: SID, text: target });
+  });
+
+  it("succeeds on a Host that has no skills at all", async () => {
+    const h = launcherHarness({
+      prompt: async (input: object) => {
+        if ("skills" in input) throw { _tag: "InvalidRequestError", message: "Skill not found" };
+        return {};
+      },
+    });
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.dialogs.at(-1)?.message).toContain(SENT_LINE);
+  });
+
+  it("never sends an S4 Routing command", async () => {
+    const h = launcherHarness();
+    h.setup();
+    await h.command("justice-run").run("t");
+    expect(h.s4.mock.calls.map((call) => (call[0] as { command: string }).command)).toEqual(["justice-s4-on"]);
   });
 
   it.each(["a\nb", "a\r\nb", "a\rb"])(
@@ -337,7 +368,7 @@ describe("/justice-run in an existing session", () => {
   it("reports a typed Host error as send failed and never retries or uses session.command", async () => {
     const h = launcherHarness({
       prompt: async () => {
-        throw { _tag: "InvalidRequestError", message: "Skill not found: brainstorming" };
+        throw { _tag: "InvalidRequestError", message: "Skill not found: some-skill" };
       },
     });
     h.setup();
@@ -505,7 +536,6 @@ describe("/justice-run from Home", () => {
     expect(h.prompt.mock.calls[0]?.[0]).toEqual({
       sessionID: NEW_SID,
       text: "target",
-      skills: [{ id: "brainstorming" }],
     });
     expect(h.dialogs.at(-1)?.message).toContain(`Session: ${NEW_SID}`);
     expect(h.dialogs.at(-1)?.message).toContain(SENT_LINE);
