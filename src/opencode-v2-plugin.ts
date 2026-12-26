@@ -26,9 +26,19 @@ import { createAdvisorySessions } from "./runtime/daily-advisory-session";
 import { registerModelPresetPlugin, type ModelPresetPlugin } from "./runtime/model-preset-plugin";
 import { registerDelegationMapPlugin, type DelegationDiagnostics, type DelegationMapPlugin } from "./runtime/delegation-map-plugin";
 import { registerS4Plugin, type S4Plugin } from "./runtime/s4-plugin";
-import { registerSessionStatePlugin, type SessionStatePlugin } from "./runtime/session-state-plugin";
+import {
+  registerSessionStatePlugin,
+  type SessionStateObserver,
+  type SessionStatePlugin,
+} from "./runtime/session-state-plugin";
 import type { FeatureState, SessionStateView } from "./core/session-state/format";
 import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
+import { parseDiagnosticsOptions, toTraceView } from "./core/diagnostic-trace/events";
+import {
+  createDiagnosticRecorder,
+  type DiagnosticRecorder,
+  type DiagnosticTracePort,
+} from "./runtime/diagnostic-journal";
 
 /**
  * OpenCode V2 (Promise API, `@opencode/plugin@2.3.2`) entry.
@@ -68,6 +78,10 @@ import type { ConfigReadPort } from "./runtime/s4-model-config/loader";
  *
  * Session State Context (opt-in, `options.sessionState`, default OFF): a separate read-only context hook that
  * tells the parent agent the current Daily / S4 / Routing state. It changes nothing and is fail-open.
+ *
+ * Diagnostic trace (opt-in, `options.diagnostics`, default OFF): observes the paths above and appends a
+ * display-only history to `/justice-status`. It adds no hook, tool or RPC, is never read by any decision,
+ * and lives in a bounded in-process journal (`runtime/diagnostic-journal`).
  *
  * Importing this module has no side effects; `setup` is only invoked by a host.
  * This entry makes no Host-enforcement claim.
@@ -266,12 +280,59 @@ function isSessionNotFoundError(error: unknown): boolean {
   return false;
 }
 
+/** Undefined unless `options.diagnostics` asks for the trace; OFF creates no recorder and no shared property. */
+function createTracePort(
+  context: Plugin.Context,
+  identity: ObservationIdentity,
+): DiagnosticTracePort | undefined {
+  try {
+    const option = parseDiagnosticsOptions(context.options?.diagnostics);
+    if (option === "DISABLED") return undefined;
+    if (option === "CONFIG_INVALID") return { state: "UNAVAILABLE", reason: "CONFIG_INVALID" };
+    const directory: unknown = context.location?.directory;
+    const projectID: unknown = context.location?.project?.id;
+    if (
+      context.location?.workspaceID !== undefined ||
+      typeof directory !== "string" ||
+      directory.length === 0 ||
+      typeof projectID !== "string" ||
+      projectID.length === 0
+    )
+      return { state: "UNAVAILABLE", reason: "CONTEXT_UNAVAILABLE" };
+    const recorder = createDiagnosticRecorder({
+      instance: identity.instanceToken(),
+      directory,
+      projectID,
+    });
+    return { state: "ENABLED", recorder };
+  } catch {
+    // fail-open: a diagnostics failure leaves every feature as without the option.
+    return undefined;
+  }
+}
+
+/** Session State observations as trace events. */
+function sessionStateObserver(recorder: DiagnosticRecorder): SessionStateObserver {
+  return {
+    registration: (value) => recorder.setContextRegistration(value),
+    beginSessionRead: (id) => recorder.beginSessionRead(id),
+    added: (id, view) =>
+      recorder.record(id, {
+        kind: "CONTEXT",
+        code: "ADDED",
+        view: view === "LOCATION_MISMATCH" ? view : toTraceView(view),
+      }),
+    omitted: (id, reason) => recorder.record(id, { kind: "CONTEXT", code: "OMITTED", reason }),
+  };
+}
+
 async function registerDailyAdvisory(
   context: Plugin.Context,
   adapter: JusticeV2AdapterPort,
   strictState: AdvisoryStrictState,
   delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined,
   identity?: ObservationIdentity,
+  diagnostics?: DiagnosticTracePort,
 ): Promise<AdvisoryRegistration | undefined> {
   const advisory = advisoryContextOf(context);
   if (advisory === undefined) return undefined;
@@ -280,16 +341,24 @@ async function registerDailyAdvisory(
   return registerAdvisoryService(advisory, {
     sessions: createAdvisorySessions({ directory: root, ...(identity === undefined ? {} : { identity }) }),
     ...(identity === undefined ? {} : { identity }),
+    ...(diagnostics === undefined ? {} : { diagnostics }),
     git: createAdvisoryGitPort(root),
     version: JUSTICE_PLUGIN_VERSION,
     strictState,
     ...(delegationDiagnostics === undefined ? {} : { delegationDiagnostics }),
     directory: root,
     sessionExists: async (sessionId: string): Promise<boolean> => {
+      // The recorder's calls never throw; the ticket only observes this existing read.
+      const ticket =
+        diagnostics?.state === "ENABLED"
+          ? diagnostics.recorder.beginSessionRead(sessionId)
+          : undefined;
       try {
         const found = await advisory.session.get({ sessionID: sessionId });
+        ticket?.done(found);
         return found !== undefined && found !== null;
       } catch (error) {
+        ticket?.failed();
         if (isSessionNotFoundError(error)) return false;
         throw error;
       }
@@ -397,9 +466,11 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         let delegation: DelegationMapPlugin | undefined;
         // One observation identity per plugin instance, so Daily and S4 show the same `instance=`.
         const identity = createRegistrationIdentity();
+        const diagnostics = createTracePort(context, identity);
+        const recorder = diagnostics?.state === "ENABLED" ? diagnostics.recorder : undefined;
         let advisory: AdvisoryRegistration | undefined;
         try {
-          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id), identity);
+          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id), identity, diagnostics);
         } catch {
           // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
         }
@@ -417,6 +488,12 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
             version: JUSTICE_PLUGIN_VERSION,
             identity,
             isSessionNotFound: isSessionNotFoundError,
+            ...(recorder === undefined
+              ? {}
+              : {
+                  onTransition: (id, event) => recorder.record(id, event),
+                  beginSessionRead: (id) => recorder.beginSessionRead(id),
+                }),
             ...(deps.s4ConfigReadPort === undefined ? {} : { configReadPort: deps.s4ConfigReadPort }),
           });
         } catch {
@@ -437,6 +514,7 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           sessionState = await registerSessionStatePlugin(
             context as unknown as Parameters<typeof registerSessionStatePlugin>[0],
             (id) => readSessionState(id, advisory, s4),
+            recorder === undefined ? undefined : sessionStateObserver(recorder),
           );
         } catch {
           // fail-open: no state block; everything registered above is kept.
@@ -477,6 +555,8 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           } catch {
             /* fail-open: cleanup failure must not crash the host */
           }
+          // Last, so observations made during cleanup are still attributed; never throws.
+          recorder?.end();
         };
       } catch {
         // fail-open: a setup failure leaves Justice inactive instead of crashing the session.
