@@ -170,10 +170,10 @@ describe("diagnostic trace wiring", () => {
   });
 
   it.each([
-    ["workspace location", async (w: World) => ({ id: w.root, projectID: "project", location: { directory: MAIN, workspaceID: "wrk_1" } })],
-    ["null", async () => null],
-    ["an error", async (): Promise<unknown> => Promise.reject(new Error("boom"))],
-  ] as const)("keeps today's answers and adds no event when the session read returns %s", async (_name, read) => {
+    ["workspace location", true, async (w: World) => ({ id: w.root, projectID: "project", location: { directory: MAIN, workspaceID: "wrk_1" } })],
+    ["null", false, async () => null],
+    ["an error", false, async (): Promise<unknown> => Promise.reject(new Error("boom"))],
+  ] as const)("keeps today's answers and adds no event when the session read returns %s", async (_name, listed, read) => {
     const run = async (options: Record<string, unknown>) => {
       const w = world();
       const h = await instance(w, { options });
@@ -188,7 +188,8 @@ describe("diagnostic trace wiring", () => {
     expect(traced.block).toBe(off.block);
     expect(withoutTrace(traced.status)).toBe(withoutTrace(off.status));
     expect(events(traced.status)).toEqual([]);
-    if (traced.status.includes("trace")) expect(traced.status).toContain(unattributed);
+    // A session the Host does not return gets today's refusal, with no trace at all.
+    expect(traced.status.includes(unattributed)).toBe(listed);
   });
 
   it("records a late S4 failure where it was requested, not as a move", async () => {
@@ -243,8 +244,7 @@ describe("diagnostic trace wiring", () => {
   ] as const)("reports %s as unavailable", async (_name, setup, reason) => {
     const h = await instance(world(), setup);
     const status = await h.status();
-    if (status.includes("Justice")) expect(traceLines(status)).toEqual([`trace: UNAVAILABLE (${reason})`]);
-    else expect(traceLines(status)).toEqual([]);
+    expect(traceLines(status)).toEqual([`trace: UNAVAILABLE (${reason})`]);
   });
 
   it("puts no ID, path, project or configuration value in the trace", async () => {
