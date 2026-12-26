@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## [6.16.0](https://github.com/yohi/justice/compare/v6.15.0...v6.16.0) (2026-12-26)
+
+
+### Features
+
+* add opt-in Session State Context for root agents ([9b391bd](https://github.com/yohi/justice/commit/9b391bd0b9fc40c29989f7e9e7dd666afa44e1a8))
+* expose current Justice session state to root agents ([2290812](https://github.com/yohi/justice/commit/229081206e104cbcdf95a628ae33650407850d4f)), closes [#483](https://github.com/yohi/justice/issues/483)
+
+
+### Bug Fixes
+
+* stop offering re-activation when Justice OFF history is lost ([c0f5f57](https://github.com/yohi/justice/commit/c0f5f5779ed383c2eaa24bdad2a554f86b6d898b)), closes [#483](https://github.com/yohi/justice/issues/483)
+
 ## [6.15.0](https://github.com/yohi/justice/compare/v6.14.0...v6.15.0) (2026-12-26)
 
 
