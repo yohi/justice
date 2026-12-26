@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   events,
   flush,
@@ -32,8 +32,16 @@ const start = (w: World, directory = MAIN, options: Record<string, unknown> = {}
   instance(w, { directory, options: { ...on, ...options } });
 const tokenOf = (status: string): string => instanceLines(status)[0]!.split(" ")[1]!;
 const unattributed = "trace.events: UNAVAILABLE (SESSION_NOT_ATTRIBUTED)";
+// STATUS prints timestamps to the second, so two runs compared verbatim need one clock.
+const freezeClock = (): void => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+};
 
 describe("diagnostic trace wiring", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("adds no public tool, RPC or hook", async () => {
     const plain = await instance(world());
     const traced = await start(world());
@@ -51,6 +59,7 @@ describe("diagnostic trace wiring", () => {
       await h.send("justice-s4-on");
       return { status: withoutTrace(await h.status()), block: await h.request() };
     };
+    freezeClock();
     const off = await run({});
     const traced = await run(on);
     expect(traced.block).toBe(off.block);
@@ -182,6 +191,7 @@ describe("diagnostic trace wiring", () => {
       const block = await h.request();
       return { onText, block, status: await h.status() };
     };
+    freezeClock();
     const off = await run({});
     const traced = await run(on);
     expect(traced.onText).toBe(off.onText);
