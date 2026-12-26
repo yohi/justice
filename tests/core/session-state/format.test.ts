@@ -63,6 +63,18 @@ describe("formatSessionState", () => {
     expect(text).toContain("Do not suggest a feature the owner turned off or declined.");
   });
 
+  // The owner may have turned the feature off; the record that would show it is gone.
+  it.each<[keyof SessionStateView, string, string, string]>([
+    ["daily", "Daily Advisory", "OFF_HISTORY_UNAVAILABLE", "/justice-s4-on, /justice-s4-routing-on."],
+    ["s4", "S4 Advisory", "HISTORY_UNAVAILABLE", "/justice-on, /justice-s4-routing-on."],
+    ["routing", "S4 Subagent Routing", "HISTORY_UNAVAILABLE", "/justice-on, /justice-s4-on."],
+  ])("keeps OFF but does not offer %s when its history is lost, and still offers the others", (key, name, reason, others) => {
+    const text = formatSessionState({ ...NONE, [key]: { state: "OFF", reason } });
+    expect(line(text, name)).toBe(`- ${name}: OFF (${reason})`);
+    expect(text).toContain(`name its command: ${others}`);
+    expect(text).toContain("Do not suggest a feature the owner turned off or declined.");
+  });
+
   it("offers /justice-on again when the Daily baseline is unavailable", () => {
     const text = formatSessionState({ ...ALL_ON, daily: { state: "UNAVAILABLE", reason: "GIT_UNAVAILABLE" } });
     expect(line(text, "Daily Advisory")).toBe("- Daily Advisory: UNAVAILABLE (GIT_UNAVAILABLE)");

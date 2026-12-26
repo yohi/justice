@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { S4MultiInput } from "../../src/core/s4-guidance";
+import { formatSessionState, type FeatureState } from "../../src/core/session-state/format";
 import { registerAdvisoryService, type AdvisoryServiceContext } from "../../src/runtime/daily-advisory-commands";
 import type { GitSnapshot } from "../../src/runtime/daily-advisory-report";
 import { createAdvisorySessions } from "../../src/runtime/daily-advisory-session";
@@ -7,6 +8,7 @@ import { createS4Advisory } from "../../src/runtime/s4-advisory";
 import { createS4CommandController, type ActivationResult, type S4CommandName } from "../../src/runtime/s4-rpc";
 
 const DIR = "/private/fixture";
+const NONE: FeatureState = { state: "OFF", reason: "NO_RECORD_IN_THIS_INSTANCE" };
 const ok = (head = "h"): GitSnapshot => ({ state: "OK", head, files: new Map(), unsafeDropped: 0 });
 
 async function daily(options: Readonly<{ git?: () => Promise<GitSnapshot>; cap?: number; rpcThrows?: boolean }> = {}) {
@@ -67,6 +69,9 @@ describe("Daily session state reader", () => {
     await lost.send("justice-on", "s2");
     expect(lost.service.sessionState?.("s1")).toEqual({ state: "OFF", reason: "OFF_HISTORY_UNAVAILABLE" });
     await expectDailySame(lost);
+    const text = formatSessionState({ daily: lost.service.sessionState?.("s1") ?? NONE, s4: NONE, routing: NONE });
+    expect(text).toContain("- Daily Advisory: OFF (OFF_HISTORY_UNAVAILABLE)");
+    expect(text).toContain("name its command: /justice-s4-on, /justice-s4-routing-on.");
   });
 
   it("has no side effect, reports DISPOSED after dispose, and is absent when the RPC was not registered", async () => {
@@ -159,12 +164,17 @@ describe("S4 session state reader", () => {
     await expectS4Same(h);
   });
 
-  it("reports lost history after 256 newer sessions", async () => {
+  it.each([
+    ["routing", "justice-s4-routing-off", "/justice-on, /justice-s4-on."],
+    ["advisory", "justice-s4-off", "/justice-on, /justice-s4-routing-on."],
+  ] as const)("reports lost %s history after 256 newer sessions and does not offer that feature", async (key, off, others) => {
     const h = s4();
-    await h.send("justice-s4-routing-off");
-    for (let i = 0; i < 256; i += 1) await h.send("justice-s4-routing-off", `other${i}`);
-    expect(h.controller.sessionState("s1").routing).toEqual({ state: "OFF", reason: "HISTORY_UNAVAILABLE" });
+    await h.send(off);
+    for (let i = 0; i < 256; i += 1) await h.send(off, `other${i}`);
+    const state = h.controller.sessionState("s1");
+    expect(state[key]).toEqual({ state: "OFF", reason: "HISTORY_UNAVAILABLE" });
     await expectS4Same(h);
+    expect(formatSessionState({ daily: NONE, s4: state.advisory, routing: state.routing })).toContain(`name its command: ${others}`);
   });
 
   it("reports an unavailable Hook, an unusable snapshot and dispose, never ON", async () => {

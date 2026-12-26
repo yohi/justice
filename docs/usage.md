@@ -229,7 +229,7 @@ With an active Daily epoch, `/justice-status` and `/justice-report` also print `
 With [`options.sessionState`](configuration.md#session-state-context) enabled, each request of a root session carries a short block with the state of Daily Advisory, S4 Advisory and S4 Subagent Routing at the session's current location. The states and reason codes are the same as in `/justice-status`, `/justice-s4-status` and `/justice-s4-routing-status`. After a move, the block shows the state of the new location, usually OFF with `NO_EPOCH_IN_THIS_INSTANCE` or `NO_RECORD_IN_THIS_INSTANCE`.
 
 - If a feature that is not ON matters to the task, the block asks the agent to name the command to you once. Only you run it; nothing is turned on for you. The wording cannot guarantee that the agent follows it.
-- After an explicit OFF, no command is offered for that feature. An OFF you made at another location cannot be seen here.
+- After an explicit OFF, or when the record is known to be lost (`OFF_HISTORY_UNAVAILABLE`, `HISTORY_UNAVAILABLE`), no command is offered for that feature. This covers only what this instance can still observe: an OFF you made at another location cannot be seen here, and a lost record of a Daily OFF made before any ON looks the same as no record.
 - `UNKNOWN (LOCATION_MISMATCH)` means that the session is no longer at the location this instance serves. It is never a sign that a feature is ON.
 - Routing `ON` is your opt-in only. It has no effect while S4 Advisory is not ON, and it does not prove that a model was filled in.
 - Working in another Worktree without moving the session does not change the block.
