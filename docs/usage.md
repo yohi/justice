@@ -234,6 +234,37 @@ With [`options.sessionState`](configuration.md#session-state-context) enabled, e
 - Routing `ON` is your opt-in only. It has no effect while S4 Advisory is not ON, and it does not prove that a model was filled in.
 - Working in another Worktree without moving the session does not change the block.
 
+### Diagnostic trace
+
+With [`options.diagnostics`](configuration.md#diagnostic-trace) enabled, `/justice-status` ends with lines that start with `trace`. They are a record of past observations. They are not authorization, the current state, a completion judgement or proof that anything reached a provider. A synthetic example, read after a Session moved from one Worktree to another:
+
+```text
+trace: past events of this session, not current state. sharing=PROCESS events=4 dropped=0
+trace.instance: 1111111111111111 loc=OTHER_1 started=2026-12-26T10:00:00Z ended=NOT_OBSERVED context=REGISTERED
+trace.instance: 2222222222222222 loc=HERE started=2026-12-26T10:05:00Z ended=NOT_OBSERVED context=REGISTERED instanceUnattributed=NONE
+trace.1: 2026-12-26T10:01:00Z 1111111111111111 OTHER_1 DAILY ON epoch=1 baseline=OK
+trace.2: 2026-12-26T10:02:00Z 1111111111111111 OTHER_1 S4 ON
+trace.3: 2026-12-26T10:05:00Z 1111111111111111 OTHER_1 MOVED AWAY to=HERE
+trace.4: 2026-12-26T10:06:00Z 2222222222222222 HERE CONTEXT ADDED daily=OFF:NO_EPOCH_IN_THIS_INSTANCE s4=OFF:NO_RECORD_IN_THIS_INSTANCE routing=OFF:NO_RECORD_IN_THIS_INSTANCE
+```
+
+The output also has `trace.process`, `trace.coverage`, `trace.note` and `trace.location` lines.
+
+| Line | Meaning |
+| --- | --- |
+| `trace` | Retained events of this session and how many older ones were dropped. `sharing=INSTANCE_ONLY` means only this instance's records are available. |
+| `trace.process` | Values for every session in the server process: when recording began, evicted sessions and failed records. |
+| `trace.instance` | An instance these events refer to: its location label, start, end if observed, and whether the Session State Context hook was registered. `instanceUnattributed` counts observations of this instance that could not be tied to a session. |
+| `trace.N` | One event, in arrival order: time, instance, the location where it was recorded, and the event. `count=` marks repeats. |
+| `trace.coverage` | What is never observed: launching, Worktree creation outside the native tool, provider delivery, LLM behaviour and native execution. |
+
+- `HERE` and `OTHER_1` label where a record was made, not where the session is now. Only `MOVED` lines show an observed move.
+- A missing event does not prove that nothing happened.
+- `CONTEXT ADDED` means that the block was added to a request, not that it reached a provider or that the agent followed it.
+- Records live in the memory of the OpenCode server process, hold at most 32 sessions and 40 events per session, and are not saved to disk. Closing the TUI may leave them; restarting the server removes them.
+- Turning the option off stops recording and display in that instance but does not erase earlier records. Turning it on again restores no state.
+- The trace can only report what was recorded at the time. It cannot reconstruct earlier events after the fact.
+
 ## S4 guidance
 
 Prepare [model configuration](configuration.md#s4-model-configuration) or draft it with Model Manager. Run /justice-s4-on and /justice-s4-status in the selected session, then ask the parent agent to follow the applicable named Request. Request names are user-defined; Superpowers can use distinct implementer/reviewer requests without changing its skills.

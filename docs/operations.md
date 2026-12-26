@@ -10,6 +10,8 @@ In an existing session use /justice-status, /justice-s4-status or /justice-model
 
 State is per location. After a Session moves to another Worktree, check `record=` in the S4 STATUS output and `continuity=` / `movement=` in Daily STATUS; see [After a Session moves to another Worktree](usage.md#after-a-session-moves-to-another-worktree).
 
+To look back at what an instance observed, for example after a move, enable the [diagnostic trace](usage.md#diagnostic-trace) before the work starts; it cannot record the past.
+
 ## Daily Git baseline
 
 | Reason | Meaning / action |

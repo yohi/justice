@@ -237,6 +237,37 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 - Routingの`ON`は利用者のopt-inだけを示します。S4 AdvisoryがONでない間は効果がなく、モデルが補完された証拠にもなりません。
 - Sessionを移動せずに別のWorktreeで作業しても、ブロックは変わりません。
 
+### 診断トレース
+
+[`options.diagnostics`](configuration.md#diagnostic-trace)を有効にすると、`/justice-status`の末尾に`trace`で始まる行が追加されます。これは過去の観測記録です。認可、現在の状態、完了判定、Providerへ届いた証拠のいずれでもありません。次はSessionが別のWorktreeへ移動した後を想定した合成例です。
+
+```text
+trace: past events of this session, not current state. sharing=PROCESS events=4 dropped=0
+trace.instance: 1111111111111111 loc=OTHER_1 started=2026-12-26T10:00:00Z ended=NOT_OBSERVED context=REGISTERED
+trace.instance: 2222222222222222 loc=HERE started=2026-12-26T10:05:00Z ended=NOT_OBSERVED context=REGISTERED instanceUnattributed=NONE
+trace.1: 2026-12-26T10:01:00Z 1111111111111111 OTHER_1 DAILY ON epoch=1 baseline=OK
+trace.2: 2026-12-26T10:02:00Z 1111111111111111 OTHER_1 S4 ON
+trace.3: 2026-12-26T10:05:00Z 1111111111111111 OTHER_1 MOVED AWAY to=HERE
+trace.4: 2026-12-26T10:06:00Z 2222222222222222 HERE CONTEXT ADDED daily=OFF:NO_EPOCH_IN_THIS_INSTANCE s4=OFF:NO_RECORD_IN_THIS_INSTANCE routing=OFF:NO_RECORD_IN_THIS_INSTANCE
+```
+
+このほかに`trace.process`、`trace.coverage`、`trace.note`、`trace.location`の行が出力されます。
+
+| 行 | 意味 |
+| --- | --- |
+| `trace` | このSessionで保持しているイベント数と、破棄した古いイベント数。`sharing=INSTANCE_ONLY`はこのInstanceの記録だけを参照できることを示します。 |
+| `trace.process` | Server Process内の全Sessionに関する値。記録開始時刻、追い出されたSession数、記録失敗数です。 |
+| `trace.instance` | 表示するイベントに関係するInstance。Locationのラベル、開始時刻、観測できた場合の終了時刻、Session State ContextのHook登録状況です。`instanceUnattributed`はこのInstanceでSessionに帰属できなかった観測数です。 |
+| `trace.N` | 到着順の1イベント。時刻、Instance、記録したLocation、イベントです。`count=`は繰り返しを示します。 |
+| `trace.coverage` | 観測しない項目。起動、Native Tool以外でのWorktree作成、Providerへの到達、LLMの振る舞い、Native実行です。 |
+
+- `HERE`や`OTHER_1`は記録した場所のラベルであり、Sessionの現在地ではありません。観測した移動を示すのは`MOVED`行だけです。
+- イベントがないことは、何も起きなかった証拠になりません。
+- `CONTEXT ADDED`は要求にブロックを追加したことだけを示します。Providerへ届いたことや、Agentが従ったことは示しません。
+- 記録はOpenCode Server Processのメモリ上にあり、最大32 Session、Sessionごとに40イベントです。ディスクには保存しません。TUIを終了しても残る場合があり、Serverを再起動すると消えます。
+- 設定をOFFにすると、そのInstanceでは記録と表示を停止しますが、過去の記録は消去しません。再びONにしても状態は復元しません。
+- 事後診断で分かるのは、その時点で記録された内容だけです。記録していない出来事は後から再構成できません。
+
 ## S4 guidance
 
 [モデル設定](configuration.md#s4-model-configuration)を用意するかModel ManagerでDraftを作ります。対象Sessionで/justice-s4-on、/justice-s4-statusを実行し、親Agentに該当する名前付きRequestを参照するよう指示します。Request名は利用者定義です。SuperpowersのSkillを変更せずImplementer・Reviewerに別Requestを利用できます。
