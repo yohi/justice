@@ -721,6 +721,18 @@ describe("S4 Routing ON notice in context guidance", () => {
     return controller.contextGuidance("parent");
   };
 
+  it("states in the notice alone that an owner OFF statement wins and that an earlier ON is not proof", async () => {
+    const notice = ((await controllerWith("G", {})) ?? "").slice("G\n\n".length);
+    expect(notice.startsWith(NOTICE_HEAD)).toBe(true);
+    expect(notice).toContain(
+      "An owner statement that Routing is OFF or must not be used wins over this notice: then do not omit `model` or add the marker for Routing.",
+    );
+    expect(notice).toContain("An ON line seen only in earlier context is not proof that Routing is still ON.");
+    expect(notice).toContain("An explicit owner model instruction wins.");
+    expect(notice).toContain("whose Native Agent Model is NOT_CONFIGURED");
+    expect(notice).toContain("This does not prove that Routing was applied to a call.");
+  });
+
   it("keeps the guidance and omits the notice when the Routing state cannot be read or applied", async () => {
     const broken = Object.freeze({
       ...createS4SubagentRoutingSessions(),

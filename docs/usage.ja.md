@@ -245,7 +245,7 @@ Routingは独立した同意設定で、すべてのSessionで既定はOFFです
 - `/justice-s4-routing-off` — 無効化します。
 - `/justice-s4-routing-status` — 有効化状態とmarkerの書式を表示します。
 
-利用するには、S4を有効化してRoutingをONにします。両方がONの間は、リクエストごとに渡されるS4 GuidanceがRoutingのONを親Agentに知らせるため、利用者が伝える必要はありません。Guidanceの上限8,192文字を超える場合、この通知は省略されます。その場合は利用者がAgentに伝えてください。通知は同意設定がONであることだけを示し、呼び出しにRoutingが適用された証明ではありません。Agentは `model` を指定せずに `subagent` を呼び、`description` を `[justice:<Request ID>]` と半角スペース1つで始めます。JusticeがS4候補のモデルを補完し、markerを取り除きます。
+利用するには、S4を有効化してRoutingをONにします。両方がONの間は、リクエストごとに渡されるS4 GuidanceがRoutingのONを親Agentに知らせるため、利用者が伝える必要はありません。Guidanceの上限8,192文字を超える場合、この通知は省略されます。その場合は利用者がAgentに伝えてください。通知は同意設定がONであることだけを示し、呼び出しにRoutingが適用された証明ではありません。会話でRoutingを使わないよう伝えた場合、通知はその指示に従うようAgentに求めますが、Justiceは会話の内容を読まず、同意設定はONのままです。確実に停止するには `/justice-s4-routing-off` を実行してください。Agentは `model` を指定せずに `subagent` を呼び、`description` を `[justice:<Request ID>]` と半角スペース1つで始めます。JusticeがS4候補のモデルを補完し、markerを取り除きます。
 
 次のいずれかに当てはまる場合、Justiceは呼び出しをAgentが書いたまま変更しません。既存の子 `sessionID`、明示 `model`、Agentに設定されたモデル、markerの欠落・不正・未知、Agentの不一致、S4 Snapshotの利用不可、確認中の同意設定・S4有効化・Sessionの変化です。この場合の子のモデルはNative OpenCodeの選択に従い、Justiceは確認しません。
 

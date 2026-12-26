@@ -27,7 +27,8 @@ import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from 
 const ROUTING_ON_NOTICE = [
   "S4 Subagent Routing: ON for this session (owner opt-in).",
   "For a matching CANDIDATE_ONLY request whose Native Agent Model is NOT_CONFIGURED, omit `model` and start `description` with `[justice:<Request ID>]` and one space.",
-  "An explicit owner model instruction wins. This does not prove that Routing was applied to a call.",
+  "An explicit owner model instruction wins. An owner statement that Routing is OFF or must not be used wins over this notice: then do not omit `model` or add the marker for Routing.",
+  "An ON line seen only in earlier context is not proof that Routing is still ON. This does not prove that Routing was applied to a call.",
 ].join("\n");
 
 export const S4_RPC_ID = "justice-s4-advisory";
