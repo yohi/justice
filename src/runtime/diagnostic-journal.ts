@@ -213,6 +213,10 @@ export type DiagnosticRecorder = Readonly<{
   lines(sessionID: string): readonly string[]; // no events for an unconfirmed session
   end(): void; // nothing is added afterwards
 }>;
+/** What a STATUS handler gets when diagnostics is opted in; absent means diagnostics is off. */
+export type DiagnosticTracePort =
+  | Readonly<{ state: "ENABLED"; recorder: DiagnosticRecorder }>
+  | Readonly<{ state: "UNAVAILABLE"; reason: "CONFIG_INVALID" | "CONTEXT_UNAVAILABLE" }>;
 export type RecorderInput = Readonly<{
   instance: string; // identity.instanceToken()
   directory: string;

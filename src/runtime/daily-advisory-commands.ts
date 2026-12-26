@@ -45,6 +45,9 @@ import {
   type AdvisoryCommandName,
   type AdvisoryRpcResponse,
 } from "./advisory-rpc";
+import { formatTraceUnavailable } from "../core/diagnostic-trace/format";
+import type { DailyBaseline } from "../core/diagnostic-trace/events";
+import type { DiagnosticRecorder, DiagnosticTracePort } from "./diagnostic-journal";
 
 export { ADVISORY_COMMAND_NAMES } from "./advisory-rpc";
 
@@ -66,6 +69,8 @@ export type AdvisoryCommandDeps = Readonly<{
   identity?: ObservationIdentity;
   /** Delegation Map diagnostics getter; absent, throwing or undefined renders `delegation: UNKNOWN`. */
   delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined;
+  /** Display-only trace (`options.diagnostics`); absent keeps every output unchanged. */
+  diagnostics?: DiagnosticTracePort;
   log?: (level: "info" | "warn", message: string) => void;
 }>;
 
@@ -145,6 +150,19 @@ export function formatMovementBlock(m: MovementSnapshot): readonly string[] {
     `movement=${observed ? "OBSERVED" : "NOT_OBSERVED"} moveEvents=${m.events} toOtherLocation=${m.toOtherLocation} lastKnownLocation=${m.lastKnown} eventStream=${m.stream}${limit} observationGap=${observed ? "POSSIBLE" : "NOT_ESTABLISHED"} ${tail}`,
     observed ? MOVEMENT_NOTE_OBSERVED : MOVEMENT_NOTE_NONE,
   ];
+}
+
+const WORKTREE_CREATE_TOOL = "opencode_worktree_create";
+
+/** Reads only the tool name, the session and the status of an `execute.after` event. */
+function recordWorktreeCreate(recorder: DiagnosticRecorder, input: unknown): void {
+  if (typeof input !== "object" || input === null) return;
+  const { tool, sessionID, status } = input as Readonly<Record<string, unknown>>;
+  if (tool !== WORKTREE_CREATE_TOOL || typeof sessionID !== "string") return;
+  let code: "COMPLETED" | "FAILED" | "UNKNOWN" = "UNKNOWN";
+  if (status === "completed") code = "COMPLETED";
+  else if (status === "error") code = "FAILED";
+  recorder.record(sessionID, { kind: "WORKTREE_CREATE", code });
 }
 
 type Registration = Readonly<{ dispose: () => Promise<void> | void }>;
@@ -366,6 +384,23 @@ export async function registerAdvisoryService(
   const none: AdvisoryRegistration = { dispose: async (): Promise<void> => undefined };
 
   const { sessions, git } = deps;
+  /** Display-only notifications: they run after the existing operation and never affect it. */
+  const trace = (action: (recorder: DiagnosticRecorder) => void): void => {
+    try {
+      if (deps.diagnostics?.state === "ENABLED") action(deps.diagnostics.recorder);
+    } catch {
+      /* diagnostic only */
+    }
+  };
+  const traceLines = (sessionId: string): readonly string[] => {
+    try {
+      const port = deps.diagnostics;
+      if (port === undefined) return [];
+      return port.state === "ENABLED" ? port.recorder.lines(sessionId) : formatTraceUnavailable(port.reason);
+    } catch {
+      return ["trace: UNKNOWN"];
+    }
+  };
   /** Lines for the active epoch only; a failure degrades to UNKNOWN. */
   const movementBlock = (sessionId: string): readonly string[] => {
     try {
@@ -438,18 +473,28 @@ export async function registerAdvisoryService(
           );
         }
       }
+      const baselineCode = baselineConfirmed
+        ? "OK"
+        : baselineFailureReason(sessions.snapshot(sessionId)?.baseline ?? baseline);
       const onLines = [
         "Justice Daily Advisory: ON for this session. Advisory only; not Strict Assurance.",
         "Changes made before ON are not attributed.",
         baselineConfirmed
           ? "baseline=OK"
-          : `baseline=UNAVAILABLE (reason=${baselineFailureReason(sessions.snapshot(sessionId)?.baseline ?? baseline)}; attribution will be UNKNOWN)`,
+          : `baseline=UNAVAILABLE (reason=${baselineCode}; attribution will be UNKNOWN)`,
       ];
       onLines.push(safeObservationLine(sessionId, activated?.epoch ?? null));
+      if (activated !== null) {
+        // The recorder replaces an unlisted reason with UNKNOWN_REASON.
+        const epoch = activated.epoch;
+        const traced = baselineCode as DailyBaseline;
+        trace((recorder) => recorder.record(sessionId, { kind: "DAILY", code: "ON", epoch, baseline: traced }));
+      }
       return onLines.join("\n");
     },
     "justice-off": async (sessionId) => {
       sessions.turnOff(sessionId);
+      trace((recorder) => recorder.record(sessionId, { kind: "DAILY", code: "OFF_EXPLICIT" }));
       return "Justice Daily Advisory: OFF for this session. Advisory only; not Strict Assurance.";
     },
     "justice-status": async (sessionId) => {
@@ -487,7 +532,14 @@ export async function registerAdvisoryService(
       } catch {
         delegationBlock = ["delegation: UNKNOWN"];
       }
-      return [...statusLines, obsLine, ...block, ...movementBlock(sessionId), ...delegationBlock].join("\n");
+      return [
+        ...statusLines,
+        obsLine,
+        ...block,
+        ...movementBlock(sessionId),
+        ...delegationBlock,
+        ...traceLines(sessionId),
+      ].join("\n");
     },
     "justice-report": async (sessionId) => {
       const initialSnapshot = sessions.snapshot(sessionId);
@@ -535,6 +587,7 @@ export async function registerAdvisoryService(
   );
 
   const execute: RpcHandler = async (raw): Promise<AdvisoryRpcResponse> => {
+    let currentOn: (() => void) | undefined;
     try {
       const request = parseAdvisoryRpcRequest(raw);
       if (request === null) return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
@@ -554,9 +607,18 @@ export async function registerAdvisoryService(
         if (requestOrder < activeOrder) return { outcome: "OK", text: ADVISORY_SUPERSEDED_TEXT };
         generations.set(request.sessionID, requestOrder);
       }
+      if (request.command === "justice-on" && requestOrder !== undefined) {
+        currentOn = (): void => {
+          if (!isCurrent(request.sessionID, requestOrder)) return;
+          trace((recorder) =>
+            recorder.record(request.sessionID, { kind: "DAILY", code: "ON_FAILED", reason: "INTERNAL_ERROR" }),
+          );
+        };
+      }
       const text = await handler(request.sessionID, requestOrder ?? 0);
       return { outcome: "OK", text: text ?? ADVISORY_SUPERSEDED_TEXT };
     } catch {
+      currentOn?.();
       return { outcome: "UNAVAILABLE", text: ADVISORY_UNAVAILABLE_TEXT };
     }
   };
@@ -583,6 +645,7 @@ export async function registerAdvisoryService(
           } catch {
             /* fail-open */
           }
+          if (phase === "AFTER") trace((recorder) => recordWorktreeCreate(recorder, input));
         }),
       );
     } catch {
@@ -640,6 +703,7 @@ export async function registerAdvisoryService(
   const stopMoveObservation = (): void => {
     if (!moveSubscribed) return;
     moveSubscribed = false;
+    trace((recorder) => recorder.setMoves("ENDED"));
     try {
       sessions.setMoveObservation("ENDED");
     } catch {
@@ -660,9 +724,13 @@ export async function registerAdvisoryService(
         const iterable = stream as AsyncIterable<unknown>;
         sessions.setMoveObservation("ACTIVE");
         moveSubscribed = true;
+        trace((recorder) => recorder.setMoves("ACTIVE"));
         void (async (): Promise<void> => {
           try {
-            for await (const ev of iterable) sessions.observeMoved(ev);
+            for await (const ev of iterable) {
+              sessions.observeMoved(ev);
+              trace((recorder) => recorder.moved(ev));
+            }
           } catch {
             /* iteration failure is treated as stream end */
           } finally {
