@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## [6.18.0](https://github.com/yohi/justice/compare/v6.17.0...v6.18.0) (2026-12-27)
+
+
+### Features
+
+* support Justice continuity across verified worktree moves ([7fc61b6](https://github.com/yohi/justice/commit/7fc61b696935bb7f6c3e0dc1917cb448dac3f321))
+* Worktree 移動の判定と再有効化の制御を追加 ([4735c76](https://github.com/yohi/justice/commit/4735c769bb13e544410e8d5fc6f9748e96823ca4))
+* Worktree 移動後の自動再有効化を opt-in で配線 ([016aff7](https://github.com/yohi/justice/commit/016aff765b30283f31eac46a25e21adaa9719142))
+* 既存の ON 処理に自動再有効化の入口を追加 ([2661faa](https://github.com/yohi/justice/commit/2661faae98ce969f96b0f5ca64cb6be95cd44ffa))
+* 移動後の再有効化に使う Owner 意思の台帳を追加 ([d46ec34](https://github.com/yohi/justice/commit/d46ec34cb630d2af1f4cfca5aac9628ed2510c5e))
+* 診断トレースに再有効化の固定語彙を追加 ([0eaddbb](https://github.com/yohi/justice/commit/0eaddbb913efa873914dc01132bef36749f5d1a1))
+
+
+### Bug Fixes
+
+* 別の場所の OFF を読取り後にも反映し、失効した許可を復活させない ([0d11afc](https://github.com/yohi/justice/commit/0d11afc7ff11cfa76add799ae46978054c28083f))
+* 失効した再有効化の Session 読取りを診断へ渡さない ([3350002](https://github.com/yohi/justice/commit/3350002ad5b35eb1b97e7eaec1fe580eabb37c0c)), closes [#491](https://github.com/yohi/justice/issues/491)
+* 登録中に終了した追従フックを解除する ([64790e3](https://github.com/yohi/justice/commit/64790e356b663e5f0eaab462b8ebd271a5680e7f))
+
 ## [6.17.0](https://github.com/yohi/justice/compare/v6.16.0...v6.17.0) (2026-12-26)
 
 
