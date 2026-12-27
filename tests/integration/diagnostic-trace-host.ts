@@ -36,6 +36,8 @@ export type World = {
   read?: (sessionID: string) => Promise<unknown>;
   /** Replaces the Host's agent list when set. */
   agents?: () => Promise<void>;
+  /** `session.moved` is never delivered. */
+  silentMoves?: boolean;
 };
 
 let worlds = 0;
@@ -54,6 +56,7 @@ export function world(projectID = "project"): World {
 export async function move(w: World, directory: string, projectID = "project"): Promise<void> {
   w.sessions.set(w.root, { id: w.root, projectID, location: { directory } });
   const seq = ++w.seq;
+  if (w.silentMoves === true) return;
   await publishMoved(w, {
     id: `evt_${seq}`,
     created: Date.now(),
@@ -102,6 +105,8 @@ export type InstanceSetup = Readonly<{
   projectID?: string | undefined;
   workspaceID?: string;
   options?: Record<string, unknown>;
+  /** Publishes `project.directory` / `canonical` and verifies the root (follow session move). */
+  canonical?: string;
 }>;
 
 export async function instance(w: World, setup: InstanceSetup = {}) {
@@ -115,7 +120,10 @@ export async function instance(w: World, setup: InstanceSetup = {}) {
   const context = {
     location: {
       directory,
-      project: { id: projectID },
+      project: {
+        id: projectID,
+        ...(setup.canonical === undefined ? {} : { directory, canonical: setup.canonical }),
+      },
       ...(setup.workspaceID === undefined ? {} : { workspaceID: setup.workspaceID }),
     },
     options: { s4, sessionState: { enabled: true }, ...setup.options },
@@ -170,6 +178,9 @@ export async function instance(w: World, setup: InstanceSetup = {}) {
       }) as unknown as JusticeV2AdapterPort,
     createDailyRuntime: async () => ({ state: "OFF", reason: "NOT_OPTED_IN" }),
     s4ConfigReadPort: { read: async () => ({ kind: "absent" }) } as never,
+    ...(setup.canonical === undefined
+      ? {}
+      : { verifyProjectRoot: async () => ({ ok: true as const, root: directory, kind: "MAIN" as const }) }),
   }).setup(context as never);
 
   const send = async (command: string, sessionID = w.root): Promise<string> => {
@@ -183,6 +194,19 @@ export async function instance(w: World, setup: InstanceSetup = {}) {
     tools,
     send,
     status: (sessionID?: string) => send("justice-status", sessionID),
+    /** Runs the context hooks and returns every system part they added. */
+    system: async (sessionID = w.root): Promise<string[]> => {
+      const system: Part[] = [];
+      for (const hook of contextHooks) await hook({ sessionID, system, tools: { subagent: {} } });
+      return system.map((part) => part.text);
+    },
+    /** Runs a `subagent` call through the `execute.before` hooks and returns its (mutated) input. */
+    subagent: async (sessionID = w.root): Promise<Record<string, unknown>> => {
+      const input: Record<string, unknown> = { agent: "worker", description: "[justice:default] review it" };
+      for (const [name, hook] of toolHooks)
+        if (name === "execute.before") await hook({ sessionID, tool: "subagent", id: "call_1", input });
+      return input;
+    },
     /** Runs the context hooks and returns the Session State block, if one was added. */
     request: async (sessionID = w.root): Promise<string | undefined> => {
       const system: Part[] = [];
