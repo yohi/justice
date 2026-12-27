@@ -227,9 +227,26 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 
 `missedOperations=NOT_DETERMINED`は常に表示されます。何を、どれだけ、どの期間観測できなかったかをJusticeは判断しません。EpochとBaselineは変更しません。途切れのない記録が必要な場合は、先にWorktreeへ移動してから`/justice-run`を実行するか、`/justice-on`で新しいEpochを開始してください。
 
+### Session移動への追従
+
+[`options.followSessionMove`](configuration.md#follow-session-move)を有効にすると、Sessionが同じRepositoryの別のWorktreeへ移動したとき、ONにしていた機能を移動先の最初の要求より前に再び有効にします。
+
+| 引き継ぐ | 引き継がない |
+| --- | --- |
+| このSessionで**利用者が**ONにしたDaily Advisory、S4 Advisory、S4 Subagent Routing | 最後にOFFにした機能、一度もONにしていない機能。`/justice-run`がONにするのはDailyとS4だけなので、Routingは`/justice-s4-routing-on`を実行した場合だけ引き継ぎます |
+| A→B→Cの移動と、元の場所への復帰 | 別のSession（子Sessionやforkを含む）、別のProjectやclone、Workspace |
+| 利用者の意思だけ | Epoch、Baseline、Snapshot、観測内容。Dailyは移動先のHEADで`epoch=1`から始まり、S4は移動先の設定を読みます |
+
+- 移動先で自分がONまたはOFFにした機能は、そのまま変えません。
+- ある場所で行ったOFFは、別の場所に残っている以前のONも止めます（`OFF_BY_OWNER_ELSEWHERE`）。これはJusticeがそのOFFを覚えている間だけです。24時間の無操作、128 Sessionの超過、別cloneでのONがあると、破棄されていないInstanceは以前のONを保持し続ける可能性があります。
+- 待つのは最大5秒です。間に合わなかった機能はその場所ではOFFのままで、後から有効になることはありません。`/justice-on`、`/justice-s4-on`、`/justice-s4-routing-on`を実行し直してください。機能の起動に失敗した場合（S4設定の不正など）、Server再起動後、同じ場所でPluginが作り直された場合も同じです。
+- `/justice-status`には`followSessionMove=ENABLED`または`UNAVAILABLE (CONFIG_INVALID | CONTEXT_UNAVAILABLE | ROOT_UNVERIFIED | SHARING_UNAVAILABLE | HOOK_FAILED)`が表示されます。`ENABLED`は各機能の状態ではありません。状態はDaily、S4、RoutingのSTATUS行で確認してください。
+- [診断トレース](#診断トレース)が有効なら、`FOLLOW`行で判定内容を確認できます。`FOLLOW ARRIVED daily=… s4=… routing=…`（`REACTIVATE`は再有効化を試行、`LOCAL_STATE`はこの場所で操作済み、`OWNER_OFF`、`NOT_PERMITTED`）、`FOLLOW WAIT_LIMIT`（5秒を超過）、`FOLLOW REFUSED reason=…`（`OTHER_REPOSITORY`、`ROOT_UNVERIFIED`、`SUPERSEDED`）です。各機能の成否は、通常の`DAILY ON`、`S4 ON`、`S4 ON_FAILED`、`ROUTING ON`行に表示されます。
+- 再び有効になっても、AgentがGuidanceに従うこと、Routingが適用されること、Providerに届くことは保証しません。
+
 ### Agentへの状態表示
 
-[`options.sessionState`](configuration.md#session-state-context)を有効にすると、Root Sessionの要求ごとに、現在のLocationでのDaily Advisory、S4 Advisory、S4 Subagent Routingの状態を示す短いブロックが付きます。状態と理由コードは`/justice-status`、`/justice-s4-status`、`/justice-s4-routing-status`と同じです。移動後は移動先の状態を示すため、通常は`NO_EPOCH_IN_THIS_INSTANCE`または`NO_RECORD_IN_THIS_INSTANCE`付きのOFFになります。
+[`options.sessionState`](configuration.md#session-state-context)を有効にすると、Root Sessionの要求ごとに、現在のLocationでのDaily Advisory、S4 Advisory、S4 Subagent Routingの状態を示す短いブロックが付きます。状態と理由コードは`/justice-status`、`/justice-s4-status`、`/justice-s4-routing-status`と同じです。移動後は移動先の状態を示すため、[Session移動への追従](#session移動への追従)で再び有効になった場合を除き、通常は`NO_EPOCH_IN_THIS_INSTANCE`または`NO_RECORD_IN_THIS_INSTANCE`付きのOFFになります。
 
 - ONでない機能がTaskに必要な場合、ブロックはAgentに、対応するコマンドを一度だけ伝えるよう求めます。実行するのは利用者だけで、自動では有効になりません。Agentがこの文面に従うことは保証できません。
 - 明示的にOFFにした機能と、記録の喪失が分かっている機能（`OFF_HISTORY_UNAVAILABLE`、`HISTORY_UNAVAILABLE`）のコマンドは案内しません。対象は、このInstanceがまだ観測できる記録に限られます。別のLocationで行ったOFFは確認できません。また、一度もONにせずに行ったDailyのOFFは、記録が失われると記録なしと区別できません。

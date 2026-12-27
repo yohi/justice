@@ -12,6 +12,10 @@ State is per location. After a Session moves to another Worktree, check `record=
 
 To look back at what an instance observed, for example after a move, enable the [diagnostic trace](usage.md#diagnostic-trace) before the work starts; it cannot record the past.
 
+## Follow session move
+
+[Follow session move](usage.md#follow-session-move) relies on Host behaviour that is not a public contract: a context hook is awaited before the request is sent, the destination waits for plugin setup, and `session.get` inside that hook returns the new location. Check these three again (gates G-01 to G-03 of the [design](superpowers/specs/2026-12-27-session-move-continuity-design.md)) whenever the OpenCode version changes. If they no longer hold, features stay OFF after a move and the ON commands work as before.
+
 ## Daily Git baseline
 
 | Reason | Meaning / action |

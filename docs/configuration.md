@@ -221,6 +221,28 @@ This option tells the parent agent the current Daily Advisory, S4 Advisory and S
 
 See [usage](usage.md#session-state-for-the-agent) for how to read it.
 
+## Follow session move
+
+This option turns the features you had ON back on after the session moves to another Worktree of the same repository. It is default OFF.
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@yohi/justice",
+    "options": {
+      "followSessionMove": { "enabled": true }
+    }
+  }]
+}
+```
+
+- `enabled` is a required boolean. An absent option or `false` changes nothing. An unknown key or another type disables the feature and `/justice-status` shows `followSessionMove=UNAVAILABLE (CONFIG_INVALID)`.
+- **The option alone turns nothing on.** Only features you turned ON yourself follow, and only when the option is enabled both where you turned them on and where the session arrives. A destination with its own `.opencode` configuration needs the option there too.
+- The option is read once at plugin registration. Restart the Host to apply a change.
+- Nothing is saved to disk. A server restart drops every permission.
+
+See [usage](usage.md#follow-session-move) for what follows and what to do when it does not.
+
 ## Diagnostic trace
 
 This option appends a short history of past observations to `/justice-status`, so you can look back after, for example, a Session moved to another Worktree. It is default OFF, independent of every other option, and never turns anything on.
