@@ -73,7 +73,7 @@ export type EpochSnapshot = Readonly<{
 
 /** Diagnostic-only transition record (design §4.2); never read by product decisions. */
 export type TransitionRecord = Readonly<{
-  kind: "ON" | "OFF_EXPLICIT";
+  kind: "ON" | "OFF_EXPLICIT" | "OFF_BY_OWNER_ELSEWHERE";
   epoch: number | null;
   at: string;
 }>;
@@ -111,7 +111,8 @@ export interface AdvisorySessions {
     reason?: GitUnavailableReason,
     diagnostics?: unknown,
   ): void;
-  turnOff(sessionId: string): void;
+  /** `by`: the owner turned it off at another location (follow session move). */
+  turnOff(sessionId: string, by?: "OWNER_ELSEWHERE"): void;
   /** Diagnostic view of ON/OFF continuity. Never throws; returns a frozen snapshot. */
   continuity(sessionId: string): ContinuitySnapshot;
   observe(input: unknown, phase: "BEFORE" | "AFTER"): void;
@@ -734,10 +735,10 @@ export function createAdvisorySessions(
       state.baseline = Object.freeze(unavailableBaseline(reason, diagnostics));
     },
 
-    turnOff(sessionId: string): void {
+    turnOff(sessionId: string, by?: "OWNER_ELSEWHERE"): void {
       const epoch = states.get(sessionId)?.epoch ?? epochCounters.get(sessionId) ?? null;
       states.delete(sessionId);
-      recordTransition(sessionId, "OFF_EXPLICIT", epoch);
+      recordTransition(sessionId, by === undefined ? "OFF_EXPLICIT" : "OFF_BY_OWNER_ELSEWHERE", epoch);
     },
 
     continuity(sessionId: string): ContinuitySnapshot {

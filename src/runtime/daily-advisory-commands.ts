@@ -48,6 +48,7 @@ import {
 import { formatTraceUnavailable } from "../core/diagnostic-trace/format";
 import type { DailyBaseline } from "../core/diagnostic-trace/events";
 import type { DiagnosticRecorder, DiagnosticTracePort } from "./diagnostic-journal";
+import type { FollowOutcome, FollowOwner, FollowRun, FollowTarget } from "./follow-session-move";
 
 export { ADVISORY_COMMAND_NAMES } from "./advisory-rpc";
 
@@ -61,7 +62,9 @@ export type AdvisoryCommandDeps = Readonly<{
   /** The Server plugin's own location directory; RPC requests for any other directory are rejected. */
   directory: string;
   /** True only if the Host knows this session (within this plugin's location). */
-  sessionExists: (sessionId: string) => Promise<boolean>;
+  sessionExists: (sessionId: string, seen?: (session: unknown) => void) => Promise<boolean>;
+  /** Follow session move: owner operations are reported to it. Absent keeps every output unchanged. */
+  follow?: Readonly<{ owner: FollowOwner; statusLine(): string | undefined }>;
   version: string;
   reviewSummary: (sessionId: string, view: ReviewSummaryView) => Promise<string>;
   strictState: AdvisoryStrictState;
@@ -76,7 +79,7 @@ export type AdvisoryCommandDeps = Readonly<{
 
 /** Allowlist for the `continuity=` diagnostic line (design §6.1). */
 export const CONTINUITY_LINE_PATTERN =
-  /^continuity=(ACTIVE|ACTIVE_BASELINE_UNAVAILABLE|OFF_EXPLICIT_IN_THIS_INSTANCE|OFF_HISTORY_UNAVAILABLE|NO_EPOCH_IN_THIS_INSTANCE|UNKNOWN)( [a-zA-Z]+=(\d+|NONE|UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))*$/;
+  /^continuity=(ACTIVE|ACTIVE_BASELINE_UNAVAILABLE|OFF_EXPLICIT_IN_THIS_INSTANCE|OFF_BY_OWNER_ELSEWHERE|OFF_HISTORY_UNAVAILABLE|NO_EPOCH_IN_THIS_INSTANCE|UNKNOWN)( [a-zA-Z]+=(\d+|NONE|UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))*$/;
 
 const NO_EPOCH_NOTE =
   "No epoch was issued for this session in this instance. Earlier ON or OFF in another instance or location, or a lost OFF record, cannot be seen here; this is not evidence that ON never happened, nor of a restart or location change.";
@@ -87,11 +90,14 @@ const ISO_OR_UNKNOWN = /^(UNKNOWN|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/;
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isTime = (v: unknown): v is string => typeof v === "string" && ISO_OR_UNKNOWN.test(v);
 
-type OffContinuityCode = "OFF_EXPLICIT_IN_THIS_INSTANCE" | "OFF_HISTORY_UNAVAILABLE" | "NO_EPOCH_IN_THIS_INSTANCE";
+type OffContinuityCode = "OFF_EXPLICIT_IN_THIS_INSTANCE" | "OFF_BY_OWNER_ELSEWHERE" | "OFF_HISTORY_UNAVAILABLE" | "NO_EPOCH_IN_THIS_INSTANCE";
 
 /** The `continuity=` code of a session without an active epoch. */
 function offContinuityCode(c: ContinuitySnapshot): OffContinuityCode {
-  if (c.last !== null && c.last.kind === "OFF_EXPLICIT" && c.last.epoch === c.lastEpoch) return "OFF_EXPLICIT_IN_THIS_INSTANCE";
+  if (c.last !== null && c.last.epoch === c.lastEpoch) {
+    if (c.last.kind === "OFF_EXPLICIT") return "OFF_EXPLICIT_IN_THIS_INSTANCE";
+    if (c.last.kind === "OFF_BY_OWNER_ELSEWHERE") return "OFF_BY_OWNER_ELSEWHERE";
+  }
   return c.lastEpoch === null ? "NO_EPOCH_IN_THIS_INSTANCE" : "OFF_HISTORY_UNAVAILABLE";
 }
 
@@ -113,8 +119,8 @@ export function formatContinuityBlock(inst: InstanceIdentity, c: ContinuitySnaps
     const onAt = last !== null && last.kind === "ON" && last.epoch === c.active.epoch ? last.at : "UNKNOWN";
     const code = c.active.baselineReady ? "ACTIVE" : "ACTIVE_BASELINE_UNAVAILABLE";
     line = `continuity=${code} ${head} onAt=${onAt} lastEpoch=${lastEpochText} ${tail}`;
-  } else if (last !== null && offContinuityCode(c) === "OFF_EXPLICIT_IN_THIS_INSTANCE") {
-    line = `continuity=OFF_EXPLICIT_IN_THIS_INSTANCE ${head} offAt=${last.at} lastEpoch=${lastEpochText} ${tail}`;
+  } else if (last !== null && ["OFF_EXPLICIT_IN_THIS_INSTANCE", "OFF_BY_OWNER_ELSEWHERE"].includes(offContinuityCode(c))) {
+    line = `continuity=${offContinuityCode(c)} ${head} offAt=${last.at} lastEpoch=${lastEpochText} ${tail}`;
   } else if (c.lastEpoch !== null) {
     line = `continuity=OFF_HISTORY_UNAVAILABLE ${head} lastEpoch=${lastEpochText} priorState=UNKNOWN ${tail}`;
     extra = [
@@ -195,6 +201,8 @@ export interface AdvisoryServiceContext {
 export type AdvisoryRegistration = Readonly<{
   /** Synchronous and read-only; the state STATUS would report. Absent when the RPC was not registered. */
   sessionState?: (sessionId: string) => FeatureState;
+  /** Automatic re-activation after a verified Session move; absent when the RPC was not registered. */
+  follow?: FollowTarget;
   dispose: () => Promise<void>;
 }>;
 
@@ -431,17 +439,39 @@ export async function registerAdvisoryService(
   // Request order is recorded at RPC arrival; only session-validated ON/OFF requests become active.
   const requestOrders = new Map<string, number>();
   const generations = new Map<string, number>();
-  const isCurrent = (sessionId: string, current: number): boolean => generations.get(sessionId) === current;
+  // Whether work in progress is still current is tracked apart from the order of owner operations:
+  // voiding work removes or replaces the token and never issues an operation number.
+  const activations = new Map<string, object>();
+  const working = new Map<string, object>(); // token of an ON that has not finished
+  const automatic = new Map<string, object>(); // token of an unfinished automatic activation
+  const isCurrent = (sessionId: string, token: object): boolean => activations.get(sessionId) === token;
+  /** Display-only and follow notifications never affect the operation they describe. */
+  const followed = <T>(action: (owner: FollowOwner) => T): T | undefined => {
+    try {
+      return deps.follow === undefined ? undefined : action(deps.follow.owner);
+    } catch {
+      return undefined;
+    }
+  };
+  const followLine = (): readonly string[] => {
+    try {
+      const line = deps.follow?.statusLine();
+      return line === undefined ? [] : [line];
+    } catch {
+      return [];
+    }
+  };
   const recordRequestOrder = (sessionId: string): number => {
     const next = (requestOrders.get(sessionId) ?? 0) + 1;
     requestOrders.set(sessionId, next);
     return next;
   };
 
-  const handlerTable: Readonly<
-    Record<CommandName, (sessionId: string, generation: number) => Promise<string | undefined>>
-  > = {
-    "justice-on": async (sessionId, token) => {
+  type Operation = Readonly<{ token: object; seen: unknown; established?: () => void }>;
+  type Handler = (sessionId: string, operation: Operation) => Promise<string | undefined>;
+
+  const handlerTable: Readonly<Record<CommandName, Handler>> = {
+    "justice-on": async (sessionId, { token, established }) => {
       const signal = AbortSignal.timeout(GIT_TIMEOUT_MS);
       const initialSnapshot: GitSnapshot = await git.snapshot(signal).catch(
         (): GitSnapshot => ({ state: "UNAVAILABLE" }),
@@ -451,6 +481,7 @@ export async function registerAdvisoryService(
         ? initialSnapshot
         : ({ state: "UNAVAILABLE" } as const);
       sessions.turnOn(sessionId, baseline);
+      established?.();
       let baselineConfirmed = false;
       const activated = sessions.snapshot(sessionId);
       if (baseline.state === "OK" && activated !== null) {
@@ -492,8 +523,9 @@ export async function registerAdvisoryService(
       }
       return onLines.join("\n");
     },
-    "justice-off": async (sessionId) => {
+    "justice-off": async (sessionId, { seen }) => {
       sessions.turnOff(sessionId);
+      followed((owner) => owner.off(sessionId, "daily", seen));
       trace((recorder) => recorder.record(sessionId, { kind: "DAILY", code: "OFF_EXPLICIT" }));
       return "Justice Daily Advisory: OFF for this session. Advisory only; not Strict Assurance.";
     },
@@ -538,6 +570,7 @@ export async function registerAdvisoryService(
         ...block,
         ...movementBlock(sessionId),
         ...delegationBlock,
+        ...followLine(),
         ...traceLines(sessionId),
       ].join("\n");
     },
@@ -577,17 +610,13 @@ export async function registerAdvisoryService(
     "justice-review-raw": async (sessionId) => deps.reviewSummary(sessionId, "raw"),
   };
 
-  const handlers: ReadonlyMap<
-    CommandName,
-    (sessionId: string, generation: number) => Promise<string | undefined>
-  > = new Map(
-    Object.entries(handlerTable) as Array<
-      [CommandName, (sessionId: string, generation: number) => Promise<string | undefined>]
-    >,
+  const handlers: ReadonlyMap<CommandName, Handler> = new Map(
+    Object.entries(handlerTable) as Array<[CommandName, Handler]>,
   );
 
   const execute: RpcHandler = async (raw): Promise<AdvisoryRpcResponse> => {
     let currentOn: (() => void) | undefined;
+    let unreadOff: (() => void) | undefined;
     try {
       const request = parseAdvisoryRpcRequest(raw);
       if (request === null) return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
@@ -598,30 +627,134 @@ export async function registerAdvisoryService(
         request.command === "justice-on" || request.command === "justice-off"
           ? recordRequestOrder(request.sessionID)
           : undefined;
-      if (!(await deps.sessionExists(request.sessionID)))
+      let seen: unknown;
+      // An OFF that cannot be accepted here still withdraws the permission to follow, unless a later
+      // operation already won over it.
+      if (request.command === "justice-off" && requestOrder !== undefined) {
+        unreadOff = (): void => {
+          if (requestOrder < (generations.get(request.sessionID) ?? 0)) return;
+          followed((owner) => owner.off(request.sessionID, "daily", seen));
+        };
+      }
+      const exists = await deps.sessionExists(request.sessionID, (session) => {
+        seen = session;
+      });
+      if (!exists) {
+        unreadOff?.();
         return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      }
+      unreadOff = undefined;
       const handler = handlers.get(request.command);
       if (handler === undefined) return { outcome: "REJECTED", text: ADVISORY_REJECTED_TEXT };
+      let operation: Operation = { token: {}, seen };
       if (requestOrder !== undefined) {
         const activeOrder = generations.get(request.sessionID) ?? 0;
         if (requestOrder < activeOrder) return { outcome: "OK", text: ADVISORY_SUPERSEDED_TEXT };
         generations.set(request.sessionID, requestOrder);
+        activations.set(request.sessionID, operation.token);
       }
+      if (request.command === "justice-status" || request.command === "justice-report")
+        followed((owner) => owner.reflect(request.sessionID));
       if (request.command === "justice-on" && requestOrder !== undefined) {
+        working.set(request.sessionID, operation.token);
+        const handle = followed((owner) => owner.on(request.sessionID, "daily", seen));
+        operation = {
+          ...operation,
+          established: (): void => followed(() => handle?.established()),
+        };
+        const { token } = operation;
         currentOn = (): void => {
-          if (!isCurrent(request.sessionID, requestOrder)) return;
+          if (!isCurrent(request.sessionID, token)) return;
           trace((recorder) =>
             recorder.record(request.sessionID, { kind: "DAILY", code: "ON_FAILED", reason: "INTERNAL_ERROR" }),
           );
         };
       }
-      const text = await handler(request.sessionID, requestOrder ?? 0);
-      return { outcome: "OK", text: text ?? ADVISORY_SUPERSEDED_TEXT };
+      try {
+        const text = await handler(request.sessionID, operation);
+        return { outcome: "OK", text: text ?? ADVISORY_SUPERSEDED_TEXT };
+      } finally {
+        if (working.get(request.sessionID) === operation.token) working.delete(request.sessionID);
+      }
     } catch {
+      unreadOff?.();
       currentOn?.();
       return { outcome: "UNAVAILABLE", text: ADVISORY_UNAVAILABLE_TEXT };
     }
   };
+
+  /** Design §9.1: unlike an owner ON, the baseline is confirmed before the epoch exists. */
+  const activateFollow = async (sessionId: string, run: FollowRun): Promise<FollowOutcome> => {
+    // Operation number 0: handled here, and lower than any owner number, pending or later.
+    generations.set(sessionId, 0);
+    const token = {};
+    activations.set(sessionId, token);
+    working.set(sessionId, token);
+    automatic.set(sessionId, token);
+    const valid = (): boolean => !disposed && isCurrent(sessionId, token) && run.holds();
+    const settle = (): FollowOutcome => {
+      if (working.get(sessionId) === token) working.delete(sessionId);
+      if (automatic.get(sessionId) === token) automatic.delete(sessionId);
+      return "SETTLED";
+    };
+    const read = (): Promise<GitSnapshot> =>
+      git.snapshot(run.signal).catch((): GitSnapshot => ({ state: "UNAVAILABLE" }));
+    try {
+      const first = await read();
+      if (!valid()) return "DISCARDED";
+      let baseline: GitSnapshot = isGitSnapshot(first) ? first : { state: "UNAVAILABLE" };
+      if (baseline.state === "OK") {
+        const second = await read();
+        if (!valid()) return "DISCARDED";
+        if (!isGitSnapshot(second) || !sameGitSnapshot(baseline, second)) {
+          const failed = isGitSnapshot(second) && second.state === "UNAVAILABLE" ? second : undefined;
+          baseline = {
+            state: "UNAVAILABLE",
+            reason: failed === undefined ? "SNAPSHOT_UNSTABLE" : failed.reason,
+            diagnostics: failed?.diagnostics,
+          } as GitSnapshot;
+        }
+      }
+      const confirmed = await run.confirm();
+      if (!valid() || !confirmed) return "DISCARDED";
+      // Synchronous from here: no epoch is ever visible before its baseline is decided.
+      sessions.turnOn(sessionId, baseline);
+      const epoch = sessions.snapshot(sessionId)?.epoch;
+      if (epoch !== undefined) {
+        const code = (baseline.state === "OK" ? "OK" : baselineFailureReason(baseline)) as DailyBaseline;
+        trace((recorder) => recorder.record(sessionId, { kind: "DAILY", code: "ON", epoch, baseline: code }));
+      }
+      return settle();
+    } catch {
+      if (!valid()) return "DISCARDED";
+      trace((recorder) =>
+        recorder.record(sessionId, { kind: "DAILY", code: "ON_FAILED", reason: "INTERNAL_ERROR" }),
+      );
+      return settle();
+    }
+  };
+
+  const followTarget: FollowTarget = Object.freeze({
+    handled: (sessionId: string): boolean => generations.has(sessionId),
+    activate: async (sessionId: string, run: FollowRun): Promise<FollowOutcome> =>
+      disposed ? "DISCARDED" : activateFollow(sessionId, run),
+    abandon(sessionId: string): void {
+      const token = automatic.get(sessionId);
+      automatic.delete(sessionId);
+      if (token === undefined || !isCurrent(sessionId, token)) return;
+      activations.delete(sessionId);
+      working.delete(sessionId);
+    },
+    retire(sessionId: string): void {
+      const token = activations.get(sessionId);
+      const busy = token !== undefined && working.get(sessionId) === token;
+      if (!busy && !sessions.isOn(sessionId)) return;
+      activations.delete(sessionId);
+      working.delete(sessionId);
+      sessions.turnOff(sessionId, "OWNER_ELSEWHERE");
+      trace((recorder) => recorder.record(sessionId, { kind: "DAILY", code: "OFF_BY_OWNER_ELSEWHERE" }));
+    },
+  });
 
   const registrations: Registration[] = [];
   try {
@@ -745,6 +878,7 @@ export async function registerAdvisoryService(
 
   let disposed = false;
   return {
+    follow: followTarget,
     sessionState: (sessionId: string): FeatureState => {
       if (disposed) return { state: "UNAVAILABLE", reason: "DISPOSED" };
       const active = activeState(sessions, sessionId);

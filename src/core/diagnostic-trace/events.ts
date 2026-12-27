@@ -120,11 +120,11 @@ export type FollowTraceEvent =
 
 export type TraceEvent =
   | FollowTraceEvent
-  | Readonly<{ kind: "DAILY" | "S4" | "ROUTING"; code: "OFF_BY_OWNER_ELSEWHERE" }>
+  | Readonly<{ kind: "DAILY"; code: "OFF_BY_OWNER_ELSEWHERE" }>
   | Readonly<{ kind: "DAILY"; code: "ON"; epoch: number; baseline: DailyBaseline }>
   | Readonly<{ kind: "DAILY"; code: "ON_FAILED"; reason: "INTERNAL_ERROR" | "UNKNOWN_REASON" }>
   | Readonly<{ kind: "DAILY"; code: "OFF_EXPLICIT" }>
-  | Readonly<{ kind: "S4" | "ROUTING"; code: "ON" | "OFF_EXPLICIT" }>
+  | Readonly<{ kind: "S4" | "ROUTING"; code: "ON" | "OFF_EXPLICIT" | "OFF_BY_OWNER_ELSEWHERE" }>
   | Readonly<{ kind: "S4"; code: "ON_FAILED"; reason: S4Failure }>
   | Readonly<{ kind: "ROUTING"; code: "ON_FAILED"; reason: "SESSION_CAPACITY" | "UNKNOWN_REASON" }>
   | Readonly<{ kind: "WORKTREE_CREATE"; code: "COMPLETED" | "FAILED" | "UNKNOWN" }>

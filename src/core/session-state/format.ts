@@ -17,6 +17,7 @@ const INVALID: FeatureState = Object.freeze({ state: "UNKNOWN", reason: "STATE_I
 /** Turning the feature on again is not useful (or not wanted) for these, so no command is offered. */
 const NOT_OFFERED: ReadonlySet<string> = new Set([
   "OFF_EXPLICIT_IN_THIS_INSTANCE",
+  "OFF_BY_OWNER_ELSEWHERE",
   // The record is gone, so an explicit owner OFF cannot be ruled out.
   "OFF_HISTORY_UNAVAILABLE",
   "HISTORY_UNAVAILABLE",
