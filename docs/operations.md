@@ -14,7 +14,7 @@ To look back at what an instance observed, for example after a move, enable the 
 
 ## Follow session move
 
-[Follow session move](usage.md#follow-session-move) relies on Host behaviour that is not a public contract: a context hook is awaited before the request is sent, the destination waits for plugin setup, and `session.get` inside that hook returns the new location. Check these three again (gates G-01 to G-03 of the [design](superpowers/specs/2026-12-27-session-move-continuity-design.md)) whenever the OpenCode version changes. If they no longer hold, features stay OFF after a move and the ON commands work as before.
+[Follow session move](usage.md#follow-session-move) relies on Host behaviour that is not a public contract: a context hook is awaited before the request is sent, the destination waits for plugin setup, and `session.get` inside that hook returns the new location. Check these three again (gates G-01 to G-03 of the [design](superpowers/specs/2026-12-27-session-move-continuity-design.md)) whenever the OpenCode version changes. If they no longer hold, the result is not guaranteed: the first request at the destination can be sent without the features, and a feature can still turn on later. Justice does not detect this change. Check the STATUS commands after a move, and run the ON command for any feature that is not ON.
 
 ## Daily Git baseline
 
