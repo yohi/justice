@@ -15,8 +15,8 @@
 ## Global Constraints
 
 - `options.followSessionMove: { enabled: true }`, strict object, default OFF, read once at registration. Without it: no hook, no ledger, no grant, no `globalThis` property, output identical to v6.17.0. The only ledger access allowed there is revoking an entry that already exists, on an explicit owner OFF.
-- One limit for waiting and committing: 5,000 ms from the start of `session.get`, on a monotonic clock. A due limit refuses commits even if its timer has not fired. After a run is closed or its token is gone, no result of it, success, failure, throw or malformed value, changes state, records, the trace or the ledger.
-- Other limits: ledger expiry 24 h since last use; 128 sessions, least recently used evicted; at most 3 attempts before arrival per instance and session, and none after a timeout.
+- One limit for waiting and committing: 5,000 ms from the start of `session.get`, on a monotonic clock. A due limit refuses commits even if its timer has not fired. The limit is per run, not a total per instance and session: after a timeout that followed arrival, a return to the same instance through another Worktree may wait up to 5,000 ms again (design §9.3; F-492-02, `CONFIRMED` / `ACCEPTED_RESIDUAL_RISK`, not fixed). After a run is closed or its token is gone, no result of it, success, failure, throw or malformed value, changes state, records, the trace or the ledger.
+- Other limits: ledger expiry 24 h since last use; 128 sessions, least recently used evicted; at most 3 attempts before arrival per instance and session, and none after a timeout before arrival.
 - The ledger holds owner intents (`ON` / `OFF` / `NONE`), revisions, HMAC digests and a time. Never an epoch, baseline, snapshot, model, configuration, raw ID or path.
 - Only owner operations write intents. Automatic activation never does. A grant is issued only for an attributed ON (design §7.3), using the Session value the command already read: no extra `session.get`.
 - Acceptance, response text and order of owner ON/OFF stay as in v6.17.0, including `/justice-on` calling `turnOn` before its confirming snapshot.
