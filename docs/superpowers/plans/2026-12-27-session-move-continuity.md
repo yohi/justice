@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (Native, proposed). One session implements the tasks in order. Per-task subagents and an independent review, including that skill's final review, are not required steps; run them only if the Owner asks. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> **Status (2026-12-27): approach B' and D-1 to D-7 are accepted; F-001 to F-003 are applied. Task 1 is done: G-01 to G-04 `PASS` in both forms, waiting for acceptance. Tasks 2 to 6, commits and any other Host run are NOT AUTHORIZED.** Each needs its own approval.
+> **Status (2026-12-27): approach B' and D-1 to D-7 are accepted; F-001 to F-003 and the final pre-implementation review (design §16) are applied. Task 1 is done and accepted: G-01 to G-04 `PASS` in both forms. Tasks 2 to 6, commits and any other Host run are NOT AUTHORIZED.** Each needs its own approval.
 
 **Goal:** After an owner-permitted Session move to another verified Worktree, turn Daily / S4 / Routing on again at the destination before its first LLM request, without copying any state.
 
-**Architecture:** A small process-wide ledger remembers, per root Session, which features the owner last turned ON and the last Worktree seen. An opt-in context hook, registered just before S4's, compares that Worktree with the Host's current one and, on a verified move, runs the existing ON paths as generation 0, which every owner operation beats. The hook's wait limit is also the commit limit. An owner OFF given elsewhere is applied to the state an older instance still holds. No move event is read.
+**Architecture:** A small process-wide ledger remembers, per root Session, which features the owner last turned ON and the last Worktree seen. An opt-in context hook, registered just before S4's, compares that Worktree with the Host's current one and, on a verified move, runs the existing ON paths as operation number 0, which every owner operation beats. The hook's wait limit is also the commit limit. An owner OFF given elsewhere is applied to the state an older instance still holds. No move event is read.
 
 **Tech Stack:** TypeScript, Zod v4, Vitest, Bun, OpenCode SDK 2.5.1 (devcontainer).
 
@@ -15,14 +15,16 @@
 ## Global Constraints
 
 - `options.followSessionMove: { enabled: true }`, strict object, default OFF, read once at registration. Without it: no hook, no ledger, no grant, no `globalThis` property, output identical to v6.17.0. The only ledger access allowed there is revoking an entry that already exists, on an explicit owner OFF.
-- One limit for waiting and committing: 5,000 ms (provisional) from the start of `session.get`, on a monotonic clock. After a run is closed nothing it does can change state, records or the ledger.
+- One limit for waiting and committing: 5,000 ms from the start of `session.get`, on a monotonic clock. A due limit refuses commits even if its timer has not fired. After a run is closed or its token is gone, no result of it, success, failure, throw or malformed value, changes state, records, the trace or the ledger.
 - Other limits: ledger expiry 24 h since last use; 128 sessions, least recently used evicted; at most 3 attempts before arrival per instance and session, and none after a timeout.
 - The ledger holds owner intents (`ON` / `OFF` / `NONE`), revisions, HMAC digests and a time. Never an epoch, baseline, snapshot, model, configuration, raw ID or path.
 - Only owner operations write intents. Automatic activation never does. A grant is issued only for an attributed ON (design §7.3), using the Session value the command already read: no extra `session.get`.
 - Acceptance, response text and order of owner ON/OFF stay as in v6.17.0, including `/justice-on` calling `turnOn` before its confirming snapshot.
 - Automatic activation runs at most once per instance, session and feature, and only when that instance has handled no ON/OFF for it (`generations`, `activeGeneration`, `routingGeneration`; never `transitions`, activation records or the journal).
 - Every automatic commit re-checks, synchronously and immediately before the state change: run open, within the limit, intent `ON` with the same revision, same Worktree.
-- The latest explicit OFF wins over an older ON left in another instance. This rule only turns features off.
+- After every `await`, an automatic path checks that it is still valid before it looks at the result. `failOff()` and other failure handling run only for a failure of a still valid run; everything else is discarded without effect. Only closing the run tidies unfinished features, once.
+- Four separate things: owner operation numbers (existing; order between owner operations), activation tokens (is this work still current), ledger revisions (permission), the limit. Voiding work never issues or changes an operation number.
+- The latest explicit OFF wins over an older ON left in another instance, within the range of design §10.4: the OFF was attributed, its ledger entry still exists, and the older instance has the option enabled. This rule only turns features off. A missing entry neither turns anything on nor off.
 - The diagnostic journal is never read by this feature, and the feature works the same with diagnostics off.
 - No new tool, RPC, command, event subscription, dependency or LLM call. A request without a move costs no I/O.
 - Do not change Routing conditions, model precedence, Strict Assurance, Native Permission, V1 or the existing session checks.
@@ -33,7 +35,8 @@
 
 - The owner runs `/justice-s4-on` at the destination before the first request there: S4 is left alone, and Daily and Routing still follow (Tasks 3, 5).
 - After an OFF elsewhere, the owner returns and runs `/justice-on` whose Session read is malformed: the local ON stays on, although no grant is issued (Task 3).
-- An owner operation has arrived but is still being validated when an automatic activation starts, or when an OFF from elsewhere is applied: the owner's operation decides the final state (Task 4).
+- An owner operation has arrived but is still being validated when an automatic activation starts, or when an OFF from elsewhere is applied: the owner's operation decides the final state, however often work was voided before (Task 4).
+- An OFF whose Session read fails arrives while an ON is being established: no permission appears afterwards (Tasks 2, 3).
 - `session.get`, the root check, Git or an S4 read never settles: the request continues after the limit, later requests do not wait, and a late success or failure changes nothing (Tasks 3, 4).
 - A second clone of the same repository, which has the same project ID: nothing is turned on (Tasks 2, 3).
 
@@ -46,9 +49,10 @@ Tasks 1 and 6 run a Host and each need an approval that names them (Task 1: give
 ## Start Conditions
 
 - [x] The Owner accepted approach B' and answered D-1 to D-7 (2026-12-27).
-- [ ] The Owner accepted the Gate result and approved Task 2, stating whether commits are included.
-- [ ] `HEAD` is `6074c2369134c87ff686c9504182076b97b88525`, or the difference was reported and accepted. The only untracked files are this plan and its spec.
-- [ ] Work happens on a feature branch, not `master`.
+- [x] The Owner accepted the Gate result.
+- [ ] The Owner approved Task 2 and the later tasks in scope, stating whether commits are included.
+- [ ] The branch is `feat/follow-session-move`. Its merge base with `master` is `6074c2369134c87ff686c9504182076b97b88525`, and `HEAD` is `f53acb3a6b8505927979bbac85a69038917c9fbb` or a descendant that differs from it only in this plan and its spec. Any other difference, including a newer `master`, was reported and accepted.
+- [ ] Both documents are tracked on that branch and have the content the Owner accepted (compare the SHA-256 values named in the approval). There is no other change in the working tree.
 - [ ] In the devcontainer, `node_modules/@opencode/plugin/package.json` has version `2.5.1` (the host copy was `2.3.2` on 2026-12-27), and `typecheck`, `lint`, `test` and `build` pass before any change.
 
 ## Stop Conditions
@@ -60,6 +64,7 @@ Stop, keep the evidence and ask the Owner when:
 - owner ON/OFF would have to be accepted, rejected or ordered differently from v6.17.0;
 - a decision would need the journal, an activation record, or a copied epoch, baseline or snapshot;
 - an automatic path would have to write an intent, or beat an owner operation;
+- voiding work would have to change an owner operation number;
 - the same step still fails after two corrected attempts, or a baseline check fails for a reason outside this plan.
 
 ## File Structure
@@ -75,7 +80,7 @@ Stop, keep the evidence and ask the Owner when:
 | Modify `src/core/diagnostic-trace/{events,format}.ts`, `src/runtime/diagnostic-journal.ts` | `FOLLOW` and OFF vocabulary |
 | Modify `src/opencode-v2-plugin.ts` | Wiring |
 
-Expected size: about 790 product lines, 80 documentation lines and 1,100 test lines.
+Expected size: about 800 product lines, 80 documentation lines and 1,250 test lines.
 
 ---
 
@@ -131,7 +136,8 @@ export type FollowLedger = Readonly<{
   establish(sessionID: string, projectID: string, feature: FollowFeature, rev: number): void;
   /** Attributed OFF in an enabled instance. Creates the entry when needed; returns the revision. */
   off(sessionID: string, site: FollowSite, feature: FollowFeature): number;
-  /** Existing entry only. "OFF": attributed OFF of an instance that cannot issue. "NONE": lowers ON only. */
+  /** Existing entry only. "OFF": attributed OFF of an instance that cannot issue. "NONE": unattributed OFF; ON and NONE become
+   *  NONE at a new revision, so a pending `establish` fails; OFF is left alone. */
   revoke(sessionID: string, projectID: string, feature: FollowFeature, to: "OFF" | "NONE"): void;
   /** Revision of the feature's OFF when it is the current intent and newer than `mark`. */
   offAfter(sessionID: string, projectID: string, feature: FollowFeature, mark: number): number | undefined;
@@ -185,6 +191,17 @@ it("does not let a late establishment bring a revoked permission back", () => {
   l.establish("s", "p", "daily", rev);
   expect(l.arrive("s", B)).toMatchObject({ grants: { daily: { intent: "OFF" } } });
 });
+it("cancels a pending establishment by an unattributed OFF, and lets a new ON through", () => {
+  const l = createFollowLedger();
+  const rev = l.begin("s", A, "daily");
+  l.begin("s", A, "s4");
+  l.revoke("s", "p", "daily", "NONE");
+  l.establish("s", "p", "daily", rev);
+  on(l, A, "routing");
+  expect(l.arrive("s", B)).toMatchObject({ grants: { daily: { intent: "NONE" }, routing: { intent: "ON" } } });
+  on(l, B, "daily");
+  expect(l.arrive("s", C)).toMatchObject({ grants: { daily: { intent: "ON" } } });
+});
 it("reports only an OFF newer than the mark", () => {
   const l = createFollowLedger();
   const mark = on(l, A, "s4");
@@ -207,7 +224,9 @@ Also assert:
 
 - `holds` is true right after `ARRIVED` for its `rev`; false after OFF, after a new ON (new `rev`), after arrival at another worktree, and after eviction and re-creation of the entry;
 - entries are separate per session and per `projectID`; an operation on one feature leaves the other two unchanged;
-- `off` without an entry creates one with intent `OFF`; `revoke` without an entry creates none; `revoke(…, "NONE")` changes `ON` to `NONE` and leaves `OFF` alone;
+- `off` without an entry creates one with intent `OFF`; `revoke` without an entry creates none; `revoke(…, "NONE")` changes `ON` to `NONE`, gives a pending `NONE` a new revision, and leaves an `OFF` with its revision alone, so `offAfter` still reports it;
+- `revoke` with either target leaves the other features (including a pending one, whose `establish` still works), other sessions and the same session ID under another `projectID` unchanged;
+- `holds`, `offAfter` and `mark` change nothing, not even the time of last use;
 - `begin` from another repository, or on an expired entry, replaces the whole entry; `off` from another repository changes only that feature of the existing entry;
 - expiry: at 86,400,000 ms after the last use the entry is still live, 1 ms later it is not, and a clock that went back also expires it; `arriving` at the same worktree refreshes it;
 - the 129th session evicts the least recently used one;
@@ -248,16 +267,19 @@ export function isAttributed(session: unknown, sessionID: string, projectID: str
 export type FollowRun = Readonly<{
   signal: AbortSignal; // aborted when the run closes; for releasing resources only
   confirm(): Promise<boolean>; // a fresh session.get is still attributed; false on error
-  holds(): boolean; // synchronous; call immediately before the state change
+  /** Synchronous. False once closed, due, revoked or moved. Check after every await, before looking at the result. */
+  holds(): boolean;
 }>;
+/** SETTLED: committed, or a genuine failure was handled. DISCARDED: no longer valid; nothing was changed. */
+export type FollowOutcome = "SETTLED" | "DISCARDED";
 /** One feature of one instance. */
 export type FollowTarget = Readonly<{
   handled(sessionID: string): boolean; // any ON/OFF, owner or automatic, was accepted here
-  /** Marks the session handled, then activates. False when `run` or an owner operation stopped it. */
-  activate(sessionID: string, run: FollowRun): Promise<boolean>;
-  /** Synchronous. Voids an unfinished automatic activation; no effect after an owner operation or a commit. */
+  /** Marks the session handled, then activates. */
+  activate(sessionID: string, run: FollowRun): Promise<FollowOutcome>;
+  /** Synchronous, idempotent. Voids and tidies an unfinished automatic activation; no effect once it settled or an owner operation took over. */
   abandon(sessionID: string): void;
-  /** Synchronous. Turns the feature off here as OFF_BY_OWNER_ELSEWHERE and voids work in progress. */
+  /** Synchronous, idempotent. Turns the feature off here as OFF_BY_OWNER_ELSEWHERE and voids work in progress; nothing when it is off and idle. */
   retire(sessionID: string): void;
 }>;
 export type FollowTargets = Readonly<Partial<Record<FollowFeature, FollowTarget>>>;
@@ -316,7 +338,8 @@ Behavior of `owner`; `mark` is per instance, session and feature:
 Owner (every row of the table, with instances A and B on one `ledgerHost`):
 
 - an unattributed ON → B activates nothing; an unattributed OFF → B activates nothing, and A's running feature is not retired;
-- `established` after an OFF in another instance → nothing is activated anywhere;
+- `established` after an OFF in another instance → nothing is activated anywhere; the same after an unattributed OFF in the same instance, in another enabled instance and in one without the option; a later attributed ON is followed again;
+- an unattributed OFF after an attributed OFF elsewhere → the OFF still retires the older ON;
 - an instance without the option: an attributed OFF revokes the existing grant, an ON does nothing, and with an empty `ledgerHost` no property appears;
 - A ON → B OFF → `reflect` in A retires only that feature, once; a later owner ON in A, attributed or not, is not retired; A ON → B OFF → B ON → nothing is retired;
 - none of these calls uses `session.get`.
@@ -345,20 +368,24 @@ it("closes the run at the limit and waits only once", async () => {
   await Promise.all([first, second]);
   expect(h.run("s4").holds()).toBe(false);
   expect(h.run("s4").signal.aborted).toBe(true);
-  expect(h.abandoned).toEqual(["s4"]); // Daily and Routing stay
+  expect(h.abandoned).toEqual(["s4"]); // once; Daily and Routing stay
   expect(h.events.at(-1)).toEqual({ kind: "FOLLOW", code: "WAIT_LIMIT" });
   await h.request(); // resolves without advancing time
 });
 ```
 
 - when `session.get` or `verifyRoot` hangs, the same limit applies; nothing arrives when it settles later, and later requests neither read nor wait;
-- `holds()` is false once `monotonic` reached the limit even if the timer has not fired, after `dispose()`, after an owner OFF or re-ON of that feature, and after arrival elsewhere; an owner operation on another feature leaves it true;
+- the timer has not fired but `monotonic` is at 5,000: `holds()` is false, `session.get` or `verifyRoot` settling now does not arrive or remove an entry, and Routing is not turned on;
+- two calls that joined at 0 ms and 3,000 ms both return at 5,000 ms;
+- a read of the run that settles after closing does not reach its `SessionReadTicket`;
+- closing at the limit, then `dispose()`, then a late result → `abandon` once per unfinished target and one `WAIT_LIMIT`;
+- `holds()` is false after `dispose()`, after an owner OFF or re-ON of that feature, and after arrival elsewhere; an owner operation on another feature leaves it true;
 - `confirm()` is false when `session.get` rejects or shows another location;
-- a target that returns false before the limit → `REFUSED SUPERSEDED`; throwing observers change nothing;
+- a target that returns `DISCARDED` or throws before the limit is unfinished: when the others have settled the run closes, `abandon` runs once for it, and one `REFUSED SUPERSEDED` is recorded; a `SETTLED` target is never abandoned; throwing observers change nothing;
 - the wait timer is cleared when activation finishes early (`vi.getTimerCount()` is 0).
 
 - [ ] **Step 2: Run** `bun run vitest run tests/runtime/follow-session-move.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement** in the order of the design §9.1. `verifyRoot` also runs once in `createFollowSessionMove`. Between `arrive`, reading `handled` and starting the targets there is no `await`. Closing a run is one synchronous step: mark it closed, abort its signal, call `abandon` on each unfinished target, then let the waiting hooks return. Keep one run per session; concurrent hook calls await it.
+- [ ] **Step 3: Implement** in the order of the design §9.1. `verifyRoot` also runs once in `createFollowSessionMove`. Between `arrive`, reading `handled` and starting the targets there is no `await`. Closing a run is one synchronous step: mark it closed (a second close does nothing), abort its signal, call `abandon` on each target that did not return `SETTLED`, record `WAIT_LIMIT` if the limit is due or `REFUSED SUPERSEDED` otherwise when there was one (nothing on dispose), then let the waiting hooks return. Check that the run is open and not due before `arrive` and before each trace event. Keep one run per session; concurrent hook calls await it.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
 - [ ] **Step 5: Commit** (only if authorized): `feat: Worktree 移動の判定と再有効化の制御を追加`
 
@@ -398,28 +425,36 @@ When the owner callbacks are called:
 - `sessionExists` is called exactly once per command, as before; an ON whose session is in another directory still answers as in v6.17.0;
 - `handled` is false at first, and true after ON, OFF or `activate`; a rejected request leaves it false;
 - `activate`: two `git.snapshot` calls, then `confirm`, then `holds` and `turnOn` in one synchronous section; epoch 1 with `baseline=OK`; `sessionState` never shows READY before that point; differing snapshots → epoch 1 with `SNAPSHOT_UNSTABLE`; `run.signal` reaches both `git.snapshot` calls;
-- `confirm` false or `holds` false → no epoch, returns false; `abandon` during either snapshot or `confirm` → no epoch when they settle or reject later, and no `ON_FAILED` record;
+- `confirm` false, or `holds` false after any `await` → no epoch, no record, returns `DISCARDED`; the same when the awaited call rejects or returns a malformed value while `holds` is false; with `holds` true a rejected snapshot gives the `UNAVAILABLE` epoch and `SETTLED`;
+- `abandon` during either snapshot or `confirm` → no epoch when they settle, reject or return a malformed value later, and no trace event; the same after a following owner ON or OFF, whose epoch, baseline and records stay as they are;
 - owner OFF during the first snapshot, during `confirm` and during the confirming snapshot → OFF each time;
 - an owner OFF or ON whose `sessionExists` was pending before `activate`, `abandon` or `retire` ran → the owner's result stands;
+- order: `retire` three times, each after a new OFF elsewhere and with the owner's ON in between, then `abandon` twice; an owner ON and an owner OFF that were pending all along, and ones that arrive afterwards, are accepted; two pending owner operations still end as in v6.17.0, whichever validation finishes first;
 - owner ON during `activate` → exactly one active epoch, the owner's;
-- `retire`: an active epoch, or an ON still in progress, ends OFF with `continuity=OFF_BY_OWNER_ELSEWHERE`; a following owner ON gets the next epoch;
+- `retire`: an active epoch, or an ON still in progress, ends OFF with `continuity=OFF_BY_OWNER_ELSEWHERE`; a following owner ON gets the next epoch; a second `retire`, or one while OFF and idle, changes no state and adds no record;
 - `activate` after dispose → no epoch;
 - STATUS: `follow` undefined → text unchanged; otherwise its line appears once, before the trace lines; a throwing getter → text unchanged.
 
 - [ ] **Step 2: Write the failing S4 tests** with the harness style of `s4-rpc.test.ts`:
 
 - the table above; an ON whose load fails → `established` is not called; the number of `getSession` calls per command is unchanged;
-- `s4.activate` builds a new snapshot through `loadInput` and returns true; STATUS then shows `record=ON`;
-- load failure → OFF with `ON_FAILED_IN_THIS_INSTANCE`, `handled` true;
-- `holds` false after the load → `onMulti` is not called, OFF, returns false;
-- `abandon` during the load → OFF with `ON_FAILED_IN_THIS_INSTANCE` at once; a later success or failure changes nothing, also after an owner ON or OFF; `abandon` after the commit → still ON;
+- `s4.activate` builds a new snapshot through `loadInput` and returns `SETTLED`; STATUS then shows `record=ON`;
+- load failure while valid → OFF with `ON_FAILED_IN_THIS_INSTANCE`, `handled` true, `SETTLED`;
+- `holds` false after the load, for each of success, `ok: false`, a malformed value and a rejection → `onMulti`, `off`, the activation record and `onTransition` are not touched, returns `DISCARDED`; the same when `confirm` is false; the following `abandon` gives `ON_FAILED_IN_THIS_INSTANCE` and one `ON_FAILED` event;
+- `abandon` during the load → that result at once and only once, also when called twice; each of the four late results then changes no state, record or event; the same after a following owner ON or OFF, whose result stays; `abandon` after the commit → still ON;
+- order, for S4 and for Routing: the same sequence as in the Daily order test; `retire` and `abandon` of S4 do not affect a pending Routing operation, and the reverse;
+- an owner ON that fails behaves and records as in v6.17.0;
 - owner OFF or ON during the load, or pending in validation before `activate`, `abandon` or `retire` ran → the owner's result stands;
 - a load that settles after dispose → no activation;
 - `retire` → STATUS, `sessionState`, `supplyContextGuidance` and `openRoutingLease` all show OFF, with `record=OFF_BY_OWNER_ELSEWHERE`; S4 and Routing are retired independently; an open lease does not commit;
-- `routing.activate` sets the opt-in with S4 OFF, and `openRoutingLease` still returns `SNAPSHOT_UNAVAILABLE`; at capacity or with `routingAvailable() === false` it stays OFF; `holds` false → OFF.
+- `routing.activate` sets the opt-in with S4 OFF, and `openRoutingLease` still returns `SNAPSHOT_UNAVAILABLE`; at capacity or with `routingAvailable() === false` it stays OFF; `holds` false → OFF, `DISCARDED`, nothing recorded.
 
 - [ ] **Step 3: Run** `bun run vitest run tests/runtime/daily-advisory-follow.test.ts tests/runtime/s4-follow.test.ts`. Expected: FAIL.
-- [ ] **Step 4: Implement.** Do not route the automatic Daily path through `justice-on`; it shares `isGitSnapshot`, `sameGitSnapshot`, the reason mapping and the trace call, but confirms before `turnOn`. Automatic work stores generation `0` in the existing generation maps: owner numbers start at 1, so the existing comparisons let every owner operation win. `abandon` and `retire` void work in progress by storing the current value + 0.5: the old token no longer matches, and any owner number already given is still higher. Pass the optional run into the existing S4 `activate` and test `holds()` in the synchronous section before `service.onMulti`; a refusal uses the existing `failOff(sessionID, "ACTIVATION_FAILED")`, and so does `abandon` for S4. An unexpected throw ends OFF the same way as the existing `catch` of an owner ON.
+- [ ] **Step 4: Implement.** Do not route the automatic Daily path through `justice-on`; it shares `isGitSnapshot`, `sameGitSnapshot`, the reason mapping and the trace call, but confirms before `turnOn`. The operation numbers (`requestOrders`, `sequence`, `generations`, `activeGeneration`, `routingGeneration`) keep their code and meaning; automatic work stores `0` there, only to be `handled` and to lose against any owner number.
+
+Daily and S4 each add one `Map<string, object>` of activation tokens, per session. Promoting an owner ON or OFF, in the same synchronous step that stores its number, and starting automatic work set a fresh `{}`; `abandon` (only when the entry is its own automatic token and that work has not settled) and `retire` delete the entry. `isCurrent` / `current` compare the token instead of the number, in the owner ON path, its `catch` and the automatic path. The comparison that rejects a superseded owner request still uses the numbers. Routing has no work in progress and needs no token: `retire` is `turnOff` plus the record.
+
+Pass the optional run into the existing S4 `activate`. With a run, after each `await`, in the `catch` included, first test token and `holds()`; when either fails, return `DISCARDED` before any `failOff`, record or event. `run.confirm()` replaces the final `validateSession` there, so that a late read cannot reach the diagnostics; false is `DISCARDED` too. Then `holds()`, `onMulti` and the record form one synchronous section. A failure or throw while valid uses the existing `failOff`. `abandon` for S4 is the one place that calls `failOff(sessionID, "ACTIVATION_FAILED")` for unfinished automatic work, after deleting the token; for Daily it only deletes the token. Without a run the code path is the existing one.
 - [ ] **Step 5: Run** the new files and `tests/runtime/daily-advisory-*.test.ts tests/runtime/s4-*.test.ts`. Expected: PASS with no existing assertion changed.
 - [ ] **Step 6: Commit** (only if authorized): `feat: 既存の ON 処理に自動再有効化の入口を追加`
 
@@ -452,7 +487,8 @@ When the owner callbacks are called:
 - dispose and set up tree again while the session is there → all OFF;
 - child session, other project, other clone (`canonical` differs) and `location.workspaceID` → all OFF in the destination;
 - a subagent call right after the first request gets the destination's recommended model; with S4 OFF its input is unchanged;
-- S4 load hanging → after the limit the request has no S4 guidance and its block shows S4 `ON_FAILED_IN_THIS_INSTANCE` with Daily READY; when the load then settles, the next request shows the same;
+- S4 load hanging → after the limit the request has no S4 guidance and its block shows S4 `ON_FAILED_IN_THIS_INSTANCE` with Daily READY; when the load then settles, successfully or not, the next request, STATUS and the trace show the same;
+- main's ledger entry is evicted after an OFF in tree → main keeps its older ON and nothing is turned on anywhere (accepted limitation, design §10.4);
 - two concurrent requests at the destination contain the same guidance and the same block;
 - a tree instance without the option → all OFF;
 - neither STATUS, the trace nor the ledger contains a session ID, project ID or directory.
@@ -461,7 +497,7 @@ When the owner callbacks are called:
 - [ ] **Step 4: Implement the wiring.** Create the controller before Daily. Pass its `owner` and `statusLine` to Daily and its `owner` to S4, also when the option is absent, because that is how an OFF revokes an existing grant. Call `register` after Model Preset and before `registerS4Plugin`, with a getter over the later assigned `advisory` and `s4`. Dispose it first in the cleanup. Each step has its own try, like the neighboring features.
 - [ ] **Step 5: Run** the same command. Expected: PASS.
 - [ ] **Step 6: Update the documents**, English first, then `usage.ja.md`:
-  - `SPEC.md`: the exception to "a moved Session starts OFF", the precedence of the latest explicit OFF, the revoke-only access without the option, the ledger and its trust boundary, the limits, and that the journal is not an input;
+  - `SPEC.md`: the exception to "a moved Session starts OFF", the precedence of the latest explicit OFF and its range (design §10.4), the revoke-only access without the option, the ledger and its trust boundary, the limits, and that the journal is not an input;
   - `configuration.md`: the option, and that it turns nothing on by itself;
   - `usage.md`: what follows and what does not, how to read the STATUS and `FOLLOW` lines, when to run the ON commands again (also after the limit was reached), and that `/justice-run` does not include Routing;
   - `operations.md`: check G-01 to G-03 again when the OpenCode version changes.
@@ -490,7 +526,7 @@ No product file changes. Same isolation as Task 1. Count provider requests and c
 
 ## Completion Criteria
 
-- Task 1: G-01 to G-04 are `PASS` in both forms and accepted before Task 2.
+- Task 1: G-01 to G-04 are `PASS` in both forms and accepted (done, 2026-12-27). They prove Host prerequisites, not the product's reactivation.
 - Tasks 2 to 5: the listed tests and the four full checks pass, and no existing assertion was changed.
 - Task 6: every AC with Host evidence is `PASS`. Any `NOT_RUN` is reported, and the feature is not called verified on a Host.
 - Merge, release and enabling the option remain Owner decisions.
