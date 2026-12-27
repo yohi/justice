@@ -16,7 +16,6 @@ const TREE2 = "/nonexistent-justice/tree2";
 const ON = { followSessionMove: { enabled: true } };
 const at = (w: World, directory: string, setup: InstanceSetup = {}) =>
   instance(w, { directory, canonical: MAIN, ...setup, options: { ...ON, ...setup.options } });
-type Instance = Awaited<ReturnType<typeof instance>>;
 
 const ALL = ["justice-on", "justice-s4-on", "justice-s4-routing-on"];
 async function prepare(commands: readonly string[] = ALL, w: World = world()) {

@@ -750,7 +750,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
     const mutation = command !== "justice-s4-status";
     let order = 0;
-    let token: object = {};
+    const token: object = {};
     try {
       if (disposed) return unavailable("DISPOSED");
       if (request.directory !== directory) return rejected("LOCATION_MISMATCH");
