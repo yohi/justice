@@ -552,6 +552,8 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     if (snapshot.state === "ON" && snapshot.configMeta !== undefined && deps.currentConfigRevision !== undefined) {
       current = await readRevision();
       if (disposed) return unavailable("DISPOSED");
+      // An OFF given elsewhere during the await applies before the state is read again.
+      followed((owner) => owner.reflect(sessionID));
       // Re-read the committed state after the await; the active snapshot itself is never recomputed.
       snapshot = service.statusSnapshot(sessionID, directory);
     }

@@ -47,7 +47,14 @@ const deferred = <T>(): Deferred<T> => {
 };
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 
-function harness(o: { capacity?: number; hook?: () => boolean } = {}) {
+function harness(
+  o: {
+    capacity?: number;
+    hook?: () => boolean;
+    onReflect?: () => void;
+    revision?: () => Promise<{ state: "ABSENT" }>;
+  } = {},
+) {
   const real = createS4Advisory();
   const routing = createS4SubagentRoutingSessions(o.capacity);
   const calls: unknown[][] = [];
@@ -73,7 +80,10 @@ function harness(o: { capacity?: number; hook?: () => boolean } = {}) {
       return { established: () => void calls.push(["established", id, feature]) };
     },
     off: (id, feature, value) => void calls.push(["off", id, feature, value]),
-    reflect: (id) => void calls.push(["reflect", id]),
+    reflect: (id) => {
+      calls.push(["reflect", id]);
+      o.onReflect?.();
+    },
   };
   const controller = createS4CommandController({
     service,
@@ -89,6 +99,7 @@ function harness(o: { capacity?: number; hook?: () => boolean } = {}) {
     loadInput: async () => (await (loads.shift() ?? (async () => ({ ok: true, value: input })))()) as ActivationResult,
     onTransition: (_id, event) => void events.push(event),
     followOwner: owner,
+    ...(o.revision === undefined ? {} : { currentConfigRevision: o.revision }),
   });
   const send = (command: S4CommandName, directory = DIRECTORY) =>
     controller.handle({ command, sessionID: S, directory });
@@ -194,6 +205,30 @@ describe("S4 owner notifications", () => {
       await respond({ command, sessionID: S, directory: DIRECTORY });
     await respond({ command: "justice-s4-off", sessionID: S, directory: "/elsewhere" });
     expect(calls).toEqual([[S, "s4", undefined], [S, "routing", undefined]]);
+  });
+});
+
+describe("S4 OFF given elsewhere while STATUS reads the revision", () => {
+  it("reports the withdrawn activation as OFF", async () => {
+    let offElsewhere = false;
+    const gate = deferred<{ state: "ABSENT" }>();
+    const h: H = harness({
+      revision: () => gate.promise,
+      onReflect: () => {
+        if (offElsewhere) h.follow.s4.retire(S);
+      },
+    });
+    const source = { profileLayer: "global", aliases: new Map(), agents: new Map(), categories: new Map(), requests: new Map() };
+    const configMeta = { profile: "standard", revision: "a".repeat(64), source };
+    h.loads.push(async () => ({ ok: true, value: { ...input, configMeta } }));
+    await h.send("justice-s4-on");
+    const status = h.status();
+    await flush();
+    offElsewhere = true;
+    gate.resolve({ state: "ABSENT" });
+    const text = await status;
+    expect(text).toContain("state=OFF");
+    expect(text).toContain("record=OFF_BY_OWNER_ELSEWHERE");
   });
 });
 

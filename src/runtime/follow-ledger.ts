@@ -77,12 +77,15 @@ export function createFollowLedger(now: () => number = Date.now): FollowLedger {
   const placeOf = (site: FollowSite): string => digest(`worktree\0${site.worktree}`);
   const repositoryOf = (site: FollowSite): string => digest(`repository\0${site.repository}`);
 
-  /** Undefined for a missing or expired entry; a clock that went back also expires it. */
+  /** Undefined for a missing or expired entry; a clock that went back also expires it. An entry seen
+   *  as expired is removed, so a later clock change cannot bring its permission back. */
   const live = (id: string): Entry | undefined => {
     const entry = entries.get(id);
     if (entry === undefined) return undefined;
     const idle = now() - entry.touched;
-    return idle >= 0 && idle <= FOLLOW_LIMITS.idleMs ? entry : undefined;
+    if (idle >= 0 && idle <= FOLLOW_LIMITS.idleMs) return entry;
+    entries.delete(id);
+    return undefined;
   };
   const touch = (id: string, entry: Entry): void => {
     entry.touched = now();

@@ -29,7 +29,7 @@ const deferred = <T>(): Deferred<T> => {
 };
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 
-async function setup(o: { follow?: boolean; statusLine?: () => string | undefined; ownerThrows?: boolean } = {}) {
+async function setup(o: { follow?: boolean; statusLine?: () => string | undefined; ownerThrows?: boolean; onReflect?: () => void } = {}) {
   const calls: unknown[][] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const events: unknown[] = [];
@@ -56,7 +56,10 @@ async function setup(o: { follow?: boolean; statusLine?: () => string | undefine
       return { established: () => note("established", id, feature) };
     },
     off: (id, feature, session) => note("off", id, feature, session),
-    reflect: (id) => note("reflect", id),
+    reflect: (id) => {
+      note("reflect", id);
+      o.onReflect?.();
+    },
   };
   const recorder = {
     beginSessionRead: () => ({ done: () => {}, failed: () => {} }),
@@ -176,10 +179,33 @@ describe("Daily owner notifications", () => {
     expect(h.epoch()).toBeUndefined();
   });
 
-  it.each(["justice-status", "justice-report"])("reflects before %s", async (command) => {
+  it.each([
+    ["justice-status", 1],
+    ["justice-report", 2],
+  ])("reflects before %s is built", async (command, times) => {
     const h = await setup();
     await h.send(command);
-    expect(h.calls).toEqual([["reflect", S]]);
+    expect(h.calls).toEqual(Array.from({ length: times }, () => ["reflect", S]));
+  });
+});
+
+describe("Daily OFF given elsewhere while a report is being built", () => {
+  it("discards the report of the withdrawn epoch", async () => {
+    let offElsewhere = false;
+    const h: Awaited<ReturnType<typeof setup>> = await setup({
+      onReflect: () => {
+        if (offElsewhere) h.target.retire(S);
+      },
+    });
+    await h.send("justice-on");
+    const gate = deferred<GitSnapshot>();
+    h.queue.push(() => gate.promise);
+    const report = h.send("justice-report");
+    await flush();
+    offElsewhere = true;
+    gate.resolve(ok());
+    expect((await report).text).toBe(ADVISORY_SUPERSEDED_TEXT);
+    expect(h.epoch()).toBeUndefined();
   });
 });
 

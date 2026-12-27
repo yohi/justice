@@ -186,6 +186,21 @@ describe("follow ledger", () => {
     expect(l.arriving("s", B)).toBe(false);
   });
 
+  it.each([
+    ["the clock went back", -1],
+    ["the idle limit passed", FOLLOW_LIMITS.idleMs + 1],
+  ])("does not revive an entry seen as expired when %s", (_name, skew) => {
+    let now = 1_000;
+    const l = createFollowLedger(() => now);
+    on(l, A, "daily");
+    now = 1_000 + skew;
+    expect(l.arriving("s", B)).toBe(false);
+    now = 1_000;
+    expect(l.arriving("s", B)).toBe(false);
+    on(l, A, "daily");
+    expect(l.arriving("s", B)).toBe(true);
+  });
+
   it("refreshes on a same-worktree request only", () => {
     let now = 0;
     const l = createFollowLedger(() => now);

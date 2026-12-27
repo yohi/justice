@@ -584,6 +584,8 @@ export async function registerAdvisoryService(
         currentSnapshot === null
           ? { state: "NONE" }
           : await selectPlan(deps, currentSnapshot, now, signal);
+      // An OFF given elsewhere during the reads above ends this epoch before the report is built.
+      followed((owner) => owner.reflect(sessionId));
       const latestSnapshot = sessions.snapshot(sessionId);
       if (latestSnapshot?.epoch !== initialSnapshot?.epoch) return undefined;
       currentSnapshot = latestSnapshot;
