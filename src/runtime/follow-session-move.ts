@@ -3,6 +3,7 @@
 // move event and no diagnostic state is read. The wait limit of the context hook is also the commit
 // limit: after a run is closed nothing it started may change anything.
 
+import type { FollowDecision, FollowTraceEvent } from "../core/diagnostic-trace/events";
 import { parseFollowSessionMoveOptions } from "../core/follow-session-move/options";
 import {
   acquireFollowLedger,
@@ -24,11 +25,7 @@ export type FollowUnavailable =
   | "ROOT_UNVERIFIED"
   | "SHARING_UNAVAILABLE"
   | "HOOK_FAILED";
-export type FollowDecision = "REACTIVATE" | "LOCAL_STATE" | "OWNER_OFF" | "NOT_PERMITTED";
-export type FollowTraceEvent =
-  | Readonly<{ kind: "FOLLOW"; code: "ARRIVED"; daily: FollowDecision; s4: FollowDecision; routing: FollowDecision }>
-  | Readonly<{ kind: "FOLLOW"; code: "WAIT_LIMIT" }>
-  | Readonly<{ kind: "FOLLOW"; code: "REFUSED"; reason: "OTHER_REPOSITORY" | "ROOT_UNVERIFIED" | "SUPERSEDED" }>;
+export type { FollowDecision, FollowTraceEvent };
 
 export type FollowRun = Readonly<{
   /** Aborted when the run closes; for releasing resources only. */

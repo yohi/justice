@@ -62,8 +62,9 @@ const CODE = String.raw`[A-Z][A-Z0-9_]{0,63}`;
 const STATE = String.raw`(?:OFF|UNAVAILABLE|UNKNOWN):${CODE}`;
 const FIXED_LINES = [UNKNOWN_LINE, NOT_OBSERVED, NOT_ATTRIBUTED, NOTE, LOCATION];
 const EVENT = [
-  String.raw`DAILY (?:ON epoch=${NUM} baseline=${CODE}|ON_FAILED reason=${CODE}|OFF_EXPLICIT)`,
-  String.raw`(?:S4|ROUTING) (?:ON|OFF_EXPLICIT|ON_FAILED reason=${CODE})`,
+  String.raw`DAILY (?:ON epoch=${NUM} baseline=${CODE}|ON_FAILED reason=${CODE}|OFF_EXPLICIT|OFF_BY_OWNER_ELSEWHERE)`,
+  String.raw`(?:S4|ROUTING) (?:ON|OFF_EXPLICIT|OFF_BY_OWNER_ELSEWHERE|ON_FAILED reason=${CODE})`,
+  String.raw`FOLLOW (?:ARRIVED daily=${CODE} s4=${CODE} routing=${CODE}|WAIT_LIMIT|REFUSED reason=${CODE})`,
   String.raw`WORKTREE_CREATE (?:COMPLETED|FAILED|UNKNOWN)`,
   String.raw`MOVED AWAY to=(?:${LABEL}|OTHER_PROJECT|WORKSPACE)`,
   String.raw`CONTEXT ADDED (?:LOCATION_MISMATCH|daily=(?:READY|${STATE}) s4=(?:ON|${STATE}) routing=(?:ON|${STATE}))`,
@@ -145,6 +146,10 @@ function renderView(view: TraceView): string {
 function renderEvent(event: TraceEvent, label: (loc: string) => string): string {
   const head = `${event.kind} ${event.code}`;
   switch (event.kind) {
+    case "FOLLOW":
+      if (event.code === "ARRIVED")
+        return `${head} daily=${event.daily} s4=${event.s4} routing=${event.routing}`;
+      return event.code === "REFUSED" ? `${head} reason=${event.reason}` : head;
     case "DAILY":
       if (event.code === "ON") return `${head} epoch=${event.epoch} baseline=${event.baseline}`;
       return event.code === "ON_FAILED" ? `${head} reason=${event.reason}` : head;
