@@ -186,7 +186,7 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 
 - 記録がないことは、ONまたはOFFにしていない証明ではありません。
 - `lastEpoch`はEpochを発行した事実であり、Baselineの確定ではありません。
-- 別のWorktreeへ移動したら、以前の出力と`location=`を比較し、移動先で`/justice-on`を実行してください。新しいEpochの開始であり、過去の観測は復元されません。
+- 別のWorktreeへ移動したら、以前の出力と`location=`を比較してください。[Session移動への追従](#session移動への追従)で移動先のEpochが開始されていなければ、移動先で`/justice-on`を実行してください。新しいEpochで過去の観測は復元されません。
 - Tokenは同じProcessの同じModule instanceの中でのみ比較できます（メモリ上の一時鍵を使用）。永続化やinstance間の共有はありません。
 - `delegation:`行は、設定・登録・Policy Skillの追加・Map注入件数を区別します。件数は、Sessionの記録を保持している間の検証済みRoot要求だけが対象で、累計ではありません。`delegation.provider=NOT_VERIFIABLE`と`subagent=NOT_OBSERVED`は、ProviderへのDelivery、Policy Skillの読込み、Native Subagentの利用をJusticeが観測しないことを示します。Contextへの追加はProviderへの配送ではありません。
 
@@ -194,9 +194,9 @@ GAP-05はReviewerの報告の観測であり、Justiceの判定ではありま�
 
 ### Sessionが別のWorktreeへ移動した後
 
-OpenCodeはLocationごとに別のJustice instanceを持ちます。Sessionが移動すると（AgentがWorktreeを作成して`session.move`を呼ぶ場合など）、移動先のinstanceではDaily・S4 Advisory・S4 Subagent RoutingがすべてOFFで始まります。状態は引き継がれません。移動元のinstanceは状態を保持するため、戻ると再び表示されます。
+OpenCodeはLocationごとに別のJustice instanceを持ちます。Sessionが移動すると（AgentがWorktreeを作成して`session.move`を呼ぶ場合など）、移動先のinstanceではDaily・S4 Advisory・S4 Subagent RoutingがすべてOFFで始まります。状態は引き継がれません。移動先で機能を再び有効にできるのは、有効にした[Session移動への追従](#session移動への追従)だけです。移動元のinstanceは状態を保持するため、戻ると再び表示されます。
 
-移動先で必要なものを明示的に再有効化してください。
+Session移動への追従が無効の場合や、機能が再び有効にならなかった場合は、移動先で必要なものを明示的に再有効化してください。
 
 ```text
 /justice-on
@@ -204,7 +204,7 @@ OpenCodeはLocationごとに別のJustice instanceを持ちます。Sessionが�
 /justice-s4-routing-on
 ```
 
-`/justice-on`は移動先で新しいEpochを開始します。それ以前の変更は帰属しません。再有効化するまで、`model`を省略したSubagent呼び出しをS4 Routingは補完しません。
+`/justice-on`は移動先で新しいEpochを開始します。[Session移動への追従](#session移動への追従)ですでに開始されていた場合も同じです。それ以前の変更は帰属しません。再有効化するまで、`model`を省略したSubagent呼び出しをS4 Routingは補完しません。
 
 `/justice-s4-status`と`/justice-s4-routing-status`は、`record=`、`scope=`と、必要に応じて`note=`、`next=`の行を末尾に追加します。
 
@@ -229,7 +229,7 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 
 ### Session移動への追従
 
-[`options.followSessionMove`](configuration.md#follow-session-move)を有効にすると、Sessionが同じRepositoryの別のWorktreeへ移動したとき、ONにしていた機能を移動先の最初の要求より前に再び有効にします。
+[`options.followSessionMove`](configuration.md#follow-session-move)を、機能をONにした場所と移動先の両方で有効にすると、Sessionが同じRepositoryの別のWorktreeへ移動したとき、ONにしていた機能を移動先の最初の要求より前に再び有効にします。
 
 | 引き継ぐ | 引き継がない |
 | --- | --- |
@@ -238,7 +238,7 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 | 利用者の意思だけ | Epoch、Baseline、Snapshot、観測内容。Dailyは移動先のHEADで`epoch=1`から始まり、S4は移動先の設定を読みます |
 
 - 移動先で自分がONまたはOFFにした機能は、そのまま変えません。
-- ある場所で行ったOFFは、別の場所に残っている以前のONも止めます（`OFF_BY_OWNER_ELSEWHERE`）。これはJusticeがそのOFFを覚えている間だけです。24時間の無操作、128 Sessionの超過、別cloneでのONがあると、破棄されていないInstanceは以前のONを保持し続ける可能性があります。
+- ある場所で行ったOFFは、別の場所に残っている以前のONも止めます（`OFF_BY_OWNER_ELSEWHERE`）。これはJusticeがそのOFFを覚えている間だけです。24時間の無操作、システム時計の巻き戻り、128 Sessionの超過、別cloneでのONがあると、破棄されていないInstanceは以前のONを保持し続ける可能性があります。
 - 待つのは最大5秒です。間に合わなかった機能はその場所ではOFFのままで、後から有効になることはありません。`/justice-on`、`/justice-s4-on`、`/justice-s4-routing-on`を実行し直してください。機能の起動に失敗した場合（S4設定の不正など）、Server再起動後、同じ場所でPluginが作り直された場合も同じです。
 - `/justice-status`には`followSessionMove=ENABLED`または`UNAVAILABLE (CONFIG_INVALID | CONTEXT_UNAVAILABLE | ROOT_UNVERIFIED | SHARING_UNAVAILABLE | HOOK_FAILED)`が表示されます。`ENABLED`は各機能の状態ではありません。状態はDaily、S4、RoutingのSTATUS行で確認してください。
 - [診断トレース](#診断トレース)が有効なら、`FOLLOW`行で判定内容を確認できます。`FOLLOW ARRIVED daily=… s4=… routing=…`（`REACTIVATE`は再有効化を試行、`LOCAL_STATE`はこの場所で操作済み、`OWNER_OFF`、`NOT_PERMITTED`）、`FOLLOW WAIT_LIMIT`（5秒を超過）、`FOLLOW REFUSED reason=…`（`OTHER_REPOSITORY`、`ROOT_UNVERIFIED`、`SUPERSEDED`）です。各機能の成否は、通常の`DAILY ON`、`S4 ON`、`S4 ON_FAILED`、`ROUTING ON`行に表示されます。
@@ -249,7 +249,7 @@ Dailyの有効なEpochがあるとき、`/justice-status`と`/justice-report`は
 [`options.sessionState`](configuration.md#session-state-context)を有効にすると、Root Sessionの要求ごとに、現在のLocationでのDaily Advisory、S4 Advisory、S4 Subagent Routingの状態を示す短いブロックが付きます。状態と理由コードは`/justice-status`、`/justice-s4-status`、`/justice-s4-routing-status`と同じです。移動後は移動先の状態を示すため、[Session移動への追従](#session移動への追従)で再び有効になった場合を除き、通常は`NO_EPOCH_IN_THIS_INSTANCE`または`NO_RECORD_IN_THIS_INSTANCE`付きのOFFになります。
 
 - ONでない機能がTaskに必要な場合、ブロックはAgentに、対応するコマンドを一度だけ伝えるよう求めます。実行するのは利用者だけで、自動では有効になりません。Agentがこの文面に従うことは保証できません。
-- 明示的にOFFにした機能と、記録の喪失が分かっている機能（`OFF_HISTORY_UNAVAILABLE`、`HISTORY_UNAVAILABLE`）のコマンドは案内しません。対象は、このInstanceがまだ観測できる記録に限られます。別のLocationで行ったOFFは確認できません。また、一度もONにせずに行ったDailyのOFFは、記録が失われると記録なしと区別できません。
+- 明示的にOFFにした機能と、記録の喪失が分かっている機能（`OFF_HISTORY_UNAVAILABLE`、`HISTORY_UNAVAILABLE`）のコマンドは案内しません。対象は、このInstanceが観測できる範囲に限られます。別のLocationで行ったOFFは、[Session移動への追従](#session移動への追従)を通じてのみ反映されます。ここでONだった機能は`OFF_BY_OWNER_ELSEWHERE`として停止し、コマンドは案内しません。ここでONでなかった機能は再有効化を見送るだけなので、記録なしと表示され、コマンドが案内されることがあります。追従が無効の場合や、OFFを記憶していない場合は、別の場所のOFFは確認できません。また、一度もONにせずに行ったDailyのOFFは、記録が失われると記録なしと区別できません。
 - `UNKNOWN (LOCATION_MISMATCH)`は、このInstanceが担当するLocationにSessionがいないことを示します。ONを意味することはありません。
 - Routingの`ON`は利用者のopt-inだけを示します。S4 AdvisoryがONでない間は効果がなく、モデルが補完された証拠にもなりません。
 - Sessionを移動せずに別のWorktreeで作業しても、ブロックは変わりません。
