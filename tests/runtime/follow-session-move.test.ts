@@ -185,6 +185,30 @@ describe("setup", () => {
     await h.move.dispose();
     expect(h.disposedHooks()).toBe(1);
   });
+
+  it.each(["succeeds", "fails"])("unregisters a hook that arrives after dispose, when unregistering %s", async (end) => {
+    const registration = deferred<{ dispose(): Promise<void> }>();
+    let unregistered = 0;
+    const move = await createFollowSessionMove(
+      {
+        options: { followSessionMove: { enabled: true } },
+        location: { directory: MAIN, project: { id: "p", directory: MAIN, canonical: MAIN } },
+        session: { get: async () => sessionAt(MAIN), hook: () => registration.promise },
+      },
+      { verifyRoot: async () => ({ ok: true, root: MAIN, kind: "MAIN" }), ledgerHost: {} },
+    );
+    const registering = move.register(() => ({}));
+    await move.dispose();
+    registration.resolve({
+      dispose: async () => {
+        unregistered += 1;
+        if (end === "fails") throw new Error("x");
+      },
+    });
+    await registering;
+    expect(unregistered).toBe(1);
+    expect(move.statusLine()).toBe("followSessionMove=ENABLED (owner opt-in; not the current state of any feature)");
+  });
 });
 
 describe("isAttributed", () => {

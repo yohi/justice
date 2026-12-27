@@ -445,6 +445,16 @@ export async function createFollowSessionMove(
     }
   };
 
+  const unregister = async (): Promise<void> => {
+    const current = registration;
+    registration = undefined;
+    try {
+      await current?.dispose();
+    } catch {
+      // fail-open
+    }
+  };
+
   return Object.freeze({
     owner,
     statusLine(): string | undefined {
@@ -462,17 +472,13 @@ export async function createFollowSessionMove(
         unavailable = "HOOK_FAILED";
         active = undefined;
       }
+      // dispose() ran while the Host was registering, so it could not see this handle.
+      if (disposed) await unregister();
     },
     async dispose(): Promise<void> {
       disposed = true;
       for (const [sessionID, run] of [...runs]) close(sessionID, run, "DISPOSE");
-      const current = registration;
-      registration = undefined;
-      try {
-        await current?.dispose();
-      } catch {
-        // fail-open
-      }
+      await unregister();
     },
   });
 }
