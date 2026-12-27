@@ -61,6 +61,7 @@ export const TRACE_S4_FAILURES = [
 ] as const;
 export const TRACE_DAILY_STATE_REASONS = [
   "OFF_EXPLICIT_IN_THIS_INSTANCE",
+  "OFF_BY_OWNER_ELSEWHERE",
   "OFF_HISTORY_UNAVAILABLE",
   "NO_EPOCH_IN_THIS_INSTANCE",
   "BASELINE_UNAVAILABLE",
@@ -78,6 +79,7 @@ export const TRACE_DAILY_STATE_REASONS = [
 ] as const;
 export const TRACE_S4_STATE_REASONS = [
   "OFF_EXPLICIT_IN_THIS_INSTANCE",
+  "OFF_BY_OWNER_ELSEWHERE",
   "ON_FAILED_IN_THIS_INSTANCE",
   "ON_PENDING",
   "NO_RECORD_IN_THIS_INSTANCE",
@@ -107,11 +109,22 @@ export type TraceView = Readonly<{
   routing: "ON" | OffView<S4StateReason>;
 }>;
 
+export const TRACE_FOLLOW_DECISIONS = ["REACTIVATE", "LOCAL_STATE", "OWNER_OFF", "NOT_PERMITTED"] as const;
+export const TRACE_FOLLOW_REFUSALS = ["OTHER_REPOSITORY", "ROOT_UNVERIFIED", "SUPERSEDED"] as const;
+export type FollowDecision = (typeof TRACE_FOLLOW_DECISIONS)[number];
+/** What the follow-session-move hook observed at the destination. */
+export type FollowTraceEvent =
+  | Readonly<{ kind: "FOLLOW"; code: "ARRIVED"; daily: FollowDecision; s4: FollowDecision; routing: FollowDecision }>
+  | Readonly<{ kind: "FOLLOW"; code: "WAIT_LIMIT" }>
+  | Readonly<{ kind: "FOLLOW"; code: "REFUSED"; reason: (typeof TRACE_FOLLOW_REFUSALS)[number] }>;
+
 export type TraceEvent =
+  | FollowTraceEvent
+  | Readonly<{ kind: "DAILY"; code: "OFF_BY_OWNER_ELSEWHERE" }>
   | Readonly<{ kind: "DAILY"; code: "ON"; epoch: number; baseline: DailyBaseline }>
   | Readonly<{ kind: "DAILY"; code: "ON_FAILED"; reason: "INTERNAL_ERROR" | "UNKNOWN_REASON" }>
   | Readonly<{ kind: "DAILY"; code: "OFF_EXPLICIT" }>
-  | Readonly<{ kind: "S4" | "ROUTING"; code: "ON" | "OFF_EXPLICIT" }>
+  | Readonly<{ kind: "S4" | "ROUTING"; code: "ON" | "OFF_EXPLICIT" | "OFF_BY_OWNER_ELSEWHERE" }>
   | Readonly<{ kind: "S4"; code: "ON_FAILED"; reason: S4Failure }>
   | Readonly<{ kind: "ROUTING"; code: "ON_FAILED"; reason: "SESSION_CAPACITY" | "UNKNOWN_REASON" }>
   | Readonly<{ kind: "WORKTREE_CREATE"; code: "COMPLETED" | "FAILED" | "UNKNOWN" }>
@@ -177,11 +190,31 @@ function normalizeView(value: unknown): TraceView | "LOCATION_MISMATCH" | null {
   return Object.freeze({ daily, s4, routing });
 }
 
+function normalizeFollow(value: Record<string, unknown>): TraceEvent | null {
+  const { code } = value;
+  if (code === "WAIT_LIMIT") return { kind: "FOLLOW", code };
+  if (code === "REFUSED") {
+    const { reason } = value;
+    return listed(TRACE_FOLLOW_REFUSALS, reason) ? { kind: "FOLLOW", code, reason } : null;
+  }
+  const { daily, s4, routing } = value;
+  if (
+    code !== "ARRIVED" ||
+    !listed(TRACE_FOLLOW_DECISIONS, daily) ||
+    !listed(TRACE_FOLLOW_DECISIONS, s4) ||
+    !listed(TRACE_FOLLOW_DECISIONS, routing)
+  )
+    return null;
+  return { kind: "FOLLOW", code, daily, s4, routing };
+}
+
 function normalize(value: Record<string, unknown>): TraceEvent | null {
   const { kind, code } = value;
   switch (kind) {
+    case "FOLLOW":
+      return normalizeFollow(value);
     case "DAILY": {
-      if (code === "OFF_EXPLICIT") return { kind, code };
+      if (code === "OFF_EXPLICIT" || code === "OFF_BY_OWNER_ELSEWHERE") return { kind, code };
       if (code === "ON_FAILED")
         return { kind, code, reason: reasonOf(["INTERNAL_ERROR"], value.reason) };
       const { epoch } = value;
@@ -190,7 +223,8 @@ function normalize(value: Record<string, unknown>): TraceEvent | null {
     }
     case "S4":
     case "ROUTING": {
-      if (code === "ON" || code === "OFF_EXPLICIT") return { kind, code };
+      if (code === "ON" || code === "OFF_EXPLICIT" || code === "OFF_BY_OWNER_ELSEWHERE")
+        return { kind, code };
       if (code !== "ON_FAILED") return null;
       return kind === "S4"
         ? { kind, code, reason: reasonOf(TRACE_S4_FAILURES, value.reason) }

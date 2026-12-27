@@ -158,3 +158,35 @@ describe("toTraceView", () => {
     });
   });
 });
+
+describe("follow session move vocabulary", () => {
+  const ARRIVED = { kind: "FOLLOW", code: "ARRIVED", daily: "REACTIVATE", s4: "LOCAL_STATE", routing: "NOT_PERMITTED" };
+
+  it.each([
+    { kind: "DAILY", code: "OFF_BY_OWNER_ELSEWHERE" },
+    { kind: "S4", code: "OFF_BY_OWNER_ELSEWHERE" },
+    { kind: "ROUTING", code: "OFF_BY_OWNER_ELSEWHERE" },
+    ARRIVED,
+    { ...ARRIVED, daily: "OWNER_OFF" },
+    { kind: "FOLLOW", code: "WAIT_LIMIT" },
+    { kind: "FOLLOW", code: "REFUSED", reason: "OTHER_REPOSITORY" },
+    { kind: "FOLLOW", code: "REFUSED", reason: "ROOT_UNVERIFIED" },
+    { kind: "FOLLOW", code: "REFUSED", reason: "SUPERSEDED" },
+  ])("keeps %j", (event) => {
+    expect(normalizeTraceEvent({ ...event, path: "/home/x" })).toEqual(event);
+  });
+
+  it.each([
+    { ...ARRIVED, s4: LOOKALIKE },
+    { kind: "FOLLOW", code: "ARRIVED", daily: "REACTIVATE" },
+    { kind: "FOLLOW", code: LOOKALIKE },
+    { kind: "FOLLOW", code: "REFUSED", reason: LOOKALIKE },
+  ])("rejects %j", (event) => {
+    expect(normalizeTraceEvent(event)).toBeNull();
+  });
+
+  it("accepts OFF_BY_OWNER_ELSEWHERE as a state reason", () => {
+    expect(TRACE_DAILY_STATE_REASONS).toContain("OFF_BY_OWNER_ELSEWHERE");
+    expect(TRACE_S4_STATE_REASONS).toContain("OFF_BY_OWNER_ELSEWHERE");
+  });
+});

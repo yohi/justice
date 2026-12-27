@@ -183,7 +183,7 @@ GAP-05 is an observation of the reviewer's report, not a Justice judgement. Know
 
 - A missing record is never proof that the session was not turned on or off.
 - `lastEpoch` means an epoch was issued, not that a baseline was confirmed.
-- After moving to another worktree, compare `location=` with the earlier output and run `/justice-on` at the new location. That starts a new epoch; earlier observations are not restored.
+- After moving to another worktree, compare `location=` with the earlier output. Unless [follow session move](#follow-session-move) already started an epoch there, run `/justice-on` at the new location. A new epoch does not restore earlier observations.
 - Tokens are comparable only within the same process and module instance (they use a temporary in-memory key). Nothing is persisted or shared across instances.
 - `delegation:` lines separate configuration, registration, Policy Skill addition and Map injection counts. Counts cover only verified root requests while the session record is retained, not a cumulative total. `delegation.provider=NOT_VERIFIABLE` and `subagent=NOT_OBSERVED` mean Justice does not observe provider delivery, Policy Skill loading or native subagent use; a context addition is not provider delivery.
 
@@ -191,9 +191,9 @@ The independent Git worktree comparison describes worktree changes, not agent au
 
 ### After a Session moves to another Worktree
 
-OpenCode keeps one Justice instance per location. When a Session moves (for example when the agent creates a Worktree and calls `session.move`), the instance at the new location starts with Daily, S4 Advisory and S4 Subagent Routing all OFF. Nothing is carried over. The instance you left keeps its state, so moving back shows it again.
+OpenCode keeps one Justice instance per location. When a Session moves (for example when the agent creates a Worktree and calls `session.move`), the instance at the new location starts with Daily, S4 Advisory and S4 Subagent Routing all OFF. No state is carried over; only [follow session move](#follow-session-move), when enabled, can turn features back on there. The instance you left keeps its state, so moving back shows it again.
 
-Re-enable explicitly at the new location, as needed:
+If follow session move is not enabled, or a feature did not turn on again, re-enable explicitly at the new location, as needed:
 
 ```text
 /justice-on
@@ -201,7 +201,7 @@ Re-enable explicitly at the new location, as needed:
 /justice-s4-routing-on
 ```
 
-`/justice-on` starts a new epoch there. Changes made before it are not attributed. Until then, model-omitted subagent calls are not completed by S4 Routing.
+`/justice-on` starts a new epoch there, also when one was already started by [follow session move](#follow-session-move). Changes made before it are not attributed. Until then, model-omitted subagent calls are not completed by S4 Routing.
 
 `/justice-s4-status` and `/justice-s4-routing-status` append `record=`, `scope=` and, when useful, `note=` and `next=` lines:
 
@@ -224,12 +224,29 @@ With an active Daily epoch, `/justice-status` and `/justice-report` also print `
 
 `missedOperations=NOT_DETERMINED` always: Justice does not know what, how much or how long it missed. The epoch and baseline are not changed. If you need an uninterrupted record, move to the Worktree first and then run `/justice-run`, or start a new epoch with `/justice-on`.
 
+### Follow session move
+
+With [`options.followSessionMove`](configuration.md#follow-session-move) enabled both where you turned a feature on and where the session arrives, Justice turns back on, before the first request at the destination, the features you had ON when the session moved to another Worktree of the same repository.
+
+| Follows | Does not follow |
+| --- | --- |
+| Daily Advisory, S4 Advisory and S4 Subagent Routing that **you** turned ON in this session | Anything you turned OFF last, or never turned ON. `/justice-run` turns on Daily and S4 only, so Routing follows only after `/justice-s4-routing-on` |
+| Moves A to B to C, and back | A different session (including children and forks), another project or clone, a Workspace |
+| Your intent only | Epochs, baselines, snapshots and observations. Daily starts at `epoch=1` with the destination's HEAD; S4 reads the destination's configuration |
+
+- A feature you already turned ON or OFF at the destination is left as you set it.
+- An OFF you give at one location also turns off an older ON still held at another (`OFF_BY_OWNER_ELSEWHERE`). This holds only while Justice still remembers the OFF: after 24 hours without use, a system clock that went back, more than 128 sessions, or an ON from another clone, an instance that is still alive may keep its older ON.
+- Justice waits at most 5 seconds. What is not ready by then stays OFF at this location and is not turned on later. Run `/justice-on`, `/justice-s4-on` or `/justice-s4-routing-on` again. The same applies when a feature failed to start (for example an invalid S4 configuration), after a server restart and after the plugin was rebuilt at the same location.
+- `/justice-status` shows `followSessionMove=ENABLED` or `UNAVAILABLE (CONFIG_INVALID | CONTEXT_UNAVAILABLE | ROOT_UNVERIFIED | SHARING_UNAVAILABLE | HOOK_FAILED)`. `ENABLED` is not the state of any feature: read the Daily, S4 and Routing STATUS lines for that.
+- With [diagnostic trace](#diagnostic-trace) on, `FOLLOW` lines show what was decided: `FOLLOW ARRIVED daily=… s4=… routing=…` (`REACTIVATE` tried, `LOCAL_STATE` already handled here, `OWNER_OFF`, `NOT_PERMITTED`), `FOLLOW WAIT_LIMIT` (the 5 seconds passed) and `FOLLOW REFUSED reason=…` (`OTHER_REPOSITORY`, `ROOT_UNVERIFIED`, `SUPERSEDED`). Success and failure of each feature appear as the usual `DAILY ON`, `S4 ON`, `S4 ON_FAILED` and `ROUTING ON` lines.
+- Being turned on again does not mean that the agent follows the guidance, that Routing was applied or that anything reached a provider.
+
 ### Session state for the agent
 
-With [`options.sessionState`](configuration.md#session-state-context) enabled, each request of a root session carries a short block with the state of Daily Advisory, S4 Advisory and S4 Subagent Routing at the session's current location. The states and reason codes are the same as in `/justice-status`, `/justice-s4-status` and `/justice-s4-routing-status`. After a move, the block shows the state of the new location, usually OFF with `NO_EPOCH_IN_THIS_INSTANCE` or `NO_RECORD_IN_THIS_INSTANCE`.
+With [`options.sessionState`](configuration.md#session-state-context) enabled, each request of a root session carries a short block with the state of Daily Advisory, S4 Advisory and S4 Subagent Routing at the session's current location. The states and reason codes are the same as in `/justice-status`, `/justice-s4-status` and `/justice-s4-routing-status`. After a move, the block shows the state of the new location, usually OFF with `NO_EPOCH_IN_THIS_INSTANCE` or `NO_RECORD_IN_THIS_INSTANCE` unless [follow session move](#follow-session-move) turned features back on.
 
 - If a feature that is not ON matters to the task, the block asks the agent to name the command to you once. Only you run it; nothing is turned on for you. The wording cannot guarantee that the agent follows it.
-- After an explicit OFF, or when the record is known to be lost (`OFF_HISTORY_UNAVAILABLE`, `HISTORY_UNAVAILABLE`), no command is offered for that feature. This covers only what this instance can still observe: an OFF you made at another location cannot be seen here, and a lost record of a Daily OFF made before any ON looks the same as no record.
+- After an explicit OFF, or when the record is known to be lost (`OFF_HISTORY_UNAVAILABLE`, `HISTORY_UNAVAILABLE`), no command is offered for that feature. This covers only what this instance can observe. An OFF you made at another location is seen only through [follow session move](#follow-session-move): a feature that was ON here is then turned off as `OFF_BY_OWNER_ELSEWHERE` and no command is offered. A feature that was not ON here is only not turned on again, so it can still show no record and its command can be offered. Without follow session move, or once the OFF is no longer remembered, an OFF made elsewhere cannot be seen here. A lost record of a Daily OFF made before any ON looks the same as no record.
 - `UNKNOWN (LOCATION_MISMATCH)` means that the session is no longer at the location this instance serves. It is never a sign that a feature is ON.
 - Routing `ON` is your opt-in only. It has no effect while S4 Advisory is not ON, and it does not prove that a model was filled in.
 - Working in another Worktree without moving the session does not change the block.

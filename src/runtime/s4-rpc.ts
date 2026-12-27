@@ -19,6 +19,7 @@ import {
 } from "./observation-identity";
 import { activationRecordCode, createActivationRecords, formatActivationRecord, type ActivationSubject } from "./s4-activation-record";
 import type { S4AdvisoryService, S4StatusEntry, S4StatusSnapshot } from "./s4-advisory";
+import type { FollowOutcome, FollowOwner, FollowRun, FollowTarget } from "./follow-session-move";
 import type { S4SubagentRoutingProjection } from "./s4-subagent-routing";
 import { createS4SubagentRoutingSessions, type S4SubagentRoutingSessions } from "./s4-subagent-routing-session";
 
@@ -305,12 +306,30 @@ const unavailable = (reason: S4UnavailableReason, state?: "OFF" | "UNKNOWN", pro
     ? `${PREFIX}: UNAVAILABLE reason=${reason} (no change applied by this request; advisory only, not authorization)`
     : `${PREFIX}: UNAVAILABLE reason=${reason} state=${state}${projectRoot === undefined ? "" : ` projectRoot=${projectRoot}`} (advisory only, not authorization)`);
 
+/** An OFF this instance cannot accept still withdraws the permission to follow a Session move. */
+function reportUnreadOff(
+  request: S4RpcRequest,
+  follow: Readonly<{ directory: string; owner: FollowOwner }>,
+): void {
+  const { command, sessionID } = request;
+  if (request.directory !== follow.directory) return;
+  if (command !== "justice-s4-off" && command !== "justice-s4-routing-off") return;
+  try {
+    follow.owner.off(sessionID, command === "justice-s4-off" ? "s4" : "routing", undefined);
+  } catch {
+    /* fail-open */
+  }
+}
+
 /** Fixed answer for a registered RPC that cannot serve S4 (invalid configuration, unsupported workspace). */
 export function createS4FixedResponder(
   reason: "CONFIG_INVALID" | "CONTEXT_UNAVAILABLE" | "WORKSPACE_UNSUPPORTED",
+  follow?: Readonly<{ directory: string; owner: FollowOwner }>,
 ): (input: unknown) => Promise<S4RpcResponse> {
   return async (input: unknown): Promise<S4RpcResponse> => {
-    if (parseS4RpcRequest(input) === null) return rejected("INVALID_REQUEST");
+    const request = parseS4RpcRequest(input);
+    if (request === null) return rejected("INVALID_REQUEST");
+    if (follow !== undefined) reportUnreadOff(request, follow);
     return reason === "WORKSPACE_UNSUPPORTED" ? rejected(reason) : unavailable(reason);
   };
 }
@@ -339,6 +358,8 @@ export type S4CommandDeps = Readonly<{
   identity?: ObservationIdentity;
   /** Display-only notification of a completed state transition; its errors are contained. */
   onTransition?(sessionID: string, event: S4TransitionEvent): void;
+  /** Follow session move: owner ON/OFF and STATUS are reported to it. */
+  followOwner?: FollowOwner;
 }>;
 
 export type S4TransitionEvent = Extract<TraceEvent, { kind: "S4" | "ROUTING" }>;
@@ -362,6 +383,8 @@ export type S4SessionState = Readonly<{ advisory: FeatureState; routing: Feature
 
 export type S4CommandController = Readonly<{
   routingSessions: S4SubagentRoutingSessions;
+  /** Automatic re-activation after a verified Session move. */
+  follow: Readonly<{ s4: FollowTarget; routing: FollowTarget }>;
   /** Synchronous and read-only; the caller validates the Session. Routing is the opt-in, not its application. */
   sessionState(sessionID: string): S4SessionState;
   /** Validates an untrusted RPC input, then runs the single command operation. */
@@ -394,6 +417,12 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   const activeGeneration = new Map<string, number>();
   // Routing ON/OFF is ordered on its own, so Advisory commands never supersede it or the reverse.
   const routingGeneration = new Map<string, number>();
+  // Whether work in progress is still current is tracked apart from the order of owner operations:
+  // voiding work removes or replaces the token and never issues an operation number. Routing has no
+  // work in progress and needs none.
+  const activations = new Map<string, object>();
+  const working = new Map<string, object>(); // token of an ON that has not finished
+  const automatic = new Map<string, object>(); // token of an unfinished automatic activation
   let disposed = false;
   let sequence = 0;
   const identity = deps.identity ?? createRegistrationIdentity();
@@ -407,6 +436,14 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       deps.onTransition?.(sessionID, event);
     } catch {
       /* diagnostic only */
+    }
+  };
+  /** A follow notification never affects the operation it describes. */
+  const followed = <T>(action: (owner: FollowOwner) => T): T | undefined => {
+    try {
+      return deps.followOwner === undefined ? undefined : action(deps.followOwner);
+    } catch {
+      return undefined;
     }
   };
   const notifyFailure = (sessionID: string, reason: S4UnavailableReason): void =>
@@ -474,10 +511,14 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
   };
 
   /** Undefined when the Host confirms this session in this location; otherwise the fixed failure. */
-  const validateSession = async (sessionID: string): Promise<S4RpcResponse | undefined> => {
+  const validateSession = async (
+    sessionID: string,
+    seen?: (session: unknown) => void,
+  ): Promise<S4RpcResponse | undefined> => {
     let session: unknown;
     try {
       session = await deps.getSession(sessionID);
+      seen?.(session);
     } catch (error) {
       return notFound(error) ? rejected("SESSION_MISMATCH") : unavailable("NATIVE_READ_FAILED");
     }
@@ -485,7 +526,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     return reason === undefined ? undefined : rejected(reason);
   };
 
-  const current = (sessionID: string, order: number): boolean => !disposed && activeGeneration.get(sessionID) === order;
+  const current = (sessionID: string, token: object): boolean => !disposed && activations.get(sessionID) === token;
   const stale = (): S4RpcResponse => (disposed ? unavailable("DISPOSED") : rejected("SUPERSEDED"));
   /** Only for the current generation: confirm OFF (never restore an older ON). `projectRoot` only from loadInput failures. */
   const failOff = (sessionID: string, reason: S4UnavailableReason, projectRoot?: ProjectRootStatus): S4RpcResponse => {
@@ -511,6 +552,8 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     if (snapshot.state === "ON" && snapshot.configMeta !== undefined && deps.currentConfigRevision !== undefined) {
       current = await readRevision();
       if (disposed) return unavailable("DISPOSED");
+      // An OFF given elsewhere during the await applies before the state is read again.
+      followed((owner) => owner.reflect(sessionID));
       // Re-read the committed state after the await; the active snapshot itself is never recomputed.
       snapshot = service.statusSnapshot(sessionID, directory);
     }
@@ -523,34 +566,128 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     return response(rendered.ok ? "OK" : "UNAVAILABLE", text);
   };
 
-  const activate = async (sessionID: string, order: number): Promise<S4RpcResponse> => {
+  /**
+   * Shared by the owner ON and the automatic one. With `run` (automatic), validity is checked after
+   * every await before the result is looked at, and undefined means "discarded without effect".
+   */
+  const activate = async (
+    sessionID: string,
+    token: object,
+    run?: FollowRun,
+    established?: () => void,
+  ): Promise<S4RpcResponse | undefined> => {
+    const lost = (): boolean => !current(sessionID, token) || (run !== undefined && !run.holds());
+    const discarded = (): S4RpcResponse | undefined => (run === undefined ? stale() : undefined);
     let result: ActivationResult;
     try {
       result = await deps.loadInput();
     } catch {
-      return current(sessionID, order) ? failOff(sessionID, "NATIVE_READ_FAILED", "UNKNOWN") : stale();
+      return lost() ? discarded() : failOff(sessionID, "NATIVE_READ_FAILED", "UNKNOWN");
     }
-    // Current generation first: an older result (success or failure) never turns a newer ON off.
-    if (!current(sessionID, order)) return stale();
+    // Validity first: an older result (success or failure) never turns a newer state off.
+    if (lost()) return discarded();
     if (!isRecord(result) || (result.ok !== true && !ACTIVATION_FAILURES.has(result.reason))) {
       return failOff(sessionID, "ACTIVATION_FAILED", isRecord(result) ? toProjectRootStatus(result.projectRoot) : "UNKNOWN");
     }
     if (!result.ok) return failOff(sessionID, result.reason, toProjectRootStatus(result.projectRoot));
     const input = result.value;
     // Final identity recheck after the awaited Native reads.
-    const recheck = await validateSession(sessionID);
-    if (!current(sessionID, order)) return stale();
-    if (recheck !== undefined) return failOff(sessionID, recheck.outcome === "UNAVAILABLE" ? "NATIVE_READ_FAILED" : "ACTIVATION_FAILED");
-    // Synchronous commit: no await between the generation check, activation and snapshot.
+    if (run === undefined) {
+      const recheck = await validateSession(sessionID);
+      if (lost()) return discarded();
+      if (recheck !== undefined) return failOff(sessionID, recheck.outcome === "UNAVAILABLE" ? "NATIVE_READ_FAILED" : "ACTIVATION_FAILED");
+    } else {
+      // Attribution through the run, so a late read cannot reach the diagnostics.
+      const confirmed = await run.confirm(() => current(sessionID, token));
+      if (lost() || !confirmed) return undefined;
+    }
+    // Synchronous commit: no await between the validity check, activation and snapshot.
     if (service.onMulti(sessionID, directory, input) !== true) return failOff(sessionID, "ACTIVATION_FAILED");
     const snapshot = service.statusSnapshot(sessionID, directory);
     if (snapshot.state !== "ON") return failOff(sessionID, "SNAPSHOT_INVALID");
     const rendered = renderS4Status(snapshot, version);
     if (!rendered.ok) return failOff(sessionID, "SNAPSHOT_INVALID");
     activationRecords.set(sessionID, "ON");
+    established?.();
     notify(sessionID, { kind: "S4", code: "ON" });
     return response("OK", `${PREFIX}: ON applied for this session.\n${rendered.text}`);
   };
+
+  const followS4: FollowTarget = Object.freeze({
+    handled: (sessionID: string): boolean => activeGeneration.has(sessionID),
+    async activate(sessionID: string, run: FollowRun): Promise<FollowOutcome> {
+      if (disposed) return "DISCARDED";
+      // Operation number 0: handled here, and lower than any owner number, pending or later.
+      activeGeneration.set(sessionID, 0);
+      const token = {};
+      activations.set(sessionID, token);
+      working.set(sessionID, token);
+      automatic.set(sessionID, token);
+      const settle = (): FollowOutcome => {
+        if (working.get(sessionID) === token) working.delete(sessionID);
+        if (automatic.get(sessionID) === token) automatic.delete(sessionID);
+        return "SETTLED";
+      };
+      try {
+        service.off(sessionID);
+        activationRecords.set(sessionID, "ON_REQUESTED");
+        return (await activate(sessionID, token, run)) === undefined ? "DISCARDED" : settle();
+      } catch {
+        if (!current(sessionID, token) || !run.holds()) return "DISCARDED";
+        failOff(sessionID, "ACTIVATION_FAILED");
+        return settle();
+      }
+    },
+    abandon(sessionID: string): void {
+      const token = automatic.get(sessionID);
+      automatic.delete(sessionID);
+      if (token === undefined || !current(sessionID, token)) return;
+      activations.delete(sessionID);
+      working.delete(sessionID);
+      failOff(sessionID, "ACTIVATION_FAILED");
+    },
+    retire(sessionID: string): void {
+      if (disposed) return;
+      const token = activations.get(sessionID);
+      const busy = token !== undefined && working.get(sessionID) === token;
+      if (!busy && service.statusSnapshot(sessionID, directory).state === "OFF") return;
+      activations.delete(sessionID);
+      working.delete(sessionID);
+      service.off(sessionID);
+      activationRecords.set(sessionID, "OFF_BY_OWNER_ELSEWHERE");
+      notify(sessionID, { kind: "S4", code: "OFF_BY_OWNER_ELSEWHERE" });
+    },
+  });
+
+  /** Sets the opt-in and records the outcome; returns the resulting state. */
+  const applyRoutingOn = (sessionID: string): boolean => {
+    routingSessions.turnOn(sessionID);
+    const on = routingSessions.isOn(sessionID);
+    routingRecords.set(sessionID, on ? "ON" : "ON_FAILED");
+    notify(
+      sessionID,
+      on ? { kind: "ROUTING", code: "ON" } : { kind: "ROUTING", code: "ON_FAILED", reason: "SESSION_CAPACITY" },
+    );
+    return on;
+  };
+
+  const followRouting: FollowTarget = Object.freeze({
+    handled: (sessionID: string): boolean => routingGeneration.has(sessionID),
+    async activate(sessionID: string, run: FollowRun): Promise<FollowOutcome> {
+      if (disposed) return "DISCARDED";
+      routingGeneration.set(sessionID, 0);
+      if (!run.holds()) return "DISCARDED";
+      if (deps.routingAvailable?.() !== false) applyRoutingOn(sessionID);
+      return "SETTLED";
+    },
+    abandon: (): void => {},
+    retire(sessionID: string): void {
+      if (disposed || !routingSessions.isOn(sessionID)) return;
+      routingSessions.turnOff(sessionID);
+      routingRecords.set(sessionID, "OFF_BY_OWNER_ELSEWHERE");
+      notify(sessionID, { kind: "ROUTING", code: "OFF_BY_OWNER_ELSEWHERE" });
+    },
+  });
 
   const executeS4Command = async (request: S4RpcRequest): Promise<S4RpcResponse> => {
     const { command, sessionID } = request;
@@ -561,9 +698,15 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
         if (request.directory !== directory) return rejected("LOCATION_MISMATCH");
         const routingMutation = command !== "justice-s4-routing-status";
         const arrival = routingMutation ? ++sequence : 0;
-        const failure = await validateSession(sessionID);
+        let session: unknown;
+        const failure = await validateSession(sessionID, (value) => (session = value));
         if (disposed) return unavailable("DISPOSED");
-        if (failure !== undefined) return failure;
+        if (failure !== undefined) {
+          // Not accepted, but still a withdrawal unless a later operation already won over it.
+          if (command === "justice-s4-routing-off" && arrival >= (routingGeneration.get(sessionID) ?? 0))
+            followed((owner) => owner.off(sessionID, "routing", session));
+          return failure;
+        }
         if (command !== "justice-s4-routing-off" && deps.routingAvailable?.() === false) {
           return response(
             "UNAVAILABLE",
@@ -575,19 +718,15 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
           if (arrival < (routingGeneration.get(sessionID) ?? 0)) return rejected("SUPERSEDED");
           routingGeneration.set(sessionID, arrival);
         }
-        if (command === "justice-s4-routing-on") routingSessions.turnOn(sessionID);
+        if (command === "justice-s4-routing-status") followed((owner) => owner.reflect(sessionID));
+        if (command === "justice-s4-routing-on") {
+          const handle = followed((owner) => owner.on(sessionID, "routing", session));
+          if (applyRoutingOn(sessionID)) followed(() => handle?.established());
+        }
         if (command === "justice-s4-routing-off") routingSessions.turnOff(sessionID);
         const state = routingSessions.isOn(sessionID) ? "ON" : "OFF";
-        if (command === "justice-s4-routing-on") {
-          routingRecords.set(sessionID, state === "ON" ? "ON" : "ON_FAILED");
-          notify(
-            sessionID,
-            state === "ON"
-              ? { kind: "ROUTING", code: "ON" }
-              : { kind: "ROUTING", code: "ON_FAILED", reason: "SESSION_CAPACITY" },
-          );
-        }
         if (command === "justice-s4-routing-off") {
+          followed((owner) => owner.off(sessionID, "routing", session));
           routingRecords.set(sessionID, "OFF_EXPLICIT");
           notify(sessionID, { kind: "ROUTING", code: "OFF_EXPLICIT" });
         }
@@ -613,29 +752,47 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
     }
     const mutation = command !== "justice-s4-status";
     let order = 0;
+    const token: object = {};
     try {
       if (disposed) return unavailable("DISPOSED");
       if (request.directory !== directory) return rejected("LOCATION_MISMATCH");
       if (mutation) order = ++sequence;
-      const failure = await validateSession(sessionID);
+      let session: unknown;
+      const failure = await validateSession(sessionID, (value) => (session = value));
       if (disposed) return unavailable("DISPOSED");
-      if (failure !== undefined) return failure;
+      if (failure !== undefined) {
+        if (command === "justice-s4-off" && order >= (activeGeneration.get(sessionID) ?? 0))
+          followed((owner) => owner.off(sessionID, "s4", session));
+        return failure;
+      }
       // STATUS takes no number and no promotion: it reports the committed state after validation.
-      if (!mutation) return await statusResponse(sessionID);
+      if (!mutation) {
+        followed((owner) => owner.reflect(sessionID));
+        return await statusResponse(sessionID);
+      }
       if (order < (activeGeneration.get(sessionID) ?? 0)) return rejected("SUPERSEDED");
       // Promotion: the previous entry is turned off for OFF and (Re-)ON alike.
       activeGeneration.set(sessionID, order);
+      activations.set(sessionID, token);
       service.off(sessionID);
       activationRecords.set(sessionID, command === "justice-s4-off" ? "OFF_EXPLICIT" : "ON_REQUESTED");
       if (command === "justice-s4-off") {
+        followed((owner) => owner.off(sessionID, "s4", session));
         notify(sessionID, { kind: "S4", code: "OFF_EXPLICIT" });
         const snapshot = service.statusSnapshot(sessionID, directory);
         if (snapshot.state !== "OFF") return unavailable("SNAPSHOT_INVALID", "UNKNOWN");
         return response("OK", `${PREFIX}: OFF applied for this session.\n${renderS4Status(snapshot, version).text}`);
       }
-      return await activate(sessionID, order);
+      working.set(sessionID, token);
+      const handle = followed((owner) => owner.on(sessionID, "s4", session));
+      try {
+        const answer = await activate(sessionID, token, undefined, () => followed(() => handle?.established()));
+        return answer ?? stale();
+      } finally {
+        if (working.get(sessionID) === token) working.delete(sessionID);
+      }
     } catch {
-      if (mutation && current(sessionID, order)) {
+      if (mutation && current(sessionID, token)) {
         try {
           service.off(sessionID);
           if (command === "justice-s4-on") {
@@ -702,6 +859,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
 
   return Object.freeze({
     routingSessions,
+    follow: Object.freeze({ s4: followS4, routing: followRouting }),
     sessionState,
     openRoutingLease,
     handle: async (input: unknown): Promise<S4RpcResponse> => {
@@ -719,6 +877,9 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       disposed = true;
       activeGeneration.clear();
       routingGeneration.clear();
+      activations.clear();
+      working.clear();
+      automatic.clear();
       activationRecords.clear();
       routingRecords.clear();
       routingSessions.dispose();

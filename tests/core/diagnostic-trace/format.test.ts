@@ -345,3 +345,18 @@ describe("formatTrace", () => {
     ]);
   });
 });
+
+describe("follow session move lines", () => {
+  it.each([
+    [{ kind: "FOLLOW", code: "ARRIVED", daily: "REACTIVATE", s4: "LOCAL_STATE", routing: "NOT_PERMITTED" }, "FOLLOW ARRIVED daily=REACTIVATE s4=LOCAL_STATE routing=NOT_PERMITTED"],
+    [{ kind: "FOLLOW", code: "WAIT_LIMIT" }, "FOLLOW WAIT_LIMIT"],
+    [{ kind: "FOLLOW", code: "REFUSED", reason: "SUPERSEDED" }, "FOLLOW REFUSED reason=SUPERSEDED"],
+    [{ kind: "DAILY", code: "OFF_BY_OWNER_ELSEWHERE" }, "DAILY OFF_BY_OWNER_ELSEWHERE"],
+    [{ kind: "S4", code: "OFF_BY_OWNER_ELSEWHERE" }, "S4 OFF_BY_OWNER_ELSEWHERE"],
+    [{ kind: "ROUTING", code: "OFF_BY_OWNER_ELSEWHERE" }, "ROUTING OFF_BY_OWNER_ELSEWHERE"],
+  ] as const)("renders %j", (event, expected) => {
+    const lines = formatTrace(withEntries([entry(1, "13:20:00", A, event)]));
+    expect(eventLines(lines).map(tail)).toEqual([expected]);
+    expect(lines.every((line) => TRACE_LINE_PATTERNS.some((p) => p.test(line)))).toBe(true);
+  });
+});

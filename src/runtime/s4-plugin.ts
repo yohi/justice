@@ -20,6 +20,7 @@ import type { ObservationIdentity } from "./observation-identity";
 import { createModelConfigStore } from "./s4-model-config/store";
 import { createS4CommandController, createS4FixedResponder, S4_RPC_DEFINITION, S4_RPC_METHOD, type S4RpcResponse, type S4SessionState, type S4TransitionEvent } from "./s4-rpc";
 import type { SessionReadTicket } from "./diagnostic-journal";
+import type { FollowOwner, FollowTarget } from "./follow-session-move";
 import type { ConfigReadPort } from "./s4-model-config/loader";
 import { loadParseConcrete } from "./s4-model-config/model-ref";
 import {
@@ -112,11 +113,15 @@ export type S4PluginOptions = Readonly<{
   onTransition?: (sessionID: string, event: S4TransitionEvent) => void;
   /** Observes the outcome of the controller's existing Session reads; it issues no read of its own. */
   beginSessionRead?: (sessionID: string) => SessionReadTicket;
+  /** Follow session move: owner ON/OFF and STATUS are reported to it. */
+  followOwner?: FollowOwner;
 }>;
 
 export type S4Plugin = Readonly<{
   /** Synchronous and read-only; what the S4 STATUS commands would report for a validated session. */
   sessionState(sessionID: string): S4SessionState;
+  /** Automatic re-activation targets; absent from the fixed-responder plugin. */
+  follow?: Readonly<{ s4: FollowTarget; routing: FollowTarget }>;
   dispose(): Promise<void>;
 }>;
 
@@ -248,7 +253,8 @@ export async function registerS4Plugin(
     // Safe fixed answer, no activation and no guidance.
     const manager = await registerManager();
     try {
-      const registration = await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: createS4FixedResponder(fixed) });
+      const follow = options.followOwner === undefined ? undefined : { directory, owner: options.followOwner };
+      const registration = await rpc.register(S4_RPC_DEFINITION, { [S4_RPC_METHOD]: createS4FixedResponder(fixed, follow) });
       return {
         sessionState: (): S4SessionState => ({
           advisory: { state: "UNAVAILABLE", reason: fixed },
@@ -322,6 +328,7 @@ export async function registerS4Plugin(
     currentConfigRevision: () => readCurrentRevision(configPort),
     ...(options.isSessionNotFound === undefined ? {} : { isSessionNotFound: options.isSessionNotFound }),
     ...(options.identity === undefined ? {} : { identity: options.identity }),
+    ...(options.followOwner === undefined ? {} : { followOwner: options.followOwner }),
   });
   const routingDiagnostics = createS4RoutingDiagnostics();
   const recordSkip = (code: S4RoutingDiagnosticCode): void => routingDiagnostics.record(code);
@@ -449,6 +456,7 @@ export async function registerS4Plugin(
     return undefined;
   }
   return {
+    follow: controller.follow,
     sessionState: controller.sessionState,
     dispose: async (): Promise<void> => {
       controller.dispose();

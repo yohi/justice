@@ -3,7 +3,7 @@
 
 const DEFAULT_CAP = 256;
 
-export type ActivationRecordKind = "ON_REQUESTED" | "ON" | "ON_FAILED" | "OFF_EXPLICIT";
+export type ActivationRecordKind = "ON_REQUESTED" | "ON" | "ON_FAILED" | "OFF_EXPLICIT" | "OFF_BY_OWNER_ELSEWHERE";
 
 export type ActivationRecords = Readonly<{
   set(sessionID: string, kind: ActivationRecordKind): void;
@@ -32,6 +32,7 @@ export type ActivationSubject = "ADVISORY" | "ROUTING";
 export type ActivationRecordCode =
   | "ON"
   | "OFF_EXPLICIT_IN_THIS_INSTANCE"
+  | "OFF_BY_OWNER_ELSEWHERE"
   | "ON_FAILED_IN_THIS_INSTANCE"
   | "ON_PENDING"
   | "NO_RECORD_IN_THIS_INSTANCE"
@@ -56,6 +57,7 @@ export function activationRecordCode(
 ): ActivationRecordCode {
   if (on) return "ON";
   if (kind === "OFF_EXPLICIT") return "OFF_EXPLICIT_IN_THIS_INSTANCE";
+  if (kind === "OFF_BY_OWNER_ELSEWHERE") return "OFF_BY_OWNER_ELSEWHERE";
   if (kind === "ON_FAILED") return "ON_FAILED_IN_THIS_INSTANCE";
   if (kind === "ON_REQUESTED") return "ON_PENDING";
   return kind === undefined && !handled ? "NO_RECORD_IN_THIS_INSTANCE" : "HISTORY_UNAVAILABLE";
@@ -74,7 +76,7 @@ export function formatActivationRecord(
   const { subject, on, kind, handled, scope } = input;
   const code = activationRecordCode(on, kind, handled);
   if (code === "ON" || code === "ON_PENDING") return [`record=${code}`, scope];
-  if (code === "OFF_EXPLICIT_IN_THIS_INSTANCE" || code === "ON_FAILED_IN_THIS_INSTANCE")
+  if (code === "OFF_EXPLICIT_IN_THIS_INSTANCE" || code === "OFF_BY_OWNER_ELSEWHERE" || code === "ON_FAILED_IN_THIS_INSTANCE")
     return [`record=${code}`, scope, NEXT[subject]];
   return [
     `record=${code} priorState=UNKNOWN`,

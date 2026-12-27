@@ -27,6 +27,12 @@ import { registerModelPresetPlugin, type ModelPresetPlugin } from "./runtime/mod
 import { registerDelegationMapPlugin, type DelegationDiagnostics, type DelegationMapPlugin } from "./runtime/delegation-map-plugin";
 import { registerS4Plugin, type S4Plugin } from "./runtime/s4-plugin";
 import {
+  createFollowSessionMove,
+  type FollowContext,
+  type FollowSessionMove,
+} from "./runtime/follow-session-move";
+import type { RootVerification } from "./runtime/s4-model-config/service";
+import {
   registerSessionStatePlugin,
   type SessionStateObserver,
   type SessionStatePlugin,
@@ -83,6 +89,12 @@ import {
  * display-only history to `/justice-status`. It adds no hook, tool or RPC, is never read by any decision,
  * and lives in a bounded in-process journal (`runtime/diagnostic-journal`).
  *
+ * Follow session move (opt-in, `options.followSessionMove`, default OFF): after a verified move of a root
+ * session to another Worktree, one context hook registered before S4's turns the features the owner had ON
+ * back on before the first request there, waiting at most 5 seconds. Only the owner's intent is carried
+ * (`runtime/follow-ledger`); no state is copied. Without the option only an owner OFF is reported, to
+ * withdraw an existing permission.
+ *
  * Importing this module has no side effects; `setup` is only invoked by a host.
  * This entry makes no Host-enforcement claim.
  */
@@ -99,6 +111,8 @@ export interface JusticeV2PluginDeps {
   readonly createDailyRuntime?: (context: Plugin.Context) => Promise<DailyRuntimeResult>;
   /** Internal test seam only; production reads S4 model configuration through the verified-root file port. */
   readonly s4ConfigReadPort?: ConfigReadPort;
+  /** Internal test seam only; production verifies the project root on the real file system. */
+  readonly verifyProjectRoot?: (location: unknown) => Promise<RootVerification>;
 }
 
 const PLUGIN_ID = "justice";
@@ -333,6 +347,7 @@ async function registerDailyAdvisory(
   delegationDiagnostics?: (sessionId: string) => DelegationDiagnostics | undefined,
   identity?: ObservationIdentity,
   diagnostics?: DiagnosticTracePort,
+  follow?: FollowSessionMove,
 ): Promise<AdvisoryRegistration | undefined> {
   const advisory = advisoryContextOf(context);
   if (advisory === undefined) return undefined;
@@ -342,12 +357,13 @@ async function registerDailyAdvisory(
     sessions: createAdvisorySessions({ directory: root, ...(identity === undefined ? {} : { identity }) }),
     ...(identity === undefined ? {} : { identity }),
     ...(diagnostics === undefined ? {} : { diagnostics }),
+    ...(follow === undefined ? {} : { follow }),
     git: createAdvisoryGitPort(root),
     version: JUSTICE_PLUGIN_VERSION,
     strictState,
     ...(delegationDiagnostics === undefined ? {} : { delegationDiagnostics }),
     directory: root,
-    sessionExists: async (sessionId: string): Promise<boolean> => {
+    sessionExists: async (sessionId: string, seen?: (session: unknown) => void): Promise<boolean> => {
       // The recorder's calls never throw; the ticket only observes this existing read.
       const ticket =
         diagnostics?.state === "ENABLED"
@@ -356,6 +372,7 @@ async function registerDailyAdvisory(
       try {
         const found = await advisory.session.get({ sessionID: sessionId });
         ticket?.done(found);
+        seen?.(found);
         return found !== undefined && found !== null;
       } catch (error) {
         ticket?.failed();
@@ -468,9 +485,27 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
         const identity = createRegistrationIdentity();
         const diagnostics = createTracePort(context, identity);
         const recorder = diagnostics?.state === "ENABLED" ? diagnostics.recorder : undefined;
+        // Created before Daily and S4, which report owner ON/OFF to it, also when the option is absent:
+        // that is how an OFF withdraws a permission issued by another instance.
+        let follow: FollowSessionMove | undefined;
+        try {
+          follow = await createFollowSessionMove(context as unknown as FollowContext, {
+            ...(deps.verifyProjectRoot === undefined ? {} : { verifyRoot: deps.verifyProjectRoot }),
+            ...(recorder === undefined
+              ? {}
+              : {
+                  observer: {
+                    beginSessionRead: (id) => recorder.beginSessionRead(id),
+                    record: (id, event) => recorder.record(id, event),
+                  },
+                }),
+          });
+        } catch {
+          // fail-open: nothing follows a moved session; every feature keeps working.
+        }
         let advisory: AdvisoryRegistration | undefined;
         try {
-          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id), identity, diagnostics);
+          advisory = await registerDailyAdvisory(context, adapter, strictState, (id) => delegation?.diagnostics(id), identity, diagnostics, follow);
         } catch {
           // fail-open: Daily Advisory stays unavailable; everything registered above is kept.
         }
@@ -482,8 +517,18 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           // fail-open: presets stay unavailable; S4/Daily/review are unaffected.
         }
         let s4: S4Plugin | undefined;
+        // Registered before S4's context hook, so its guidance and the state block see the re-activation.
+        try {
+          await follow?.register(() => ({
+            ...(advisory?.follow === undefined ? {} : { daily: advisory.follow }),
+            ...(s4?.follow === undefined ? {} : s4.follow),
+          }));
+        } catch {
+          // fail-open
+        }
         try {
           s4 = await registerS4Plugin(context, {
+            ...(follow === undefined ? {} : { followOwner: follow.owner }),
             ...(preset === undefined ? {} : { presetSnapshot: preset.snapshotOf }),
             version: JUSTICE_PLUGIN_VERSION,
             identity,
@@ -520,6 +565,12 @@ export function createJusticeV2Plugin(deps: JusticeV2PluginDeps = {}): Plugin.Pl
           // fail-open: no state block; everything registered above is kept.
         }
         return async (): Promise<void> => {
+          // First: closes runs in progress while the features they belong to still exist.
+          try {
+            await follow?.dispose();
+          } catch {
+            /* fail-open */
+          }
           try {
             await sessionState?.dispose();
           } catch {

@@ -30,7 +30,7 @@ export type TraceVocabularyDrift = AssertNone<
   | Unlisted<S4StatusReason | Exclude<ActivationRecordCode, "ON">, typeof TRACE_S4_STATE_REASONS>
 >;
 
-export const JOURNAL_SYMBOL: symbol = Symbol.for("@yohi/justice/diagnostic-journal/1");
+export const JOURNAL_SYMBOL: symbol = Symbol.for("@yohi/justice/diagnostic-journal/2");
 export const JOURNAL_LIMITS: Readonly<{ sessions: 32; eventsPerSession: 40; instances: 64 }> =
   Object.freeze({
     sessions: 32,
