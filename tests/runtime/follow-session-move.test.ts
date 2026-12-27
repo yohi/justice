@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FOLLOW_LEDGER_SYMBOL, type FollowFeature } from "../../src/runtime/follow-ledger";
 import {
   createFollowSessionMove,
+  FOLLOW_LIMIT_MS,
   isAttributed,
   type FollowDeps,
   type FollowOutcome,
@@ -588,5 +589,101 @@ describe("limit", () => {
     const { b } = await moved(["daily"], { deps: { observer: { beginSessionRead: boom, record: boom } } });
     await b.request();
     expect(b.activated).toEqual(["daily"]);
+  });
+});
+
+describe("discarded confirm and the diagnostics", () => {
+  const reads = [
+    ["a normal result", async (): Promise<unknown> => sessionAt(TREE)],
+    ["a failure", async (): Promise<unknown> => Promise.reject(new Error("x"))],
+  ] as const;
+
+  /** A run whose Daily and S4 are still activating; `confirm` reads are released by the test. */
+  async function running() {
+    const gates: ReturnType<typeof deferred<unknown>>[] = [];
+    let gated = false;
+    const where = { dir: TREE };
+    const world = await moved(["daily", "s4"], {
+      where,
+      behaviour: { daily: hang, s4: hang },
+      get: async (id) => {
+        if (!gated) return sessionAt(where.dir, id);
+        gates.push(deferred<unknown>());
+        return gates.at(-1)!.promise;
+      },
+    });
+    const request = world.b.request();
+    await vi.advanceTimersByTimeAsync(0);
+    gated = true;
+    const before = [...world.b.settledReads];
+    return {
+      ...world,
+      request,
+      gates,
+      daily: world.b.runs.get("daily")!,
+      s4: world.b.runs.get("s4")!,
+      settledSince: () => world.b.settledReads.slice(before.length),
+    };
+  }
+
+  type World = Awaited<ReturnType<typeof running>>;
+  const invalidations: readonly [string, (w: World) => Promise<unknown> | void][] = [
+    ["a manual OFF", (w) => w.a.move.owner.off(S, "daily", sessionAt(MAIN))],
+    ["a manual re-ON", (w) => w.a.move.owner.on(S, "daily", sessionAt(MAIN)).established()],
+    ["an unattributed OFF", (w) => w.a.move.owner.off(S, "daily", undefined)],
+    [
+      "a later move",
+      async (w) => {
+        const c = await instance({ ledgerHost: w.ledgerHost, directory: "/r/other", behaviour: { daily: hang, s4: hang } });
+        void c.request();
+        await vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+    ["the limit", () => vi.advanceTimersByTimeAsync(FOLLOW_LIMIT_MS)],
+    ["dispose", (w) => w.b.move.dispose()],
+  ];
+
+  for (const [cause, invalidate] of invalidations) {
+    it.each(reads)(`drops %s that arrives after ${cause}`, async (_name, read) => {
+      const w = await running();
+      const confirmed = w.daily.confirm();
+      await invalidate(w);
+      w.gates[0]!.resolve(read());
+      await confirmed;
+      expect(w.settledSince()).toEqual([]);
+    });
+  }
+
+  it.each(reads)("drops %s once the caller's own token is void", async (_name, read) => {
+    const w = await running();
+    let current = true;
+    const confirmed = w.daily.confirm(() => current);
+    current = false;
+    w.gates[0]!.resolve(read());
+    await confirmed;
+    expect(w.settledSince()).toEqual([]);
+  });
+
+  it("keeps the other feature's reads after one was revoked", async () => {
+    const w = await running();
+    w.a.move.owner.off(S, "daily", sessionAt(MAIN));
+    const daily = w.daily.confirm();
+    w.gates[0]!.resolve(sessionAt(TREE));
+    await daily;
+    const s4 = w.s4.confirm();
+    w.gates[1]!.resolve(sessionAt(TREE));
+    expect(await s4).toBe(true);
+    expect(w.settledSince()).toEqual(["done"]);
+  });
+
+  it.each([
+    ["a negative observation", async (): Promise<unknown> => sessionAt("/r/other"), "done"],
+    ["a read failure", async (): Promise<unknown> => Promise.reject(new Error("x")), "failed"],
+  ] as const)("still reports %s of a valid run", async (_name, read, settlement) => {
+    const w = await running();
+    const confirmed = w.daily.confirm(() => true);
+    w.gates[0]!.resolve(read());
+    expect(await confirmed).toBe(false);
+    expect(w.settledSince()).toEqual([settlement]);
   });
 });

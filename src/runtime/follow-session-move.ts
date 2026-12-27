@@ -30,8 +30,9 @@ export type { FollowDecision, FollowTraceEvent };
 export type FollowRun = Readonly<{
   /** Aborted when the run closes; for releasing resources only. */
   signal: AbortSignal;
-  /** A fresh `session.get` is still attributed; false on error. */
-  confirm(): Promise<boolean>;
+  /** A fresh `session.get` is still attributed; false on error. The diagnostics learn of the read only
+   *  while `holds()` and `current` (the caller's own processing token) are still true after it. */
+  confirm(current?: () => boolean): Promise<boolean>;
   /** Synchronous. False once closed, due, revoked or moved. Check after every await, before looking at the result. */
   holds(): boolean;
 }>;
@@ -312,22 +313,29 @@ export async function createFollowSessionMove(
     run.finish();
   };
 
-  const view = (sessionID: string, run: Run, at: Active, feature: FollowFeature, rev: number): FollowRun =>
-    Object.freeze({
+  const view = (sessionID: string, run: Run, at: Active, feature: FollowFeature, rev: number): FollowRun => {
+    const holds = (): boolean => open(run) && at.ledger.holds(sessionID, at.site, feature, rev);
+    return Object.freeze({
       signal: run.abort.signal,
-      holds: (): boolean => open(run) && at.ledger.holds(sessionID, at.site, feature, rev),
-      async confirm(): Promise<boolean> {
+      holds,
+      async confirm(current: () => boolean = () => true): Promise<boolean> {
         const ticket = beginRead(sessionID);
+        // A discarded result must not change the diagnostics either (design §9.4).
+        const report = (settle: () => void): void =>
+          quietly(() => {
+            if (holds() && current()) settle();
+          });
         try {
           const session = await context.session.get({ sessionID });
-          if (open(run)) quietly(() => ticket.done(session));
+          report(() => ticket.done(session));
           return attributed(session, sessionID);
         } catch {
-          if (open(run)) quietly(() => ticket.failed());
+          report(() => ticket.failed());
           return false;
         }
       },
     });
+  };
 
   const start = async (
     sessionID: string,

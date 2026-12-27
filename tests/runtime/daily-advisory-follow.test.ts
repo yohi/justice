@@ -114,7 +114,7 @@ async function setup(o: { follow?: boolean; statusLine?: () => string | undefine
   };
 }
 
-const run = (o: Partial<{ confirm: () => Promise<boolean>; holds: () => boolean; signal: AbortSignal }> = {}): FollowRun => ({
+const run = (o: Partial<{ confirm: FollowRun["confirm"]; holds: () => boolean; signal: AbortSignal }> = {}): FollowRun => ({
   signal: o.signal ?? new AbortController().signal,
   confirm: o.confirm ?? (async () => true),
   holds: o.holds ?? (() => true),
@@ -408,5 +408,28 @@ describe("Daily automatic activation", () => {
     await h.service.dispose();
     expect(await h.target.activate(S, run())).toBe("DISCARDED");
     expect(h.epoch()).toBeUndefined();
+  });
+});
+
+describe("Daily confirm validity", () => {
+  it.each(["justice-off", "justice-on"])("tells confirm that %s voided the automatic run", async (command) => {
+    const h = await setup();
+    const gate = deferred<boolean>();
+    let current: (() => boolean) | undefined;
+    const activation = h.target.activate(
+      S,
+      run({
+        confirm: (valid) => {
+          current = valid;
+          return gate.promise;
+        },
+      }),
+    );
+    await flush();
+    expect(current?.()).toBe(true);
+    await h.send(command);
+    expect(current?.()).toBe(false);
+    gate.resolve(true);
+    expect(await activation).toBe("DISCARDED");
   });
 });

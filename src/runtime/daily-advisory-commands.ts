@@ -715,7 +715,7 @@ export async function registerAdvisoryService(
           } as GitSnapshot;
         }
       }
-      const confirmed = await run.confirm();
+      const confirmed = await run.confirm(valid);
       if (!valid() || !confirmed) return "DISCARDED";
       // Synchronous from here: no epoch is ever visible before its baseline is decided.
       sessions.turnOn(sessionId, baseline);

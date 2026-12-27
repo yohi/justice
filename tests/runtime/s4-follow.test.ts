@@ -116,7 +116,7 @@ function harness(o: { capacity?: number; hook?: () => boolean } = {}) {
 }
 type H = ReturnType<typeof harness>;
 
-const run = (o: Partial<{ confirm: () => Promise<boolean>; holds: () => boolean }> = {}): FollowRun => ({
+const run = (o: Partial<{ confirm: FollowRun["confirm"]; holds: () => boolean }> = {}): FollowRun => ({
   signal: new AbortController().signal,
   confirm: o.confirm ?? (async () => true),
   holds: o.holds ?? (() => true),
@@ -479,5 +479,28 @@ describe("OFF_BY_OWNER_ELSEWHERE in the Session State block", () => {
     const text = formatSessionState({ daily: off, s4: off, routing: off });
     expect(text).toContain("OFF (OFF_BY_OWNER_ELSEWHERE)");
     expect(text).not.toContain("/justice-");
+  });
+});
+
+describe("S4 confirm validity", () => {
+  it.each(["justice-s4-off", "justice-s4-on"] as const)("tells confirm that %s voided the automatic run", async (command) => {
+    const h = harness();
+    const gate = deferred<boolean>();
+    let current: (() => boolean) | undefined;
+    const activation = h.follow.s4.activate(
+      S,
+      run({
+        confirm: (valid) => {
+          current = valid;
+          return gate.promise;
+        },
+      }),
+    );
+    await flush();
+    expect(current?.()).toBe(true);
+    await h.send(command);
+    expect(current?.()).toBe(false);
+    gate.resolve(true);
+    expect(await activation).toBe("DISCARDED");
   });
 });

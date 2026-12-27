@@ -596,7 +596,7 @@ export function createS4CommandController(deps: S4CommandDeps): S4CommandControl
       if (recheck !== undefined) return failOff(sessionID, recheck.outcome === "UNAVAILABLE" ? "NATIVE_READ_FAILED" : "ACTIVATION_FAILED");
     } else {
       // Attribution through the run, so a late read cannot reach the diagnostics.
-      const confirmed = await run.confirm();
+      const confirmed = await run.confirm(() => current(sessionID, token));
       if (lost() || !confirmed) return undefined;
     }
     // Synchronous commit: no await between the validity check, activation and snapshot.
