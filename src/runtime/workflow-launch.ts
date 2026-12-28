@@ -7,35 +7,30 @@
 
 export const WORKFLOW_LAUNCH_COMMAND = "justice-run";
 /** Counted in Unicode code points. */
-export const WORKFLOW_LAUNCH_TARGET_MAX = 2000;
+export const WORKFLOW_LAUNCH_TARGET_MAX = 10_000;
 export const WORKFLOW_LAUNCH_TITLE = "Justice: Workflow launch";
 
-export type LaunchTargetRejection = "EMPTY" | "MULTILINE" | "CONTROL_CHAR" | "TOO_LONG";
+export type LaunchTargetRejection = "EMPTY" | "CONTROL_CHAR" | "TOO_LONG";
 export type LaunchTargetResult =
   | Readonly<{ ok: true; target: string }>
   | Readonly<{ ok: false; reason: LaunchTargetRejection }>;
 
-const LINE_BREAK_RE = /[\n\r\u0085\u2028\u2029]/u;
-/** C0 controls, DEL and C1 controls. Checked by code point (a control-character regex trips lint). */
+/** Reject C0 controls except tab and line endings, plus DEL and C1 controls. */
 function hasControlCharacter(text: string): boolean {
   for (const ch of text) {
     const cp = ch.codePointAt(0) ?? 0;
-    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return true;
+    const allowedWhitespaceControl = cp === 0x09 || cp === 0x0a || cp === 0x0d;
+    if ((cp <= 0x1f && !allowedWhitespaceControl) || (cp >= 0x7f && cp <= 0x9f)) return true;
   }
   return false;
 }
 
 export function validateLaunchTarget(raw: unknown): LaunchTargetResult {
   if (typeof raw !== "string") return { ok: false, reason: "EMPTY" };
-  if (LINE_BREAK_RE.test(raw)) return { ok: false, reason: "MULTILINE" };
-  const leadingTrimmed = raw.replace(/^ +/u, "");
-  let end = leadingTrimmed.length;
-  while (end > 0 && leadingTrimmed.charCodeAt(end - 1) === 0x20) end -= 1;
-  const target = leadingTrimmed.slice(0, end);
-  if (target.length === 0) return { ok: false, reason: "EMPTY" };
-  if (hasControlCharacter(target)) return { ok: false, reason: "CONTROL_CHAR" };
-  if ([...target].length > WORKFLOW_LAUNCH_TARGET_MAX) return { ok: false, reason: "TOO_LONG" };
-  return { ok: true, target };
+  if (raw.trim().length === 0) return { ok: false, reason: "EMPTY" };
+  if (hasControlCharacter(raw)) return { ok: false, reason: "CONTROL_CHAR" };
+  if ([...raw].length > WORKFLOW_LAUNCH_TARGET_MAX) return { ok: false, reason: "TOO_LONG" };
+  return { ok: true, target: raw };
 }
 
 export type PromptErrorClass = Readonly<{ kind: "FAILED"; tag: string }> | Readonly<{ kind: "UNKNOWN" }>;
@@ -113,5 +108,5 @@ export function renderLaunchReport(report: LaunchReport): string {
 }
 
 export function renderTargetRejection(reason: LaunchTargetRejection): string {
-  return `Justice: /justice-run accepts one non-empty line of at most ${WORKFLOW_LAUNCH_TARGET_MAX} characters without control characters. Nothing was created or sent. (reason: ${reason})`;
+  return `Justice: /justice-run accepts non-whitespace text up to ${WORKFLOW_LAUNCH_TARGET_MAX} Unicode code points, including line breaks and tabs, without other control characters. Nothing was created or sent. (reason: ${reason})`;
 }

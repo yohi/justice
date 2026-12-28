@@ -159,6 +159,17 @@ function launcherHarness(
 }
 
 describe("/justice-run in an existing session", () => {
+  it("sends a multiline target verbatim exactly once", async () => {
+    const target = "# Task\r\n\n- preserve\tformatting";
+    const h = launcherHarness();
+    h.setup();
+
+    await h.command("justice-run").run(target);
+
+    expect(h.prompt).toHaveBeenCalledTimes(1);
+    expect(h.prompt).toHaveBeenCalledWith({ sessionID: SID, text: target }, expect.anything());
+  });
+
   it("invalidates an earlier paged S4 STATUS view when launcher S4 ON starts", async () => {
     const confirmation = deferred<boolean>();
     let confirmationCount = 0;
@@ -249,16 +260,15 @@ describe("/justice-run in an existing session", () => {
   });
 
   it.each(["a\nb", "a\r\nb", "a\rb"])(
-    "rejects a multi-line target with zero create, RPC and prompt calls: %j",
+    "sends a multi-line target intact exactly once: %j",
     async (target) => {
       for (const route of [{ type: "session", sessionID: SID }, { type: "home" }]) {
         const h = launcherHarness({ route });
         h.setup();
         await h.command("justice-run").run(target);
-        expect(h.order).toEqual([]);
-        expect(h.dialogs).toHaveLength(1);
-        expect(h.dialogs[0]?.message).toContain("Nothing was created or sent.");
-        expect(h.toasts).toEqual([]);
+        const sessionID = route.type === "home" ? NEW_SID : SID;
+        expect(h.prompt).toHaveBeenCalledTimes(1);
+        expect(h.prompt.mock.calls[0]?.[0]).toStrictEqual({ sessionID, text: target });
       }
     },
   );
@@ -518,6 +528,27 @@ describe("/justice-run in an existing session", () => {
     await h.command("justice-run").run("t");
     expect(h.prompt).not.toHaveBeenCalled();
     expect(h.dialogs.at(-1)?.message).toContain("send failed (PROMPT_UNAVAILABLE)");
+  });
+});
+
+describe("/justice-run input validation side effects", () => {
+  it.each([
+    { route: "session", target: "x".repeat(10_001) },
+    { route: "home", target: "x".repeat(10_001) },
+    { route: "session", target: "valid\u0000invalid" },
+    { route: "home", target: "valid\u0000invalid" },
+  ])("rejects invalid input from $route before any side effect", async ({ route, target }) => {
+    const h = launcherHarness({
+      route: route === "home" ? { type: "home" } : { type: "session", sessionID: SID },
+    });
+    h.setup();
+
+    await h.command("justice-run").run(target);
+
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.daily).not.toHaveBeenCalled();
+    expect(h.s4).not.toHaveBeenCalled();
+    expect(h.prompt).not.toHaveBeenCalled();
   });
 });
 

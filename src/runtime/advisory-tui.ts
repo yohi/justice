@@ -831,7 +831,7 @@ export function createAdvisoryTuiPlugin(): AdvisoryTuiPlugin {
               id: `justice.launcher.${WORKFLOW_LAUNCH_COMMAND}`,
               title: "Justice: Run workflow",
               description:
-                "Turn Daily Advisory and S4 ON, then send the given one-line target once to the agent (advisory only)",
+                "Turn Daily Advisory and S4 ON, then send the given multiline target of up to 10000 Unicode code points once to the agent (advisory only)",
               group: "Justice",
               slash: { name: WORKFLOW_LAUNCH_COMMAND, arguments: true as const },
               run: (input?: string): Promise<void> => runLaunch(input),
