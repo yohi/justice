@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [6.19.0](https://github.com/yohi/justice/compare/v6.18.0...v6.19.0) (2026-12-28)
+
+
+### Features
+
+* /justice-runで複数行プロンプトを受け付ける ([fe99a31](https://github.com/yohi/justice/commit/fe99a31fccf2d39402e6f594dc5d5f990136f0e7))
+* /justice-runで複数行プロンプトを受け付ける ([3f10abe](https://github.com/yohi/justice/commit/3f10abe4ebb4b016620e6c53dd123fe523e9f79b))
+
 ## [6.18.0](https://github.com/yohi/justice/compare/v6.17.0...v6.18.0) (2026-12-27)
 
 
