@@ -9,31 +9,26 @@ import {
 } from "../../src/runtime/workflow-launch";
 
 describe("validateLaunchTarget", () => {
-  it("accepts one line verbatim, including URL query, quotes, Japanese, $HOME and backticks", () => {
-    const s = 'https://github.com/o/r/issues/42?x=1&y=2#frag "引用" 日本語 $HOME `tick`';
+  it("accepts formatted multiline prompts verbatim, including line breaks and tabs", () => {
+    const s = "\n\t# Target\r\n- first\n\u2028second\u2029third\r\n ";
     expect(validateLaunchTarget(s)).toEqual({ ok: true, target: s });
   });
-  it("trims surrounding spaces and treats a space-only target as EMPTY", () => {
-    expect(validateLaunchTarget("  a b  ")).toEqual({ ok: true, target: "a b" });
-    expect(validateLaunchTarget("   ")).toEqual({ ok: false, reason: "EMPTY" });
+  it("rejects empty and whitespace-only targets without trimming accepted text", () => {
+    const s = "  \t target \r\n ";
+    expect(validateLaunchTarget(s)).toEqual({ ok: true, target: s });
+    expect(validateLaunchTarget("  \t\r\n  ")).toEqual({ ok: false, reason: "EMPTY" });
     expect(validateLaunchTarget("")).toEqual({ ok: false, reason: "EMPTY" });
     expect(validateLaunchTarget(undefined)).toEqual({ ok: false, reason: "EMPTY" });
   });
-  it("trims only U+0020 at the edges", () => {
-    expect(validateLaunchTarget(" \u00a0target\u00a0 ")).toEqual({ ok: true, target: "\u00a0target\u00a0" });
-  });
-  it.each(["a\nb", "a\rb", "a\r\nb", "a\n", "\na", "a\u0085b", "a\u2028b", "a\u2029b"])(
-    "rejects every line-break form as MULTILINE: %j",
+  it.each(["a\u0000b", "a\u001bb", "a\u007fb", "a\u0085b", "a\u009fb"])(
+    "rejects non-line-break control characters: %j",
     (s) => {
-      expect(validateLaunchTarget(s)).toEqual({ ok: false, reason: "MULTILINE" });
+      expect(validateLaunchTarget(s)).toEqual({ ok: false, reason: "CONTROL_CHAR" });
     },
   );
-  it.each(["a\tb", "a\u0000b", "a\u001bb", "a\u007fb", "a\u009fb"])("rejects control characters: %j", (s) => {
-    expect(validateLaunchTarget(s)).toEqual({ ok: false, reason: "CONTROL_CHAR" });
-  });
-  it("counts code points: 2000 accepted, 2001 rejected", () => {
-    expect(validateLaunchTarget("😀".repeat(2000)).ok).toBe(true);
-    expect(validateLaunchTarget("a".repeat(2001))).toEqual({ ok: false, reason: "TOO_LONG" });
+  it("counts code points: 10000 accepted, 10001 rejected", () => {
+    expect(validateLaunchTarget("😀".repeat(10_000)).ok).toBe(true);
+    expect(validateLaunchTarget("😀".repeat(10_001))).toEqual({ ok: false, reason: "TOO_LONG" });
   });
 });
 
@@ -121,10 +116,10 @@ describe("renderLaunchReport", () => {
 });
 
 describe("renderTargetRejection", () => {
-  it("states the rule, that nothing happened, and the reason", () => {
-    const t = renderTargetRejection("MULTILINE");
+  it("states the multiline input rule, that nothing happened, and the reason", () => {
+    const t = renderTargetRejection("EMPTY");
     expect(t).toContain("Nothing was created or sent.");
-    expect(t.endsWith("(reason: MULTILINE)")).toBe(true);
-    expect(t.startsWith("Justice: /justice-run accepts one non-empty line of at most 2000 characters without control characters.")).toBe(true);
+    expect(t.endsWith("(reason: EMPTY)")).toBe(true);
+    expect(t.startsWith("Justice: /justice-run accepts non-whitespace text up to 10000 Unicode code points, including line breaks and tabs, without other control characters.")).toBe(true);
   });
 });

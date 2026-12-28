@@ -53,10 +53,10 @@ Native First / Superpowers Firstを原則とし、Hostの実行機能を重複�
    `/justice-run` は任意の起動補助であり、他の手順にあるOwnerの判断と確認の代替ではありません。Daily Advisory ON、続いてS4 ONを試み、どちらかが成立しなくても結果を示して続行します。その後、対象の文をそのまま最大1回送ります。Skillの添付や工程の指定はしません。作業に合う工程・Skill・委譲は、導入済みの機能を使ってNative Agentが選びます。Superpowersは必須ではありません。設計の対話から始めたい場合は、対象の文にそう書いてください。DailyがREADYかは確認しないため、必要な場合は `/justice-status` で確認してください。名前付きRequestの選択や承認も行いません。S4 Subagent Routingの状態は変更しません。有効化の方法は[後述](#s4-subagent-routing)します。
 
 ```text
-/justice-run <1行の対象>
+/justice-run <対象>
 ```
 
-   対象は、制御文字を含まない2000文字以内の空でない1行です。それ以外はSession作成や送信の前に拒否されます。HomeではSessionが開くまで待ちます。既存Sessionでは新しいDaily Epochが始まります。成立しなかった手順は結果に表示され、コマンドは続行します。送信結果が「不明」の場合は再送されません。再実行する前にSessionを確認してください。結果は助言であり、承認や完了判定ではありません。Worktree確認が送信を止めるのは、TUIが画面またはWorktreeの変化を観測した場合に限ります。TUIが観測していないHost側のSession移動に対する保護としては期待しないでください。受入確認はOpenCode 2.5.1のみです。2.3.2での動作は未検証のため、期待しないでください。
+   対象は複数行とTabを含められます。空白のみではない10,000 Unicodeコードポイント以内のテキストとし、それ以外の制御文字はSession作成や送信の前に拒否されます。HomeではSessionが開くまで待ちます。既存Sessionでは新しいDaily Epochが始まります。成立しなかった手順は結果に表示され、コマンドは続行します。送信結果が「不明」の場合は再送されません。再実行する前にSessionを確認してください。結果は助言であり、承認や完了判定ではありません。Worktree確認が送信を止めるのは、TUIが画面またはWorktreeの変化を観測した場合に限ります。TUIが観測していないHost側のSession移動に対する保護としては期待しないでください。受入確認はOpenCode 2.5.1のみです。2.3.2での動作は未検証のため、期待しないでください。
 4. 適切なSuperpowers Skillを利用します。計画を用いる場合は `docs/superpowers/plans/<file>.md` に配置し、必要に応じてEpoch中にNative Agentで読み取ります。Reportを正常表示させるためだけに計画・観測を捏造しません。実装・テストはNative Toolと委譲を利用します。
 5. Owner判断前に変更と証拠を確認します。
 
